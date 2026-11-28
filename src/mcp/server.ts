@@ -1,14 +1,10 @@
 import { readFileSync } from 'node:fs'
-import { readdir, readFile, stat } from 'node:fs/promises'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Readable, Writable } from 'node:stream'
 import { externalMindmapInstructions, mindmapDescription } from '../server/prompts/authoring.ts'
-import { AtlasError, readSnapshot } from '../server/map-files.ts'
-import { ATLAS_TOOLS, AtlasToolEngine, AtlasToolError, type AtlasToolEnv, type AtlasToolName } from '../server/tools/engine.ts'
-import { planLegacyMapMigration } from '../shared/legacy-migrate.ts'
-import { isValidNormalizedPlot } from '../shared/note-plot.ts'
-import { diffMapToChanges, formatAtlasDsl, parseAtlasDsl } from './dsl.ts'
+import { AtlasError } from '../server/map-files.ts'
+import { ATLAS_TOOLS, AtlasToolEngine, AtlasToolError, type AtlasToolName } from '../server/tools/engine.ts'
 import { createNodeAtlasEnv } from './node-storage.ts'
 import { zodToMcpInputSchema } from './schema.ts'
 
@@ -99,390 +95,6 @@ function firstFileRoot(roots: unknown): string | undefined {
     }
   }
   return undefined
-}
-
-const MAX_PAYLOAD_FILE_BYTES = 16 * 1024 * 1024
-const MAX_NOTE_FILE_BYTES = 4 * 1024 * 1024
-const MAX_NOTES_DIR_TOTAL_BYTES = 48 * 1024 * 1024
-const NODE_ID_PATTERN = /^[A-Za-z0-9_-]+$/
-
-const MCP_INSTRUCTIONS_ADDENDUM = `
-
-## 外部 Agent MCP 调用补充说明（轻量 DSL + 文件优先 + 旧图适配）
-
-- **新建中大型导图首选轻量 Markdown DSL + 原生笔记目录（省 ~65% 结构 token、免转义、零重复输出）**：
-  1. 用文件工具写结构文件 \`draft/map.atlas.md\`（自动推导 \`occurrences\`、\`relationIds\`、\`relation.id\` 与多层子图双向指针）以及各节点原文 \`draft/notes/<nodeId>.md\`（公式 \`\\frac\` 与 \`dsh-plot\` 免 JSON 转义）：
-     \`\`\`markdown
-     # 地图标题
-
-     ## view overview | 总览
-     ### group g1 | 1. 分组标题 [blue]
-     - node-a [formula] 节点标题 -> sub:sub-a | 一句话可检验摘要
-     - node-b [book] 另一节点 | 一句话可检验摘要
-     - @reused-node
-     ### edges
-     - node-a -> node-b
-     - node-a ..> node-b : 补充说明
-
-     ## view sub-a | 子图标题
-     - child-1 [target] 子节点 | 摘要
-     \`\`\`
-     说明：\`->\` 为 \`dependency\`，\`..>\` 为 \`supplement\`；\`[meta]\` 可省略（默认继承分组色与图标）；节点可挂 \`-> sub:<子图ID>\` 形成**总览 → 子图 → 子图的子图**任意多层下钻；跨视图复用节点写 \`- @nodeId\`。
-  2. 只发一条极短调用：\`atlas_create({ operationId: "...", dslFile: "<path>/map.atlas.md", notesDir: "<path>/notes" })\`。校验报错只改出错行再重调即可。
-- **读取与更新已有/旧格式导图**：
-  - 用 \`atlas_read({ mapId, format: "dsl" })\` 直接以轻量 DSL 读出任意已有导图（含旧 JSON 导图）；若该图存在旧版布局/旧版图表/旧图片引用，返回结果会附带 \`legacyMigration\` 提示。
-  - 更新已有导图时，把读出的 DSL 写入本地文件局部修改（新增子图/节点/连线），修改过的节点笔记放进 \`notesDir\`，然后用 \`atlas_apply({ mapId, expectedFingerprint, operationId, dslFile, notesDir })\`（含删除时先 \`atlas_preview\` 取 \`previewToken\`）——工具自动计算最小差异，**未改动的节点正文与手动坐标完全保留**。
-  - 若旧图需要升级格式，可在 \`atlas_apply\` 中附加 \`migrateLegacy: true\`（可与本次修改合并在同一次原子事务中完成，也可不传修改项单独升级）。`
-
-const MCP_INSTRUCTIONS = `${externalMindmapInstructions}${MCP_INSTRUCTIONS_ADDENDUM}`
-
-function resolveDraftPath(rawPath: string, baseDir: string): string {
-  const trimmed = rawPath.trim()
-  if (!trimmed) throw new AtlasToolError('invalid_data', '草稿文件路径不能为空')
-  return isAbsolute(trimmed) ? resolve(trimmed) : resolve(baseDir, trimmed)
-}
-
-async function readDraftTextFile(absPath: string, maxBytes: number, label: string): Promise<string> {
-  let info
-  try {
-    info = await stat(absPath)
-  } catch {
-    throw new AtlasToolError('invalid_data', `${label}不存在或无法访问：${absPath}`)
-  }
-  if (!info.isFile()) {
-    throw new AtlasToolError('invalid_data', `${label}必须是普通文件：${absPath}`)
-  }
-  if (info.size > maxBytes) {
-    throw new AtlasToolError('resource_too_large', `${label}超过大小限制（${Math.round(maxBytes / 1024 / 1024)} MiB）：${absPath}`)
-  }
-  const text = await readFile(absPath, 'utf8')
-  return text.replace(/^\uFEFF/, '')
-}
-
-async function readDraftJsonObject(absPath: string): Promise<Record<string, unknown>> {
-  const text = await readDraftTextFile(absPath, MAX_PAYLOAD_FILE_BYTES, 'payloadFile')
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(text)
-  } catch (error) {
-    throw new AtlasToolError(
-      'invalid_data',
-      `payloadFile JSON 解析失败（${absPath}）：${error instanceof Error ? error.message : String(error)}`,
-    )
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new AtlasToolError('invalid_data', `payloadFile 顶层必须是 JSON 对象：${absPath}`)
-  }
-  return parsed as Record<string, unknown>
-}
-
-async function readNotesDirectory(dirAbs: string): Promise<Record<string, string>> {
-  let info
-  try {
-    info = await stat(dirAbs)
-  } catch {
-    throw new AtlasToolError('invalid_data', `notesDir 不存在或无法访问：${dirAbs}`)
-  }
-  if (!info.isDirectory()) {
-    throw new AtlasToolError('invalid_data', `notesDir 必须是目录：${dirAbs}`)
-  }
-  const entries = await readdir(dirAbs, { withFileTypes: true })
-  const notes: Record<string, string> = {}
-  let totalBytes = 0
-  for (const entry of entries) {
-    if (!entry.isFile() || !/\.md$/i.test(entry.name)) continue
-    const nodeId = entry.name.replace(/\.md$/i, '')
-    if (!NODE_ID_PATTERN.test(nodeId)) {
-      throw new AtlasToolError('invalid_data', `notesDir 文件名对应的节点 ID 非法：${entry.name}`)
-    }
-    if (Object.hasOwn(notes, nodeId)) {
-      throw new AtlasToolError('invalid_data', `notesDir 存在重复节点笔记：${nodeId}`)
-    }
-    const fileAbs = join(dirAbs, entry.name)
-    const content = await readDraftTextFile(fileAbs, MAX_NOTE_FILE_BYTES, `节点笔记 ${entry.name}`)
-    totalBytes += Buffer.byteLength(content, 'utf8')
-    if (totalBytes > MAX_NOTES_DIR_TOTAL_BYTES) {
-      throw new AtlasToolError('resource_too_large', `notesDir 笔记总大小超过 ${Math.round(MAX_NOTES_DIR_TOTAL_BYTES / 1024 / 1024)} MiB 上限`)
-    }
-    notes[nodeId] = content
-  }
-  return notes
-}
-
-async function collectNotesUpdates(
-  combined: Record<string, unknown>,
-  inlineNotesDir: unknown,
-  payloadNotesDir: string | undefined,
-  payloadBaseDir: string,
-  workspaceRoot: string,
-): Promise<{ hasNotes: boolean; notes: Record<string, string> }> {
-  const hasNotes =
-    combined.notesDir !== undefined ||
-    combined.notes !== undefined ||
-    combined.noteEntries !== undefined
-  const merged: Record<string, string> = {}
-
-  if (combined.notesDir !== undefined) {
-    if (typeof combined.notesDir !== 'string') {
-      throw new AtlasToolError('invalid_data', 'notesDir 必须为目录路径字符串')
-    }
-    const notesDirBase =
-      typeof inlineNotesDir === 'string'
-        ? workspaceRoot
-        : payloadNotesDir !== undefined
-          ? payloadBaseDir
-          : workspaceRoot
-    const dirAbs = resolveDraftPath(combined.notesDir, notesDirBase)
-    Object.assign(merged, await readNotesDirectory(dirAbs))
-  }
-
-  if (combined.notes !== undefined) {
-    if (!combined.notes || typeof combined.notes !== 'object' || Array.isArray(combined.notes)) {
-      throw new AtlasToolError('invalid_data', 'notes 必须为 nodeId 到 Markdown 字符串的映射对象')
-    }
-    for (const [key, value] of Object.entries(combined.notes as Record<string, unknown>)) {
-      if (typeof value !== 'string') {
-        throw new AtlasToolError('invalid_data', `notes.${key} 必须为字符串`)
-      }
-      if (Object.hasOwn(merged, key)) {
-        throw new AtlasToolError('invalid_data', `节点笔记在 notesDir 与 notes 中重复提供：${key}`)
-      }
-      merged[key] = value
-    }
-  }
-
-  if (combined.noteEntries !== undefined) {
-    if (!Array.isArray(combined.noteEntries)) {
-      throw new AtlasToolError('invalid_data', 'noteEntries 必须为数组')
-    }
-    const seen = new Set<string>()
-    for (const item of combined.noteEntries) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) {
-        throw new AtlasToolError('invalid_data', 'noteEntries 每项必须为 { nodeId, markdown } 对象')
-      }
-      const { nodeId, markdown, ...extra } = item as Record<string, unknown>
-      if (Object.keys(extra).length > 0 || typeof nodeId !== 'string' || typeof markdown !== 'string') {
-        throw new AtlasToolError('invalid_data', 'noteEntries 每项仅允许包含字符串字段 nodeId 与 markdown')
-      }
-      if (seen.has(nodeId) || Object.hasOwn(merged, nodeId)) {
-        throw new AtlasToolError('invalid_data', `noteEntries 中存在重复节点笔记：${nodeId}`)
-      }
-      seen.add(nodeId)
-      merged[nodeId] = markdown
-    }
-  }
-
-  return { hasNotes, notes: merged }
-}
-
-interface PreparedToolCall {
-  args: unknown
-  migrateLegacy?: boolean
-  readFormat?: 'json' | 'dsl'
-  shortCircuitResult?: Record<string, unknown>
-}
-
-async function prepareToolCall(
-  name: AtlasToolName,
-  raw: unknown,
-  workspaceRoot: string,
-  env: AtlasToolEnv,
-): Promise<PreparedToolCall> {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { args: raw }
-  }
-  const inline = raw as Record<string, unknown>
-
-  if (name === 'atlas_read') {
-    let readFormat: 'json' | 'dsl' = 'json'
-    if (inline.format !== undefined) {
-      if (inline.format !== 'json' && inline.format !== 'dsl') {
-        throw new AtlasToolError('invalid_data', 'format 仅支持 json 或 dsl')
-      }
-      readFormat = inline.format
-    }
-    const { format: _f, ...rest } = inline
-    return { args: rest, readFormat }
-  }
-
-  if (name !== 'atlas_create' && name !== 'atlas_preview' && name !== 'atlas_apply') {
-    return { args: raw }
-  }
-
-  let payloadBaseDir = workspaceRoot
-  let combined: Record<string, unknown> = { ...inline }
-  let payloadNotesDir: string | undefined
-
-  if (inline.payloadFile !== undefined) {
-    if (typeof inline.payloadFile !== 'string') {
-      throw new AtlasToolError('invalid_data', 'payloadFile 必须为文件路径字符串')
-    }
-    const payloadAbs = resolveDraftPath(inline.payloadFile, workspaceRoot)
-    const fromFile = await readDraftJsonObject(payloadAbs)
-    if (typeof fromFile.notesDir === 'string') {
-      payloadNotesDir = fromFile.notesDir
-    }
-    payloadBaseDir = dirname(payloadAbs)
-    const { payloadFile: _pf, ...inlineOverrides } = inline
-    combined = { ...fromFile, ...inlineOverrides }
-  }
-  delete combined.payloadFile
-
-  // 解析可选的 dslFile / dsl
-  let dslSource: string | undefined
-  if (combined.dslFile !== undefined && combined.dsl !== undefined) {
-    throw new AtlasToolError('invalid_data', '不能同时指定 dslFile 与 dsl')
-  }
-  if (combined.dslFile !== undefined) {
-    if (typeof combined.dslFile !== 'string') {
-      throw new AtlasToolError('invalid_data', 'dslFile 必须为文件路径字符串')
-    }
-    const dslAbs = resolveDraftPath(combined.dslFile, typeof inline.dslFile === 'string' ? workspaceRoot : payloadBaseDir)
-    dslSource = await readDraftTextFile(dslAbs, MAX_PAYLOAD_FILE_BYTES, 'dslFile')
-  } else if (combined.dsl !== undefined) {
-    if (typeof combined.dsl !== 'string') {
-      throw new AtlasToolError('invalid_data', 'dsl 必须为字符串')
-    }
-    dslSource = combined.dsl
-  }
-  delete combined.dslFile
-  delete combined.dsl
-
-  if (name === 'atlas_create') {
-    if (dslSource !== undefined) {
-      if (combined.content !== undefined) {
-        throw new AtlasToolError('invalid_data', '不能同时指定 dsl/dslFile 与 content')
-      }
-      const parsed = parseAtlasDsl(dslSource)
-      combined.content = parsed.content
-      if (combined.operationId === undefined && parsed.operationId) {
-        combined.operationId = parsed.operationId
-      }
-    }
-    const { notes } = await collectNotesUpdates(combined, inline.notesDir, payloadNotesDir, payloadBaseDir, workspaceRoot)
-    delete combined.notesDir
-    delete combined.noteEntries
-    return { args: { ...combined, notes } }
-  }
-
-  // atlas_preview / atlas_apply
-  let migrateLegacy = false
-  if (combined.migrateLegacy !== undefined) {
-    if (typeof combined.migrateLegacy !== 'boolean') {
-      throw new AtlasToolError('invalid_data', 'migrateLegacy 必须为布尔值')
-    }
-    migrateLegacy = combined.migrateLegacy
-  }
-  delete combined.migrateLegacy
-
-  const { hasNotes, notes: notesUpdates } = await collectNotesUpdates(
-    combined,
-    inline.notesDir,
-    payloadNotesDir,
-    payloadBaseDir,
-    workspaceRoot,
-  )
-  delete combined.notesDir
-  delete combined.noteEntries
-  delete combined.notes
-
-  if (dslSource !== undefined) {
-    if (combined.changes !== undefined) {
-      throw new AtlasToolError('invalid_data', '不能同时指定 dsl/dslFile 与 changes')
-    }
-    if (typeof combined.mapId !== 'string' || typeof combined.expectedFingerprint !== 'string') {
-      throw new AtlasToolError('invalid_data', '使用 dsl/dslFile 更新导图时必须提供 mapId 与 expectedFingerprint')
-    }
-    const snapshot = await readSnapshot(env.port, combined.mapId)
-    if (snapshot.fingerprint !== combined.expectedFingerprint) {
-      throw new AtlasToolError('version_conflict', '地图变化，请重新读取')
-    }
-    const parsed = parseAtlasDsl(dslSource)
-    if (name === 'atlas_apply' && combined.operationId === undefined && parsed.operationId) {
-      combined.operationId = parsed.operationId
-    }
-    const diffChanges = diffMapToChanges(snapshot.map, parsed.content, {
-      currentNotes: snapshot.notes,
-      ...(hasNotes ? { notesUpdates } : {}),
-    })
-    if (diffChanges.length === 0 && !migrateLegacy) {
-      return {
-        args: combined,
-        shortCircuitResult: {
-          status: name === 'atlas_preview' ? 'preview' : 'success',
-          mapId: combined.mapId,
-          ...(name === 'atlas_apply' && typeof combined.operationId === 'string' ? { operationId: combined.operationId } : {}),
-          affectedIds: [],
-          ...(name === 'atlas_preview' ? { removals: [] } : { fingerprint: snapshot.fingerprint }),
-          noChange: true,
-          summary: '内容与当前导图一致，无需变更',
-        },
-      }
-    }
-    combined.changes = diffChanges
-  } else if (combined.changes === undefined && hasNotes) {
-    if (typeof combined.mapId !== 'string' || typeof combined.expectedFingerprint !== 'string') {
-      throw new AtlasToolError('invalid_data', '使用 notesDir/noteEntries 更新正文时必须提供 mapId 与 expectedFingerprint')
-    }
-    const snapshot = await readSnapshot(env.port, combined.mapId)
-    if (snapshot.fingerprint !== combined.expectedFingerprint) {
-      throw new AtlasToolError('version_conflict', '地图变化，请重新读取')
-    }
-    const noteChanges: Record<string, unknown>[] = []
-    for (const [nodeId, markdown] of Object.entries(notesUpdates)) {
-      if (!snapshot.map.nodes.some(n => n.id === nodeId)) {
-        throw new AtlasToolError('invalid_data', `笔记目标节点不存在：${nodeId}`)
-      }
-      if ((snapshot.notes[nodeId] ?? '') === markdown) continue
-      noteChanges.push(markdown ? { op: 'set_note', nodeId, markdown } : { op: 'remove_note', nodeId })
-    }
-    if (noteChanges.length === 0 && !migrateLegacy) {
-      return {
-        args: combined,
-        shortCircuitResult: {
-          status: name === 'atlas_preview' ? 'preview' : 'success',
-          mapId: combined.mapId,
-          ...(name === 'atlas_apply' && typeof combined.operationId === 'string' ? { operationId: combined.operationId } : {}),
-          affectedIds: [],
-          ...(name === 'atlas_preview' ? { removals: [] } : { fingerprint: snapshot.fingerprint }),
-          noChange: true,
-          summary: '笔记内容与当前导图一致，无需变更',
-        },
-      }
-    }
-    combined.changes = noteChanges
-  } else if (combined.changes === undefined && migrateLegacy) {
-    combined.changes = []
-  }
-
-  // 支持在 changes 变更项中用 markdownFile 替代行内 markdown
-  if (Array.isArray(combined.changes)) {
-    const resolvedChanges = []
-    for (const item of combined.changes) {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) {
-        resolvedChanges.push(item)
-        continue
-      }
-      const change = item as Record<string, unknown>
-      if (change.markdownFile === undefined) {
-        resolvedChanges.push(change)
-        continue
-      }
-      if (typeof change.markdownFile !== 'string') {
-        throw new AtlasToolError('invalid_data', 'markdownFile 必须为文件路径字符串')
-      }
-      if (change.markdown !== undefined) {
-        throw new AtlasToolError('invalid_data', '同一变更项不能同时指定 markdown 与 markdownFile')
-      }
-      const mdAbs = resolveDraftPath(change.markdownFile, payloadBaseDir)
-      const markdown = await readDraftTextFile(mdAbs, MAX_NOTE_FILE_BYTES, 'markdownFile')
-      const { markdownFile: _mf, ...rest } = change
-      resolvedChanges.push({ ...rest, markdown })
-    }
-    combined.changes = resolvedChanges
-  }
-
-  return { args: combined, migrateLegacy }
 }
 
 export function createMcpServer(options: McpServerOptions = {}) {
@@ -605,7 +217,7 @@ export function createMcpServer(options: McpServerOptions = {}) {
             name: 'dsh-mindmap',
             version: SERVER_VERSION,
           },
-          instructions: MCP_INSTRUCTIONS,
+          instructions: externalMindmapInstructions,
         })
         return
       }
@@ -633,37 +245,7 @@ export function createMcpServer(options: McpServerOptions = {}) {
         try {
           const workspace = await currentWorkspace()
           const env = createNodeAtlasEnv(workspace, { readOnly, signal: controller.signal })
-          const prepared = await prepareToolCall(name as AtlasToolName, toolArgs, workspace, env)
-          let result: any
-          if (prepared.shortCircuitResult) {
-            result = prepared.shortCircuitResult
-          } else {
-            result = await engine.execute(
-              name as AtlasToolName,
-              prepared.args,
-              env,
-              prepared.migrateLegacy ? { migrateLegacy: true } : undefined,
-            )
-            if (name === 'atlas_read' && result?.map) {
-              const snapshot = await readSnapshot(env.port, result.map.id)
-              const legacy = planLegacyMapMigration(snapshot, isValidNormalizedPlot)
-              if (prepared.readFormat === 'dsl') {
-                const { map, ...rest } = result
-                result = {
-                  ...rest,
-                  mapId: map.id,
-                  title: map.title,
-                  dsl: formatAtlasDsl(map),
-                  ...(legacy.needsMigration ? { legacyMigration: { needsMigration: true, changes: legacy.changes } } : {}),
-                }
-              } else if (legacy.needsMigration) {
-                result = {
-                  ...result,
-                  legacyMigration: { needsMigration: true, changes: legacy.changes },
-                }
-              }
-            }
-          }
+          const result = await engine.execute(name as AtlasToolName, toolArgs, env)
           sendResult(id, {
             content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
             isError: false,
@@ -736,8 +318,8 @@ export function createMcpServer(options: McpServerOptions = {}) {
         }
         const task = typeof msg.params?.arguments?.task === 'string' ? msg.params.arguments.task.trim() : ''
         const promptText = task
-          ? `${MCP_INSTRUCTIONS}\n\n## 当前任务\n\n${task}`
-          : MCP_INSTRUCTIONS
+          ? `${externalMindmapInstructions}\n\n## 当前任务\n\n${task}`
+          : externalMindmapInstructions
         sendResult(id, {
           description: mindmapDescription,
           messages: [
@@ -774,7 +356,6 @@ export function createMcpServer(options: McpServerOptions = {}) {
       return
     }
 
-    // 处理客户端返回给本服务端请求的响应（如 roots/list）
     if (typeof parsed.method !== 'string' && parsed.id !== undefined) {
       const pending = pendingClientRequests.get(String(parsed.id))
       if (!pending) return

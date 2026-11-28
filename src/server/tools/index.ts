@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { AtlasError, createHostFiles, errorCode } from '../map-files.ts'
 import { libraryFiles } from '../library-files.ts'
 import { cleanupCreate } from '../cleanup-create.ts'
+import { createHostDrafts } from './draft-storage.ts'
 import { transactionPort, releaseFailedCreate } from './storage.ts'
 import { ATLAS_TOOLS, AtlasToolEngine, AtlasToolError, type AtlasToolEnv, type AtlasToolName } from './engine.ts'
 
@@ -77,11 +78,13 @@ export function registerTools(ctx: Context) {
     const workspaceRoot = policy.workspaceRoot
     const scope = { sessionId: exec.agent.id, workspaceRoot }
     const port = createHostFiles(ctx, scope, exec.signal, policy)
+    const drafts = createHostDrafts(ctx, scope, exec.signal, policy)
     return {
       workspaceRoot,
       readOnly: policy.mode === 'read-only',
       signal: exec.signal,
       port,
+      drafts,
       readLibrary: () => libraryFiles(ctx, scope, exec.signal).read(),
       transactionPort: mapId => transactionPort(ctx, scope, mapId, policy),
       releaseFailedCreate: (mapId, operationId, request, code) =>

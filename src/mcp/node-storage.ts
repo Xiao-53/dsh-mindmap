@@ -2,17 +2,32 @@ import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, unlink } from 'node:fs/promises'
 import type { BigIntStats } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
+import {
+  DRAFT_DSL_FILENAME,
+  DRAFT_NOTES_SUBDIR,
+  DRAFTS_DIR,
+  DRAFTS_ROOT,
+  formatDraftDirName,
+  parseDraftRelativePath,
+} from '../shared/draft-paths.ts'
 import { emptyLibrary, librarySchema, type LibraryState, type MapLibrary } from '../shared/library.ts'
 import { migrateLegacyLibrary } from '../shared/legacy-migrate.ts'
 import { workspaceComparisonKey } from '../shared/workspace-path.ts'
 import { cleanupCreateWithPorts } from '../server/cleanup-create.ts'
 import { AtlasError, DATA_ROOT, isNotFoundError, localPath, mapPath, type MapFilePort } from '../server/map-files.ts'
+import {
+  MAX_DSL_FILE_BYTES,
+  MAX_NOTE_FILE_BYTES,
+  MAX_NOTES_DIR_TOTAL_BYTES,
+  type DraftPort,
+} from '../server/tools/draft-storage.ts'
 import { releaseFailedCreateWithPorts } from '../server/tools/storage.ts'
 import type { AtlasToolEnv } from '../server/tools/engine.ts'
 import type { TransactionPort } from '../server/transaction.ts'
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024
 const ASSET_JSON_PATTERN = /^assets\/[A-Za-z0-9_-]+\.image\.json$/
+const NODE_ID_PATTERN = /^[A-Za-z0-9_-]+$/
 
 function statVersion(st: BigIntStats): string {
   return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`
@@ -274,7 +289,7 @@ export function createNodeStorage(workspaceRoot: string, options: NodeStorageOpt
           throw new AtlasError('invalid_data', '地图数据目录必须是普通目录')
         }
         const entries = await readdir(dataAbs, { withFileTypes: true })
-        return entries.filter(e => e.isDirectory()).map(e => e.name)
+        return entries.filter(e => e.isDirectory() && e.name !== DRAFTS_DIR).map(e => e.name)
       },
       async listEntries(id, relative) {
         opSignal.throwIfAborted()
@@ -423,11 +438,210 @@ export function createNodeStorage(workspaceRoot: string, options: NodeStorageOpt
     }
   }
 
+  function createDraftPort(): DraftPort {
+    async function resolveDraftsRoot() {
+      const { dataAbs, dataReal } = await resolveDataDir()
+      const dataLstat = await safeLstat(dataAbs)
+      if (dataLstat?.isSymbolicLink()) {
+        throw new AtlasError('path_outside_map', '拒绝符号链接数据目录')
+      }
+      if (dataLstat && !dataLstat.isDirectory()) {
+        throw new AtlasError('invalid_data', '地图数据目录必须是普通目录')
+      }
+      const draftsAbs = join(dataAbs, DRAFTS_DIR)
+      const draftsLstat = await safeLstat(draftsAbs)
+      if (draftsLstat?.isSymbolicLink()) {
+        throw new AtlasError('path_outside_map', '拒绝符号链接草稿根目录')
+      }
+      if (draftsLstat && !draftsLstat.isDirectory()) {
+        throw new AtlasError('invalid_data', '草稿根目录必须是普通目录')
+      }
+      const draftsReal = await resolveRealWithMissingTail(draftsAbs)
+      if (!isContained(dataReal, draftsReal, false)) {
+        throw new AtlasError('path_outside_map', '草稿根目录越过工作区数据边界')
+      }
+      return { draftsAbs, draftsReal, draftsLstat }
+    }
+
+    async function listExistingSubdirs(): Promise<string[]> {
+      const { draftsAbs, draftsLstat } = await resolveDraftsRoot()
+      if (!draftsLstat) return []
+      const entries = await readdir(draftsAbs, { withFileTypes: true })
+      return entries.map(e => e.name)
+    }
+
+    async function resolveDraftTarget(rawPath: string) {
+      const parsed = parseDraftRelativePath(rawPath, resolve(workspaceRoot))
+      if (!parsed.ok) throw new AtlasError(parsed.code, parsed.message)
+      const { draftsAbs, draftsReal } = await resolveDraftsRoot()
+      const subdirAbs = join(draftsAbs, parsed.value.subdir)
+      const subdirLstat = await safeLstat(subdirAbs)
+      if (subdirLstat?.isSymbolicLink()) {
+        throw new AtlasError('path_outside_map', `拒绝符号链接草稿子目录：${parsed.value.draftDir}`)
+      }
+      if (subdirLstat && !subdirLstat.isDirectory()) {
+        throw new AtlasError('invalid_data', `草稿子目录必须是普通目录：${parsed.value.draftDir}`)
+      }
+      const subdirReal = await resolveRealWithMissingTail(subdirAbs)
+      if (!isContained(draftsReal, subdirReal, false)) {
+        throw new AtlasError('path_outside_map', `草稿子目录越过边界：${parsed.value.draftDir}`)
+      }
+      const targetAbs = join(subdirAbs, ...parsed.value.innerPath.split('/'))
+      const targetReal = await resolveRealWithMissingTail(targetAbs)
+      if (!isContained(subdirReal, targetReal, false)) {
+        throw new AtlasError('path_outside_map', `草稿路径越过子目录边界：${rawPath}`)
+      }
+      return { parsed: parsed.value, subdirAbs, subdirReal, targetAbs, targetReal }
+    }
+
+    return {
+      async suggestDraftDir(topic, now) {
+        signal.throwIfAborted()
+        const existing = await listExistingSubdirs()
+        return `${DRAFTS_ROOT}/${formatDraftDirName(topic, now, existing)}`
+      },
+
+      async saveDslDraft(topic, dslText, now) {
+        signal.throwIfAborted()
+        if (readOnly) throw new AtlasError('permission_denied', '只读模式不能创建草稿')
+        if (Buffer.byteLength(dslText, 'utf8') > MAX_DSL_FILE_BYTES) {
+          throw new AtlasError('resource_too_large', 'DSL 草稿超过 16 MiB 上限')
+        }
+        const { draftsAbs, draftsReal } = await resolveDraftsRoot()
+        const existing = new Set(await listExistingSubdirs())
+
+        for (let attempt = 0; attempt < 100; attempt++) {
+          signal.throwIfAborted()
+          const subdir = formatDraftDirName(topic, now, existing)
+          const subdirAbs = join(draftsAbs, subdir)
+          const subdirReal = await resolveRealWithMissingTail(subdirAbs)
+          if (!isContained(draftsReal, subdirReal, false)) {
+            throw new AtlasError('path_outside_map', `草稿子目录越界：${subdir}`)
+          }
+          const subdirLstat = await safeLstat(subdirAbs)
+          if (subdirLstat) {
+            existing.add(subdir)
+            continue
+          }
+          const draftFileAbs = join(subdirAbs, DRAFT_DSL_FILENAME)
+          const notesDirAbs = join(subdirAbs, DRAFT_NOTES_SUBDIR)
+          await mkdir(subdirAbs, { recursive: true })
+          let handle
+          try {
+            handle = await open(draftFileAbs, 'wx')
+            await handle.writeFile(dslText, 'utf8')
+          } catch (error) {
+            if (fsErrorCode(error) === 'EEXIST') {
+              existing.add(subdir)
+              continue
+            }
+            throw error
+          } finally {
+            if (handle) await handle.close()
+          }
+          await mkdir(notesDirAbs, { recursive: true })
+          const draftDir = `${DRAFTS_ROOT}/${subdir}`
+          return {
+            draftDir,
+            draftFile: `${draftDir}/${DRAFT_DSL_FILENAME}`,
+            notesDir: `${draftDir}/${DRAFT_NOTES_SUBDIR}`,
+          }
+        }
+        throw new AtlasError('version_conflict', '无法为本次草稿分配可用目录，请稍后重试')
+      },
+
+      async readDslFile(rawPath) {
+        signal.throwIfAborted()
+        const { parsed, targetAbs } = await resolveDraftTarget(rawPath)
+        const info = await safeLstat(targetAbs)
+        if (!info) throw new AtlasError('invalid_data', `草稿结构文件不存在：${rawPath}`)
+        if (info.isSymbolicLink()) throw new AtlasError('path_outside_map', `拒绝符号链接草稿文件：${rawPath}`)
+        if (!info.isFile()) throw new AtlasError('invalid_data', `dslFile 必须是普通文件：${rawPath}`)
+        if (info.size > BigInt(MAX_DSL_FILE_BYTES)) {
+          throw new AtlasError('resource_too_large', `dslFile 超过 16 MiB 上限：${rawPath}`)
+        }
+        const raw = await readFile(targetAbs, 'utf8')
+        if (Buffer.byteLength(raw, 'utf8') > MAX_DSL_FILE_BYTES) {
+          throw new AtlasError('resource_too_large', `dslFile 超过 16 MiB 上限：${rawPath}`)
+        }
+        return {
+          text: raw.replace(/^\uFEFF/, ''),
+          draftDir: parsed.draftDir,
+          draftFile: parsed.relativePath,
+        }
+      },
+
+      async readNotesDir(rawPath) {
+        signal.throwIfAborted()
+        const { parsed, targetAbs, targetReal } = await resolveDraftTarget(rawPath)
+        const info = await safeLstat(targetAbs)
+        if (!info) throw new AtlasError('invalid_data', `notesDir 不存在：${rawPath}`)
+        if (info.isSymbolicLink()) throw new AtlasError('path_outside_map', `拒绝符号链接 notesDir：${rawPath}`)
+        if (!info.isDirectory()) throw new AtlasError('invalid_data', `notesDir 必须是目录：${rawPath}`)
+
+        const entries = (await readdir(targetAbs, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))
+        const notes: Record<string, string> = {}
+        const seenLower = new Set<string>()
+        let totalBytes = 0
+
+        for (const entry of entries) {
+          if (!/\.md$/i.test(entry.name)) continue
+          const childAbs = join(targetAbs, entry.name)
+          const childRel = `${parsed.relativePath}/${entry.name}`
+          const childInfo = await safeLstat(childAbs)
+          if (childInfo?.isSymbolicLink()) {
+            throw new AtlasError('path_outside_map', `拒绝符号链接笔记文件：${childRel}`)
+          }
+          if (!childInfo || !childInfo.isFile()) continue
+
+          const nodeId = entry.name.replace(/\.md$/i, '')
+          if (!NODE_ID_PATTERN.test(nodeId)) {
+            throw new AtlasError('invalid_data', `notesDir 文件名对应的节点 ID 非法：${entry.name}`)
+          }
+          const keyLower = nodeId.toLowerCase()
+          if (Object.hasOwn(notes, nodeId) || seenLower.has(keyLower)) {
+            throw new AtlasError('invalid_data', `notesDir 存在重复节点笔记：${nodeId}`)
+          }
+          seenLower.add(keyLower)
+
+          const childReal = await resolveRealWithMissingTail(childAbs)
+          if (!isContained(targetReal, childReal, false)) {
+            throw new AtlasError('path_outside_map', `笔记文件越过 notesDir 边界：${childRel}`)
+          }
+          if (childInfo.size > BigInt(MAX_NOTE_FILE_BYTES)) {
+            throw new AtlasError('resource_too_large', `节点笔记 ${entry.name} 超过 4 MiB 上限`)
+          }
+          const content = (await readFile(childAbs, 'utf8')).replace(/^\uFEFF/, '')
+          const byteLen = Buffer.byteLength(content, 'utf8')
+          if (byteLen > MAX_NOTE_FILE_BYTES) {
+            throw new AtlasError('resource_too_large', `节点笔记 ${entry.name} 超过 4 MiB 上限`)
+          }
+          if (content.trim().length === 0) {
+            throw new AtlasError(
+              'invalid_data',
+              `笔记文件为空或仅含空白，禁止空文件（如需清空节点正文请改用 removeNoteIds）：${childRel}`,
+              [{ path: childRel, code: 'empty_note_file', message: '笔记文件为空或仅含空白' }],
+            )
+          }
+          totalBytes += byteLen
+          if (totalBytes > MAX_NOTES_DIR_TOTAL_BYTES) {
+            throw new AtlasError('resource_too_large', 'notesDir 笔记总大小超过 48 MiB 上限')
+          }
+          notes[nodeId] = content
+        }
+
+        return { notes, draftDir: parsed.draftDir, notesDir: parsed.relativePath }
+      },
+    }
+  }
+
   const port = createMapPort(signal)
   const unabortablePort = createMapPort(new AbortController().signal)
+  const drafts = createDraftPort()
 
   return {
     port,
+    drafts,
     readLibrary,
     transactionPort: createTxPort,
     createEnv(): AtlasToolEnv {
@@ -436,6 +650,7 @@ export function createNodeStorage(workspaceRoot: string, options: NodeStorageOpt
         readOnly,
         signal,
         port,
+        drafts,
         readLibrary,
         transactionPort: createTxPort,
         releaseFailedCreate: (mapId, operationId, request, code) =>

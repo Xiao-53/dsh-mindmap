@@ -18,6 +18,7 @@ import type {
 } from '../shared/map-types.ts'
 
 export const DATA_ROOT = 'dsh-knowledge-maps'
+export const DRAFTS_DIR = '.drafts'
 export class AtlasError extends Error {
   code: string
   diagnostics: Diagnostic[]
@@ -196,7 +197,7 @@ export function createHostFiles(
         if (typeof ctx.fs.listDir === 'function') {
           const entries = await ctx.fs.listDir(data, signal)
           return entries
-            .filter((e) => e.type === 'directory')
+            .filter((e) => e.type === 'directory' && e.name !== DRAFTS_DIR)
             .map((e) => e.name)
         }
         const listing = await ctx.workspaceFiles.list(scope, DATA_ROOT, signal)
@@ -206,7 +207,7 @@ export function createHostFiles(
             '地图目录列举被宿主截断，请减少目录数量后重试',
           )
         return listing.entries
-          .filter((e) => e.type === 'directory')
+          .filter((e) => e.type === 'directory' && e.name !== DRAFTS_DIR)
           .map((e) => e.name)
       } catch (e) {
         if (isNotFoundError(e)) return []
@@ -591,7 +592,7 @@ export async function listMapHeaders(
   excluded: ReadonlySet<string> = new Set(),
   retired: ReadonlySet<string> = new Set(),
 ): Promise<MapListing> {
-  const allIds = await port.list()
+  const allIds = (await port.list()).filter((id) => id !== DRAFTS_DIR)
   const directoryCount = allIds.length
   let retiredCount = 0
   for (const id of allIds) {
@@ -642,7 +643,7 @@ export async function listMapHeaders(
   }
 }
 export async function listMaps(port: MapFilePort, retired: ReadonlySet<string> = new Set()): Promise<MapListing> {
-  const allIds = await port.list()
+  const allIds = (await port.list()).filter((id) => id !== DRAFTS_DIR)
   let retiredCount = 0
   const result: MapListing = {
     maps: [],

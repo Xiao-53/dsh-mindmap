@@ -1,5 +1,6 @@
 import type {
   Category,
+  Diagnostic,
   Group,
   Icon,
   KnowledgeMap,
@@ -7,12 +8,22 @@ import type {
   Occurrence,
   Relation,
   View,
-} from '../shared/map-types.ts'
-import { AtlasError } from '../server/map-files.ts'
+} from './map-types.ts'
 
 type RelationType = Relation['type']
 type IconName = Icon
 type Node = KnowledgeNode
+
+export class DslError extends Error {
+  code: string
+  diagnostics: Diagnostic[]
+  constructor(code: string, message: string, diagnostics: Diagnostic[] = []) {
+    super(message)
+    this.name = 'DslError'
+    this.code = code
+    this.diagnostics = diagnostics
+  }
+}
 
 const ID_RE = /^[A-Za-z0-9_-]+$/
 const CATEGORIES = new Set<Category>(['blue', 'sage', 'plum', 'gold', 'terra'])
@@ -71,10 +82,29 @@ interface ParsedViewDraft {
   lineNo: number
 }
 
-function dslError(lineNo: number, message: string): AtlasError {
-  return new AtlasError('invalid_data', `DSL 第 ${lineNo} 行：${message}`, [
+function dslError(lineNo: number, message: string): DslError {
+  return new DslError('invalid_data', `DSL 第 ${lineNo} 行：${message}`, [
     { path: `dsl:${lineNo}`, code: 'invalid_dsl', message },
   ])
+}
+
+function findUnescapedPipe(text: string): number {
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\' && text[i + 1] === '|') {
+      i++
+      continue
+    }
+    if (text[i] === '|') return i
+  }
+  return -1
+}
+
+function escapePipe(text: string): string {
+  return text.replaceAll('|', '\\|')
+}
+
+function unescapePipe(text: string): string {
+  return text.replaceAll('\\|', '|')
 }
 
 function parseMetaBracket(raw: string, lineNo: number): { category?: Category; icon?: IconName } {
@@ -111,7 +141,6 @@ function parseViewHeader(rest: string, lineNo: number): {
   let explicitParentViewId: string | null | undefined
   let explicitCenterNodeId: string | undefined
 
-  // 可选尾部括号标注：(of nodeId) / (center: nodeId) / (parent: viewId, center: nodeId) / (parent: null)
   const parenMatch = /\s*\(([^()]+)\)\s*$/.exec(working)
   if (parenMatch) {
     const inner = parenMatch[1].trim()
@@ -213,6 +242,7 @@ export function parseAtlasDsl(source: string): ParsedAtlasDsl {
   let currentGroup: Group | undefined
   let inEdges = false
   let lastDefinedNode: (DslMapContent['nodes'][number] & { firstViewId: string }) | undefined
+  let lastDefinedNodeHasSummary = false
 
   for (let i = 0; i < lines.length; i++) {
     const lineNo = i + 1
@@ -220,17 +250,22 @@ export function parseAtlasDsl(source: string): ParsedAtlasDsl {
     const trimmed = rawLine.trim()
     if (!trimmed || /^<!--[\s\S]*-->$/.test(trimmed)) continue
 
-    // 紧跟在节点定义后的缩进引用行 `> summary`
-    if (/^>\s*/.test(trimmed)) {
+    // 紧跟在节点定义后的缩进引用行 `  > summary`（支持无损多行摘要与空续行 `  >`）
+    const quoteMatch = /^\s*> ?(.*)$/.exec(rawLine)
+    if (quoteMatch) {
       if (!lastDefinedNode) throw dslError(lineNo, '摘要行 `>` 必须紧跟在节点定义行之后')
-      const extra = trimmed.replace(/^>\s*/, '').trim()
-      if (extra) {
-        lastDefinedNode.summary = lastDefinedNode.summary ? `${lastDefinedNode.summary} ${extra}` : extra
+      const cont = quoteMatch[1]
+      if (!lastDefinedNodeHasSummary) {
+        lastDefinedNode.summary = cont
+        lastDefinedNodeHasSummary = true
+      } else {
+        lastDefinedNode.summary = `${lastDefinedNode.summary}\n${cont}`
       }
       continue
     }
 
     lastDefinedNode = undefined
+    lastDefinedNodeHasSummary = false
 
     // 顶层标题 `# 地图标题`
     if (/^#\s+/.test(trimmed) && !/^##/.test(trimmed)) {
@@ -309,7 +344,6 @@ export function parseAtlasDsl(source: string): ParsedAtlasDsl {
     const itemBody = itemMatch[1].trim()
 
     if (inEdges) {
-      // `- [relId?] from -> to [: label]` 或 `- [relId?] from ..> to [: label]`
       let rest = itemBody
       let explicitId: string | undefined
       const idPrefix = /^\[([A-Za-z0-9_-]+)\]\s+(.+)$/.exec(rest)
@@ -341,9 +375,9 @@ export function parseAtlasDsl(source: string): ParsedAtlasDsl {
     }
 
     // 新节点定义 `- nodeId [meta?] title [-> sub:childViewId] [| summary]`
-    const pipeIdx = itemBody.indexOf('|')
+    const pipeIdx = findUnescapedPipe(itemBody)
     const head = (pipeIdx >= 0 ? itemBody.slice(0, pipeIdx) : itemBody).trim()
-    const summary = pipeIdx >= 0 ? itemBody.slice(pipeIdx + 1).trim() : ''
+    const summary = pipeIdx >= 0 ? itemBody.slice(pipeIdx + 1).replace(/^ /, '') : ''
 
     let workingHead = head
     let childViewId: string | undefined
@@ -370,7 +404,8 @@ export function parseAtlasDsl(source: string): ParsedAtlasDsl {
       titleRest = metaMatch[2].trim()
     }
 
-    if (!titleRest) {
+    const unescapedTitle = unescapePipe(titleRest)
+    if (!unescapedTitle) {
       throw dslError(lineNo, `节点 ${nodeId} 缺少标题`)
     }
     if (nodeMap.has(nodeId)) {
@@ -382,7 +417,7 @@ export function parseAtlasDsl(source: string): ParsedAtlasDsl {
 
     const nodeEntry: DslMapContent['nodes'][number] & { firstViewId: string } = {
       id: nodeId,
-      title: titleRest,
+      title: unescapedTitle,
       summary,
       category: category ?? currentGroup?.category ?? 'blue',
       icon: icon ?? (childViewId ? 'layers' : 'book'),
@@ -398,17 +433,17 @@ export function parseAtlasDsl(source: string): ParsedAtlasDsl {
       subviewLinksFromNodes.set(childViewId, { nodeId, viewId: currentView.id, lineNo })
     }
     lastDefinedNode = nodeEntry
+    lastDefinedNodeHasSummary = pipeIdx >= 0
   }
 
   if (!views.length) {
-    throw new AtlasError('invalid_data', 'DSL 至少需要定义一个 `## view`')
+    throw new DslError('invalid_data', 'DSL 至少需要定义一个 `## view`')
   }
   const rootView = views[0]
   if (!mapTitle) {
     mapTitle = rootView.title
   }
 
-  // 校验所有 @nodeId 引用均已定义
   for (const v of views) {
     for (const occ of v.occurrences) {
       if (!nodeMap.has(occ.nodeId)) {
@@ -417,7 +452,6 @@ export function parseAtlasDsl(source: string): ParsedAtlasDsl {
     }
   }
 
-  // 自动对齐子图双向指针（node.childViewId <-> view.centerNodeId + view.parentViewId）
   const viewById = new Map(views.map(v => [v.id, v]))
   for (const [childViewId, link] of subviewLinksFromNodes) {
     if (!viewById.has(childViewId)) {
@@ -436,7 +470,7 @@ export function parseAtlasDsl(source: string): ParsedAtlasDsl {
   for (let idx = 0; idx < views.length; idx++) {
     const v = views[idx]
     const nodeLink = subviewLinksFromNodes.get(v.id)
-    let centerNodeId = v.explicitCenterNodeId ?? nodeLink?.nodeId
+    const centerNodeId = v.explicitCenterNodeId ?? nodeLink?.nodeId
     if (v.explicitCenterNodeId && nodeLink && v.explicitCenterNodeId !== nodeLink.nodeId) {
       throw dslError(v.lineNo, `视图 ${v.id} 的中心节点 (${v.explicitCenterNodeId}) 与节点连向 (${nodeLink.nodeId}) 不一致`)
     }
@@ -546,7 +580,6 @@ export function formatAtlasDsl(map: KnowledgeMap): string {
   const nodeById = new Map(map.nodes.map(n => [n.id, n]))
   const relById = new Map(map.relations.map(r => [r.id, r]))
 
-  // 按从根视图向下的拓扑顺序输出视图，便于阅读和 round-trip
   const orderedViews: View[] = []
   const visited = new Set<string>()
   const byParent = new Map<string | null, View[]>()
@@ -569,9 +602,19 @@ export function formatAtlasDsl(map: KnowledgeMap): string {
 
   const emitNode = (node: Node) => {
     const sub = node.childViewId ? ` -> sub:${node.childViewId}` : ''
-    const cleanSummary = node.summary.replace(/\r\n?/g, ' ').replace(/\n/g, ' ').trim()
-    const summaryPart = cleanSummary ? ` | ${cleanSummary}` : ''
-    lines.push(`- ${node.id} [${node.icon}, ${node.category}] ${node.title}${sub}${summaryPart}`)
+    const safeTitle = escapePipe(node.title)
+    const normalizedSummary = node.summary.replace(/\r\n?/g, '\n')
+    if (!normalizedSummary) {
+      lines.push(`- ${node.id} [${node.icon}, ${node.category}] ${safeTitle}${sub}`)
+      return
+    }
+    const summaryLines = normalizedSummary.split('\n')
+    const firstLine = summaryLines[0]
+    const firstPart = firstLine ? ` | ${firstLine}` : ' |'
+    lines.push(`- ${node.id} [${node.icon}, ${node.category}] ${safeTitle}${sub}${firstPart}`)
+    for (const cont of summaryLines.slice(1)) {
+      lines.push(cont ? `  > ${cont}` : '  >')
+    }
   }
 
   for (let i = 0; i < orderedViews.length; i++) {
@@ -635,10 +678,14 @@ export function diffMapToChanges(
   options?: {
     currentNotes?: Record<string, string>
     notesUpdates?: Record<string, string>
+    removeNoteIds?: readonly string[]
   },
 ): Record<string, unknown>[] {
   if (rawTarget.rootViewId !== current.rootViewId) {
-    throw new AtlasError('invalid_data', `更新已有导图时根视图 ID 必须保持为 ${current.rootViewId}（当前 DSL 为 ${rawTarget.rootViewId}）`)
+    throw new DslError(
+      'invalid_data',
+      `更新已有导图时根视图 ID 必须保持为 ${current.rootViewId}（当前 DSL 为 ${rawTarget.rootViewId}）`,
+    )
   }
 
   // 对齐关系 ID：若 DSL 省略了 [relId] 但端点/类型/标签与现有关系一致，自动复用原关系 ID，避免误报删除。
@@ -714,11 +761,11 @@ export function diffMapToChanges(
     }
   }
 
-  // 4. 新增视图（暂不填 centerNodeId，交由下方 set_child_view 双向绑定）
+  // 4. 新增视图（暂不填 centerNodeId 与 relationIds，避免后续 prune 误删尚未添加的新关系）
   for (const tv of target.views) {
     if (!currentViewById.has(tv.id)) {
       const { centerNodeId: _c, ...viewWithoutCenter } = tv
-      changes.push({ op: 'add_view', view: viewWithoutCenter })
+      changes.push({ op: 'add_view', view: { ...viewWithoutCenter, relationIds: [] } })
     }
   }
 
@@ -785,7 +832,7 @@ export function diffMapToChanges(
     }
   }
 
-  // 7. 关系增改与视图 relationIds 更新、旧关系删除
+  // 7. 关系增改、旧关系删除与视图 relationIds 同步
   const targetRelById = new Map(target.relations.map(r => [r.id, r]))
   for (const tr of target.relations) {
     const cr = currentRelById.get(tr.id)
@@ -802,16 +849,19 @@ export function diffMapToChanges(
       }
     }
   }
-  for (const tv of target.views) {
-    const cv = currentViewById.get(tv.id)
-    if (!cv) continue
-    if (JSON.stringify(cv.relationIds) !== JSON.stringify(tv.relationIds)) {
-      changes.push({ op: 'set_view_relations', viewId: tv.id, relationIds: tv.relationIds })
-    }
-  }
   for (const cr of current.relations) {
     if (!targetRelById.has(cr.id)) {
       changes.push({ op: 'remove_relation', relationId: cr.id })
+    }
+  }
+  for (const tv of target.views) {
+    const cv = currentViewById.get(tv.id)
+    if (!cv) {
+      if (tv.relationIds.length > 0) {
+        changes.push({ op: 'set_view_relations', viewId: tv.id, relationIds: tv.relationIds })
+      }
+    } else if (JSON.stringify(cv.relationIds) !== JSON.stringify(tv.relationIds)) {
+      changes.push({ op: 'set_view_relations', viewId: tv.id, relationIds: tv.relationIds })
     }
   }
 
@@ -827,20 +877,34 @@ export function diffMapToChanges(
     }
   }
 
-  // 9. 仅更新显式提供的节点正文，未提及节点保留原正文
+  // 9. 仅更新 notesDir 显式提供的节点正文，以及 removeNoteIds 显式要求清空的节点正文
+  const currentNotes = options?.currentNotes ?? {}
+  const removeSet = new Set(options?.removeNoteIds ?? [])
+
   if (options?.notesUpdates) {
-    const currentNotes = options.currentNotes ?? {}
     for (const [nodeId, markdown] of Object.entries(options.notesUpdates)) {
       if (!targetNodeById.has(nodeId)) {
-        throw new AtlasError('invalid_data', `笔记目标节点不存在：${nodeId}`)
+        throw new DslError('invalid_data', `笔记目标节点不存在：${nodeId}`)
+      }
+      if (removeSet.has(nodeId)) {
+        throw new DslError('invalid_data', `节点 ${nodeId} 不能同时出现在 notesDir 与 removeNoteIds 中`)
+      }
+      if (!markdown.trim()) {
+        throw new DslError('invalid_data', `节点 ${nodeId} 的笔记正文不能为空；如需清空请改用 removeNoteIds`)
       }
       if ((currentNotes[nodeId] ?? '') === markdown) continue
-      if (markdown) {
-        changes.push({ op: 'set_note', nodeId, markdown })
-      } else {
-        changes.push({ op: 'remove_note', nodeId })
-      }
+      changes.push({ op: 'set_note', nodeId, markdown })
     }
+  }
+
+  for (const nodeId of removeSet) {
+    if (!targetNodeById.has(nodeId)) {
+      throw new DslError('invalid_data', `要清空正文的节点不存在或已在本次结构变更中删除：${nodeId}`)
+    }
+    const existingNode = currentNodeById.get(nodeId)
+    const hasExistingNote = Boolean(existingNode?.notePath || currentNotes[nodeId])
+    if (!hasExistingNote) continue
+    changes.push({ op: 'remove_note', nodeId })
   }
 
   return changes

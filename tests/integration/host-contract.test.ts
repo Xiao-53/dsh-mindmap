@@ -147,6 +147,7 @@ test('/mindmap 明确独立入口、跨主题可检验内容、子图详情、�
     '核心职责', '失效约束', '触发条件', '分支判据', '可观察的检验标准',
     '覆盖范围', '默认阅读起点', '不代表待核实事实已确认',
     '进入子图', 'area', 'scatter', 'donut',
+    '单页上限≠全图上限', '-> sub:', '.drafts/', 'notesDir', 'removeNoteIds', 'insertNote',
   ])
     assert.ok(mindmapAuthoring.includes(rule), rule)
 })

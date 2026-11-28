@@ -15,9 +15,12 @@ import { tmpdir } from 'node:os'
 import { join, resolve, relative, isAbsolute } from 'node:path'
 import {
   createHostFiles,
+  listMapHeaders,
+  listMaps,
   readSnapshot,
   saveLayout,
 } from '../../src/server/map-files.ts'
+import { createHostDrafts } from '../../src/server/tools/draft-storage.ts'
 import { fillLayout } from '../../src/shared/layout.ts'
 import { sampleMap } from '../support/maps.ts'
 import { libraryFiles } from '../../src/server/library-files.ts'
@@ -133,6 +136,33 @@ test('真实官方文件服务：分页、条件布局保存及 junction 越界�
     }), signal))
     assert.equal(compactRes.ok, true, compactRes.message)
     assert.deepEqual(compactRes.value.compactedIds, [])
+
+    // 验证 .drafts/ 目录创建、读写与扫描隔离（不进入列表、诊断或 directoryCount）
+    const draftsPort = createHostDrafts(ctx, scope, signal, { mode: 'workspace-write', workspaceRoot: directory, sessionId: 's1' } as any)
+    const beforeDirCount = (await listMaps(port)).capacity!.directoryCount
+    const suggested1 = await draftsPort.suggestDraftDir('化工原理第六章·蒸馏', new Date(2026, 10, 29))
+    assert.equal(suggested1, 'dsh-knowledge-maps/.drafts/20261129-化工原理第六章-蒸馏')
+    const savedDraft = await draftsPort.saveDslDraft('化工原理第六章·蒸馏', '# 化工原理第六章·蒸馏\n## view root | 总览\n- a 节点A\n', new Date(2026, 10, 29))
+    assert.equal(savedDraft.draftDir, 'dsh-knowledge-maps/.drafts/20261129-化工原理第六章-蒸馏')
+    assert.equal(savedDraft.draftFile, 'dsh-knowledge-maps/.drafts/20261129-化工原理第六章-蒸馏/map.atlas.md')
+    assert.equal(savedDraft.notesDir, 'dsh-knowledge-maps/.drafts/20261129-化工原理第六章-蒸馏/notes')
+    const suggested2 = await draftsPort.suggestDraftDir('化工原理第六章·蒸馏', new Date(2026, 10, 29))
+    assert.equal(suggested2, 'dsh-knowledge-maps/.drafts/20261129-化工原理第六章-蒸馏-2')
+    const readBack = await draftsPort.readDslFile(savedDraft.draftFile)
+    assert.match(readBack.text, /# 化工原理第六章·蒸馏/)
+    await writeFile(join(directory, savedDraft.notesDir, 'a.md'), '## 节点A\n正文内容', 'utf8')
+    const readNotes = await draftsPort.readNotesDir(savedDraft.notesDir)
+    assert.equal(readNotes.notes.a, '## 节点A\n正文内容')
+    await writeFile(join(directory, savedDraft.notesDir, 'empty.md'), '   \n', 'utf8')
+    await assert.rejects(draftsPort.readNotesDir(savedDraft.notesDir), /禁止空文件/)
+    await rm(join(directory, savedDraft.notesDir, 'empty.md'))
+    assert.equal((await port.list()).includes('.drafts'), false)
+    const listedMaps = await listMaps(port)
+    const listedHeaders = await listMapHeaders(port)
+    assert.equal(listedMaps.capacity!.directoryCount, beforeDirCount)
+    assert.equal(listedHeaders.capacity!.directoryCount, beforeDirCount)
+    assert.equal(listedMaps.diagnostics.some(d => d.path.includes('.drafts')), false)
+
     const outside = join(directory, 'outside')
     await mkdir(outside)
     await writeFile(join(outside, 'secret.md'), '不可读取')
