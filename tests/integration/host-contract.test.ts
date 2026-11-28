@@ -137,8 +137,16 @@ test('构建后的插件通过真实 Cordis/Typert/Gateway 绑定会话并检查
 })
 
 
-test('/mindmap 明确独立入口、跨主题可检验内容及覆盖边界', async () => {
-  const { mindmapAuthoring } = await import('../../src/server/prompts/authoring.ts')
-  for (const rule of ['入度为 0', '独立入口', '唯一根节点', '编造 dependency', '核心职责', '失效约束', '触发条件', '分支判据', '可观察的检验标准', '覆盖范围', '默认阅读起点', '不代表待核实事实已确认'])
+test('/mindmap 明确独立入口、跨主题可检验内容、子图详情、新 SVG 图型及覆盖边界', async () => {
+  const { mindmapSkillName, mindmapDescription, mindmapWhenToUse, mindmapAuthoring } = await import('../../src/server/prompts/authoring.ts')
+  assert.equal(mindmapSkillName, 'mindmap')
+  assert.ok(mindmapDescription.length > 0)
+  assert.ok(mindmapWhenToUse && mindmapWhenToUse.includes('思维导图'))
+  for (const rule of [
+    '入度为 0', '独立入口', '唯一根节点', '编造 `dependency`',
+    '核心职责', '失效约束', '触发条件', '分支判据', '可观察的检验标准',
+    '覆盖范围', '默认阅读起点', '不代表待核实事实已确认',
+    '进入子图', 'area', 'scatter', 'donut',
+  ])
     assert.ok(mindmapAuthoring.includes(rule), rule)
 })

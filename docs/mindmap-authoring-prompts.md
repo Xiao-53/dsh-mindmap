@@ -2,7 +2,7 @@
 
 0.3.11补充：失败占位由插件处理；skill提醒模型不扫描或删除地图及事务文件，不把atlas_list.incompleteCreates当成可读取地图。仅用户明确要求时调用atlas_cleanup_create清理指定mapId/operationId并由宿主授权；手动入口在回收站标题右侧“未完成创建”。清理会作废旧请求，不自动重新建图。具体规则见[交付说明](validation/0.3.11.md)。
 
-插件内嵌的mindmap skill没有独立SKILL.md副本，正文和发现描述来自`src/server/prompts/authoring.ts`中的mindmapAuthoring/mindmapDescription；同目录`register.ts`只注册skill。0.3.9起使用DSH原生`/mindmap` skill入口，旧`/minimap`指令及其恢复子命令完全删除。提示词目录为`src/server/prompts/`，编辑后需重新构建安装包并在DSH更新插件。工具参数由`src/server/tools/schemas.ts`校验，修改文案不会改变schema。
+插件内嵌的 mindmap skill 源文件位于标准 Markdown 文件 `src/server/prompts/SKILL.md`（带 YAML frontmatter：`name`、`description`、`whenToUse`），由 `src/server/prompts/authoring.ts` 在构建期经 esbuild 内联进 `lib/index.js`（开发/测试态直读文件），同目录 `register.ts` 通过 DSH 原生 `ctx.skills.register` 注册为 `/mindmap` 虚拟 skill。0.3.9 起使用 DSH 原生 `/mindmap` skill 入口，旧 `/minimap` 指令及其恢复子命令完全删除。编辑 `src/server/prompts/SKILL.md` 后需重新构建安装包并在 DSH 更新插件。工具参数由 `src/server/tools/schemas.ts` 校验，修改文案不会改变 schema。
 
 ## v0.4.1 节点详情与单页组织
 

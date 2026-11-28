@@ -33,7 +33,11 @@ const offline = await build({
 
 export async function buildPlugin(name, outdir = 'lib') {
   const packageName = JSON.stringify(name)
-  const define = { __DSH_MINDMAP_PACKAGE_NAME__: packageName }
+  const skillMarkdown = await readFile(new URL('../src/server/prompts/SKILL.md', import.meta.url), 'utf8')
+  const define = {
+    __DSH_MINDMAP_PACKAGE_NAME__: packageName,
+    __MINDMAP_SKILL_MD__: JSON.stringify(skillMarkdown),
+  }
   await build({
     entryPoints: {
       index: 'src/index.ts',
