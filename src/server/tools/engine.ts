@@ -3,6 +3,8 @@ import { z } from 'zod'
 import { insertAnchoredNote } from '../../shared/note-position.ts'
 import { digest } from '../../shared/fingerprint.ts'
 import { fillLayout } from '../../shared/layout.ts'
+import { planLegacyMapMigration } from '../../shared/legacy-migrate.ts'
+import { isValidNormalizedPlot } from '../../shared/note-plot.ts'
 import type { LibraryState } from '../../shared/library.ts'
 import type { Diagnostic, MapSnapshot } from '../../shared/map-types.ts'
 import { validateMap } from '../../shared/validate-map.ts'
@@ -118,6 +120,10 @@ const MAX_PREVIEWS = 128
 const text = (value: unknown) => JSON.stringify(value, null, 2) + '\n'
 const hash = (value: unknown) => digest(new TextEncoder().encode(JSON.stringify(value)))
 
+export interface AtlasToolExecuteOptions {
+  migrateLegacy?: boolean
+}
+
 export class AtlasToolEngine {
   private readonly owner = randomUUID()
   private readonly previews = new Map<string, PreviewEntry>()
@@ -128,7 +134,7 @@ export class AtlasToolEngine {
     while (this.previews.size >= MAX_PREVIEWS) this.previews.delete(this.previews.keys().next().value!)
   }
 
-  async execute(name: AtlasToolName, raw: unknown, env: AtlasToolEnv): Promise<any> {
+  async execute(name: AtlasToolName, raw: unknown, env: AtlasToolEnv, options?: AtlasToolExecuteOptions): Promise<any> {
     try {
       const parsed = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
       const id =
@@ -140,7 +146,7 @@ export class AtlasToolEngine {
             ? parsed.mapId
             : ''
       return await serializeMap(`${workspaceComparisonKey(env.workspaceRoot)}\0${id}`, () =>
-        this.invoke(name, raw, env),
+        this.invoke(name, raw, env, options),
       )
     } catch (e) {
       throw new AtlasToolError(
@@ -151,7 +157,7 @@ export class AtlasToolEngine {
     }
   }
 
-  private async invoke(name: AtlasToolName, raw: unknown, env: AtlasToolEnv): Promise<any> {
+  private async invoke(name: AtlasToolName, raw: unknown, env: AtlasToolEnv, options?: AtlasToolExecuteOptions): Promise<any> {
     const { port, signal } = env
     if (name === 'atlas_list') {
       listSchema.parse(raw)
@@ -179,16 +185,29 @@ export class AtlasToolEngine {
       return env.cleanupCreate(args.mapId, args.operationId)
     }
 
-    const args: any = (
-      name === 'atlas_read'
-        ? readSchema
-        : name === 'atlas_create'
-          ? createSchema
-          : name === 'atlas_preview'
-            ? previewSchema
-            : applySchema
-    ).parse(raw)
-    const request = await hash(args)
+    const migrateOnly = Boolean(
+      options?.migrateLegacy &&
+      (name === 'atlas_apply' || name === 'atlas_preview') &&
+      raw &&
+      typeof raw === 'object' &&
+      Array.isArray((raw as { changes?: unknown }).changes) &&
+      (raw as { changes: unknown[] }).changes.length === 0,
+    )
+    const args: any = migrateOnly
+      ? (name === 'atlas_preview'
+          ? previewSchema.omit({ changes: true }).extend({ changes: z.array(z.never()).length(0) })
+          : applySchema.omit({ changes: true }).extend({ changes: z.array(z.never()).length(0) })
+        ).parse(raw)
+      : (
+          name === 'atlas_read'
+            ? readSchema
+            : name === 'atlas_create'
+              ? createSchema
+              : name === 'atlas_preview'
+                ? previewSchema
+                : applySchema
+        ).parse(raw)
+    const request = await hash(options?.migrateLegacy ? { ...args, migrateLegacy: true } : args)
     const mapId = name === 'atlas_create' ? 'map-' + (await hash({ operationId: args.operationId })).slice(0, 32) : args.mapId
     const libraryState = (await env.readLibrary()).data
     if (libraryState.deletedMapIds?.includes(mapId) || libraryState.purgedMapIds?.includes(mapId))
@@ -284,6 +303,7 @@ export class AtlasToolEngine {
 
     let proposal
     let newAnchoredPath: string | undefined
+    let legacyPlan: ReturnType<typeof planLegacyMapMigration> | undefined
     if (name === 'atlas_create') {
       const map = { ...args.content, id: mapId, schemaVersion: 1 }
       for (const nodeId of Object.keys(args.notes))
@@ -293,6 +313,13 @@ export class AtlasToolEngine {
       const checked = validateMap(map, mapId)
       if (!checked.ok) throw new AtlasError('invalid_data', '创建结构无效', checked.diagnostics)
       proposal = { map: checked.value, notes: args.notes, affectedIds: map.nodes.map((n: any) => n.id), removals: [] as string[] }
+    } else if (migrateOnly) {
+      proposal = {
+        map: structuredClone(snapshot!.map),
+        notes: { ...snapshot!.notes },
+        affectedIds: [] as string[],
+        removals: [] as string[],
+      }
     } else {
       const change = args.changes[0]
       if (change.op === 'insert_note_content') {
@@ -316,6 +343,18 @@ export class AtlasToolEngine {
       }
     }
 
+    if (snapshot && options?.migrateLegacy) {
+      legacyPlan = planLegacyMapMigration(snapshot, isValidNormalizedPlot)
+      for (const [nodeId, migratedMarkdown] of Object.entries(legacyPlan.notes)) {
+        if (!proposal.map.nodes.some(n => n.id === nodeId)) continue
+        // 仅对本次未显式改写的旧节点应用自动迁移，避免覆盖新写入内容。
+        if ((proposal.notes[nodeId] ?? '') === (snapshot.notes[nodeId] ?? '')) {
+          proposal.notes[nodeId] = migratedMarkdown
+          if (!proposal.affectedIds.includes(nodeId)) proposal.affectedIds.push(nodeId)
+        }
+      }
+    }
+
     proposal.removals.push(...validateCandidatePlots(snapshot?.notes ?? {}, proposal.notes, proposal.map))
     const files = new Map<string, string | null>()
     if (!snapshot || JSON.stringify(snapshot.map) !== JSON.stringify(proposal.map)) files.set('map.json', text(proposal.map))
@@ -328,8 +367,15 @@ export class AtlasToolEngine {
         files.set(n.notePath, null)
     const membership = (map: MapSnapshot['map']) =>
       map.views.map(v => ({ id: v.id, groups: v.groups.map(g => g.id), occurrences: v.occurrences }))
-    if (snapshot?.layout && JSON.stringify(membership(snapshot.map)) !== JSON.stringify(membership(proposal.map)))
-      files.set('layout.json', text(fillLayout(proposal.map, snapshot.layout, {})))
+    const baseLayout = legacyPlan?.layout ?? snapshot?.layout
+    const membershipChanged = Boolean(
+      snapshot && JSON.stringify(membership(snapshot.map)) !== JSON.stringify(membership(proposal.map)),
+    )
+    if (baseLayout && membershipChanged) {
+      files.set('layout.json', text(fillLayout(proposal.map, baseLayout, {})))
+    } else if (legacyPlan?.layout) {
+      files.set('layout.json', text(legacyPlan.layout))
+    }
 
     const overlay = overlayFiles(port, mapId, files)
     // 候选包含笔记资源解析与布局校验，正式写入前完成。

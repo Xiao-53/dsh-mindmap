@@ -211,7 +211,7 @@ test('Stdio MCP Server 端到端协议、6 工具全流程、删除预览、分�
       assert.equal(rawSchema.includes('"anyOf"'), false, `${tool.name} 不应含 anyOf`)
       assert.equal(rawSchema.includes('"oneOf"'), false, `${tool.name} 不应含 oneOf`)
       assert.equal(rawSchema.includes('"const"'), false, `${tool.name} 不应含 const`)
-      assert.ok(rawSchema.length < 4600, `${tool.name} schema 应足够紧凑 (${rawSchema.length}B)`)
+      assert.ok(rawSchema.length < 5200, `${tool.name} schema 应足够紧凑 (${rawSchema.length}B)`)
     }
 
     const promptsList = await client.request('prompts/list')
@@ -591,6 +591,195 @@ test('Stdio MCP Server：文件优先工作流（payloadFile + notesDir + markdo
 
     const after = await client.callTool('atlas_read', { mapId, nodeIds: ['vle-basic'] })
     assert.equal(after.payload.notes['vle-basic'], '## 更新后的图解法\n保留核心公式并移除旧图块验证预览。')
+  } finally {
+    await client.close()
+    await rm(workspace, { recursive: true, force: true })
+    await rm(draftDir, { recursive: true, force: true })
+  }
+})
+
+test('Stdio MCP Server：轻量 Markdown DSL 建图、format=dsl 导出、DSL 差异更新及旧格式导图自动升级', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-mcp-dsl-'))
+  const draftDir = await mkdtemp(join(tmpdir(), 'dsh-mcp-dsl-draft-'))
+  const client = new McpTestClient(['--workspace', workspace])
+  try {
+    await client.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} })
+    client.notify('notifications/initialized')
+
+    // 1. 使用极简 Markdown DSL 创建 3 层嵌套子图（overview -> sub-1 -> sub-2）+ 跨视图复用节点 + 原生笔记目录
+    const notesDir = join(draftDir, 'notes')
+    await mkdir(notesDir, { recursive: true })
+    await writeFile(join(notesDir, 'vle-basic.md'), '## 气液相平衡\n$$y = \\frac{\\alpha x}{1+(\\alpha-1)x}$$', 'utf8')
+    await writeFile(join(notesDir, 'mccabe-thiele.md'), '## 阶梯作图法\n逐板求解理论板数。', 'utf8')
+
+    const dslPath = join(draftDir, 'map.atlas.md')
+    await writeFile(
+      dslPath,
+      [
+        '# 化工原理第六章·蒸馏',
+        'operationId: dsl-create-001',
+        '',
+        '## view overview | 第六章总览',
+        '### group g1 | 1. 相平衡基础 [blue]',
+        '- vle-basic [formula] 气液相平衡 -> sub:sub-1 | 建立二元物系相平衡方程与 y-x 平衡线',
+        '- raoult [book] 拉乌尔定律 | 理想溶液气液相平衡边界条件',
+        '### edges',
+        '- vle-basic -> raoult : 理想特例',
+        '',
+        '## view sub-1 | 气液相平衡子图',
+        '### group s1 | 1. 精馏塔计算 [sage]',
+        '- tray-design [layers] 板式塔设计 -> sub:sub-2 | 确定理论板数与回流比约束',
+        '- @raoult',
+        '### edges',
+        '- raoult ..> tray-design : 平衡基准',
+        '',
+        '## view sub-2 | 板式塔三级子图',
+        '- mccabe-thiele [target, gold] McCabe-Thiele 图解法',
+        '  > 通过操作线与平衡线阶梯作图求理论板数',
+      ].join('\n'),
+      'utf8',
+    )
+
+    const created = await client.callTool('atlas_create', { dslFile: dslPath, notesDir })
+    assert.equal(created.isError, false, JSON.stringify(created.payload))
+    const mapId = created.payload.mapId
+
+    // 2. 用 format: 'dsl' 读取并验证往返结构完整
+    const readDsl = await client.callTool('atlas_read', { mapId, format: 'dsl' })
+    assert.equal(readDsl.isError, false, JSON.stringify(readDsl.payload))
+    assert.equal(readDsl.payload.map, undefined)
+    assert.match(readDsl.payload.dsl, /# 化工原理第六章·蒸馏/)
+    assert.match(readDsl.payload.dsl, /## view sub-2 \| 板式塔三级子图 \(parent: sub-1, center: tray-design\)/)
+    assert.match(readDsl.payload.dsl, /- @raoult/)
+
+    // 3. 在磁盘模拟一份旧格式导图（v1 layout.json + 旧 dsh-plot 缺 version + 旧图片引用语法），测试旧图读取提示、DSL 差异更新与原子迁移
+    const legacyMapId = 'legacy-old-map'
+    const legacyDir = join(workspace, 'dsh-knowledge-maps', legacyMapId)
+    await mkdir(join(legacyDir, 'notes'), { recursive: true })
+    await writeFile(
+      join(legacyDir, 'map.json'),
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          id: legacyMapId,
+          title: '旧版传热导图',
+          rootViewId: 'root',
+          nodes: [
+            { id: 'cond', title: '热传导', summary: '傅里叶定律描述导热通量', category: 'blue', icon: 'formula', notePath: 'notes/cond.md' },
+            { id: 'conv', title: '对流传热', summary: '牛顿冷却定律与努塞尔准数', category: 'sage', icon: 'layers', notePath: 'notes/conv.md' },
+          ],
+          views: [
+            {
+              id: 'root',
+              title: '传热总览',
+              parentViewId: null,
+              groups: [{ id: 'g1', title: '传热方式', number: '1', category: 'blue' }],
+              occurrences: [
+                { nodeId: 'cond', groupId: 'g1' },
+                { nodeId: 'conv', groupId: 'g1' },
+              ],
+              relationIds: ['custom-rel-1'],
+            },
+          ],
+          relations: [{ id: 'custom-rel-1', fromNodeId: 'cond', toNodeId: 'conv', type: 'dependency' }],
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    )
+    await writeFile(
+      join(legacyDir, 'layout.json'),
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          mapId: legacyMapId,
+          views: [
+            {
+              viewId: 'root',
+              nodes: [
+                { nodeId: 'cond', x: 123, y: 234, width: 220, manual: true },
+                { nodeId: 'conv', x: 420, y: 234, width: 220, manual: false },
+              ],
+              groups: [{ groupId: 'g1', x: 80, y: 180, width: 600, height: 200 }],
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    )
+    await writeFile(
+      join(legacyDir, 'notes', 'cond.md'),
+      [
+        '## 傅里叶定律',
+        '',
+        '```dsh-plot',
+        '{"id":"fourier","type":"function","expr":"-2*x","xRange":[0,5],"yRange":[-10,0]}',
+        '```',
+      ].join('\n'),
+      'utf8',
+    )
+    await writeFile(join(legacyDir, 'notes', 'conv.md'), '## 对流传热\n保留未修改节点的原始正文。', 'utf8')
+
+    // 读取旧导图（DSL 格式），验证自动检测到 legacyMigration
+    const legacyRead = await client.callTool('atlas_read', { mapId: legacyMapId, format: 'dsl' })
+    assert.equal(legacyRead.isError, false, JSON.stringify(legacyRead.payload))
+    assert.equal(legacyRead.payload.legacyMigration?.needsMigration, true)
+    assert.ok(legacyRead.payload.legacyMigration.changes.length >= 2)
+
+    // 基于导出的 DSL 编辑旧图：新增一个节点 + 一个子图（故意不写 [custom-rel-1] 测试自动复用原关系 ID），同时 migrateLegacy: true 一次原子升级！
+    const editedDslPath = join(draftDir, 'legacy-edited.atlas.md')
+    await writeFile(
+      editedDslPath,
+      [
+        '# 旧版传热导图（已升级）',
+        '',
+        '## view root | 传热总览',
+        '### group g1 | 1. 传热方式 [blue]',
+        '- cond [formula, blue] 热传导 | 傅里叶定律描述导热通量',
+        '- conv [layers, sage] 对流传热 -> sub:conv-sub | 牛顿冷却定律与努塞尔准数',
+        '- rad [spark, gold] 热辐射 | 斯蒂芬-玻尔兹曼定律与黑体辐射',
+        '### edges',
+        '- cond -> conv',
+        '- conv ..> rad : 高温并存',
+        '',
+        '## view conv-sub | 对流传热子图',
+        '- nusselt [formula, sage] 努塞尔准数关联式 | 强制对流与自然对流经验公式',
+      ].join('\n'),
+      'utf8',
+    )
+    const partialNotesDir = join(draftDir, 'partial-notes')
+    await mkdir(partialNotesDir, { recursive: true })
+    await writeFile(join(partialNotesDir, 'rad.md'), '## 热辐射\n$$E_b = \\sigma T^4$$', 'utf8')
+
+    const upgraded = await client.callTool('atlas_apply', {
+      mapId: legacyMapId,
+      expectedFingerprint: legacyRead.payload.fingerprint,
+      operationId: 'upgrade-legacy-001',
+      dslFile: editedDslPath,
+      notesDir: partialNotesDir,
+      migrateLegacy: true,
+    })
+    assert.equal(upgraded.isError, false, JSON.stringify(upgraded.payload))
+
+    // 验证：1) 关系 custom-rel-1 被智能复用未误删；2) 旧版 layout 升到 v2 且 cond 手动坐标 (123,234) 完整保留；3) 旧 dsh-plot 升到 version 1；4) 未提及的 conv 笔记完整保留；5) 新增 rad 笔记与子图落盘
+    const afterLegacy = await client.callTool('atlas_read', { mapId: legacyMapId })
+    assert.equal(afterLegacy.isError, false)
+    assert.equal(afterLegacy.payload.legacyMigration, undefined)
+    assert.equal(afterLegacy.payload.map.title, '旧版传热导图（已升级）')
+    assert.ok(afterLegacy.payload.map.relations.some((r: any) => r.id === 'custom-rel-1'))
+    assert.equal(afterLegacy.payload.map.views.length, 2)
+    assert.equal(afterLegacy.payload.notes.conv, '## 对流传热\n保留未修改节点的原始正文。')
+    assert.match(afterLegacy.payload.notes.cond, /"version":1/)
+    assert.match(afterLegacy.payload.notes.rad, /\\sigma T\^4/)
+    const upgradedLayout = JSON.parse(await readFile(join(legacyDir, 'layout.json'), 'utf8'))
+    assert.equal(upgradedLayout.schemaVersion, 2)
+    const condPos = upgradedLayout.views.find((v: any) => v.viewId === 'root').nodes.find((n: any) => n.nodeId === 'cond')
+    assert.equal(condPos.x, 123)
+    assert.equal(condPos.y, 234)
+    assert.equal(condPos.manual, true)
   } finally {
     await client.close()
     await rm(workspace, { recursive: true, force: true })

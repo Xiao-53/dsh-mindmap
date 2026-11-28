@@ -161,19 +161,58 @@ const CHANGES_ARRAY_SCHEMA = {
   },
 }
 
+const NOTE_ENTRIES_SCHEMA = {
+  type: 'array',
+  description: '节点 Markdown 详情数组 [{ nodeId, markdown }]。',
+  items: {
+    type: 'object',
+    properties: {
+      nodeId: ID_STRING,
+      markdown: { type: 'string' },
+    },
+    required: ['nodeId', 'markdown'],
+    additionalProperties: false,
+  },
+}
+
 const COMPACT_TOOL_SCHEMAS: Partial<Record<AtlasToolName, JsonSchemaObject>> = {
+  atlas_read: {
+    type: 'object',
+    properties: {
+      mapId: ID_STRING,
+      nodeIds: { type: 'array', items: ID_STRING },
+      viewIds: { type: 'array', items: ID_STRING },
+      query: { type: 'string' },
+      cursor: { type: 'string' },
+      format: {
+        type: 'string',
+        enum: ['json', 'dsl'],
+        description: '结构返回格式：默认 json；传 dsl 返回轻量 Markdown DSL（约省 65% token，可直接落盘编辑后用 dslFile 更新）',
+      },
+    },
+    required: ['mapId'],
+    additionalProperties: false,
+  },
   atlas_create: {
     type: 'object',
     properties: {
+      dslFile: {
+        type: 'string',
+        description: '最推荐（最省 token）：本地 .atlas.md 轻量 Markdown DSL 结构文件路径，配合 notesDir（各节点 <nodeId>.md）使用。',
+      },
+      dsl: {
+        type: 'string',
+        description: '可选：行内 Markdown DSL 结构文本（小图可直接传）。',
+      },
       payloadFile: {
         type: 'string',
-        description: '大导图首选：本地 JSON 草稿文件路径（含 operationId、content 及可选 notesDir/noteEntries/notes）。先写文件再调用，出错只需局部改文件重调，无需重复输出超长参数。',
+        description: '可选：本地 JSON 草稿文件路径（含 operationId、content 及可选 notesDir/noteEntries/notes）。',
       },
       notesDir: {
         type: 'string',
-        description: '大导图首选：存放节点原文 Markdown 的本地目录路径，按 <nodeId>.md 自动读取，写公式与 dsh-plot 无需 JSON 转义。',
+        description: '大导图首选：存放节点原文 Markdown 的本地目录路径，按 <nodeId>.md 自动读取，免 JSON 转义。',
       },
-      operationId: { ...ID_STRING, description: '幂等操作 ID（与 payloadFile 同用时可覆盖文件内字段）' },
+      operationId: { ...ID_STRING, description: '幂等操作 ID（与 dslFile/payloadFile 同用时可覆盖文件内字段）' },
       content: {
         type: 'object',
         properties: {
@@ -186,22 +225,10 @@ const COMPACT_TOOL_SCHEMAS: Partial<Record<AtlasToolName, JsonSchemaObject>> = {
         required: ['title', 'rootViewId', 'nodes', 'views', 'relations'],
         additionalProperties: false,
       },
-      noteEntries: {
-        type: 'array',
-        description: '行内传参推荐：节点 Markdown 详情数组 [{ nodeId, markdown }]。',
-        items: {
-          type: 'object',
-          properties: {
-            nodeId: ID_STRING,
-            markdown: { type: 'string' },
-          },
-          required: ['nodeId', 'markdown'],
-          additionalProperties: false,
-        },
-      },
+      noteEntries: NOTE_ENTRIES_SCHEMA,
       notes: {
         type: 'object',
-        description: '兼容旧格式：nodeId -> markdown 映射（优先使用 payloadFile+notesDir 或 noteEntries）。',
+        description: '兼容旧格式：nodeId -> markdown 映射。',
         additionalProperties: { type: 'string' },
       },
     },
@@ -210,9 +237,21 @@ const COMPACT_TOOL_SCHEMAS: Partial<Record<AtlasToolName, JsonSchemaObject>> = {
   atlas_preview: {
     type: 'object',
     properties: {
+      dslFile: {
+        type: 'string',
+        description: '推荐（大改/更新旧图）：编辑后的 .atlas.md DSL 路径，自动与当前导图计算最小变更差异（未改动节点保留原正文与手动位置）。',
+      },
+      dsl: { type: 'string', description: '可选：行内编辑后的 Markdown DSL 文本。' },
+      notesDir: { type: 'string', description: '可选：仅放本次新增或修改的 <nodeId>.md 笔记目录，未提及节点保留原正文。' },
+      noteEntries: NOTE_ENTRIES_SCHEMA,
+      notes: { type: 'object', additionalProperties: { type: 'string' } },
       payloadFile: {
         type: 'string',
-        description: '可选：本地 JSON 变更草稿文件路径（含 mapId、expectedFingerprint、changes）；行内参数可覆盖同名字段。',
+        description: '可选：本地 JSON 变更草稿文件路径（含 mapId、expectedFingerprint、changes）。',
+      },
+      migrateLegacy: {
+        type: 'boolean',
+        description: '可选：设为 true 时同时预览/校验旧格式（v1/columns 布局、旧 dsh-plot、旧图片链接）自动升级。',
       },
       mapId: ID_STRING,
       expectedFingerprint: { type: 'string', minLength: 1 },
@@ -223,9 +262,21 @@ const COMPACT_TOOL_SCHEMAS: Partial<Record<AtlasToolName, JsonSchemaObject>> = {
   atlas_apply: {
     type: 'object',
     properties: {
+      dslFile: {
+        type: 'string',
+        description: '推荐（大改/更新旧图）：编辑后的 .atlas.md DSL 路径，自动计算最小差异提交；与 atlas_preview 共用同一文件可无缝接 previewToken。',
+      },
+      dsl: { type: 'string', description: '可选：行内编辑后的 Markdown DSL 文本。' },
+      notesDir: { type: 'string', description: '可选：仅放本次新增或修改的 <nodeId>.md 笔记目录，未提及节点保留原正文。' },
+      noteEntries: NOTE_ENTRIES_SCHEMA,
+      notes: { type: 'object', additionalProperties: { type: 'string' } },
       payloadFile: {
         type: 'string',
-        description: '可选：本地 JSON 变更草稿文件路径，可与 atlas_preview 共用，行内仅补充 operationId / previewToken 即可提交。',
+        description: '可选：本地 JSON 变更草稿文件路径，可与 atlas_preview 共用。',
+      },
+      migrateLegacy: {
+        type: 'boolean',
+        description: '可选：设为 true 时在同一次原子事务中升级旧版 v1/columns 布局、旧 dsh-plot 图块与旧图片引用（也可不传 changes 单独执行纯升级）。',
       },
       mapId: ID_STRING,
       expectedFingerprint: { type: 'string', minLength: 1 },
