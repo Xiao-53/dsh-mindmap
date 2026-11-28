@@ -261,7 +261,7 @@ test('按组块宽度适配：不按高度压扁、超高顶部对齐、田字�
   assert.ok(Math.abs(neighborZoom - Math.min(2.5, fitNormal.zoom + 0.1)) < 1e-9)
   const focused = targetReading(reading, 'root', 'n2', layout, {}, { width: 480, height: 600 }, neighborZoom)
   assert.ok(Math.abs(focused.cameras.root.zoom - neighborZoom) < 1e-9)
-  assert.equal(neighborFocusZoom(vertical, {}, { width: 5000, height: 4000 }), 1.25)
+  assert.equal(neighborFocusZoom(vertical, {}, { width: 5000, height: 4000 }), 1)
   assert.equal(targetReading(reading, 'root', 'n2', layout, {}, viewport, 3).cameras.root.zoom, 2.5)
 })
 

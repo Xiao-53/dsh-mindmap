@@ -71,10 +71,10 @@ export function fitCameraForView(
   const targetWidth = useGroup ? maxGroupWidth : Math.max(1, bounds.width)
   const alignWidth = useGroup ? firstGroup.width : targetWidth
   const originX = useGroup ? firstGroup.x : bounds.x
-  const padX = Math.min(56, Math.max(24, viewport.width * 0.06))
+  const padX = Math.min(112, Math.max(56, viewport.width * 0.16))
   const zoom = Math.max(
     0.02,
-    Math.min(1.15, Math.max(1, viewport.width - padX) / targetWidth),
+    Math.min(0.9, Math.max(1, viewport.width - padX) / targetWidth),
   )
   const usableHeight = Math.max(120, viewport.height - 64)
   const scaledHeight = bounds.height * zoom
