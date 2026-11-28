@@ -72,4 +72,4 @@ EdgeItem      := "- " ("[" RelId "] ")? NodeId (" -> " | " ..> ") NodeId (" : " 
 2. **关系身份智能复用**：若目标 DSL 中某连线的 ID 不在现图 `relations` 中，但现图存在尚未匹配且 `(fromNodeId, toNodeId, type, label ?? '')` 完全一致的关系，自动复用该原关系 ID（并同步替换目标视图 `relationIds`），避免无故触发删除拦截。
 3. **严格变更执行序**：
    `set_map_title` → 解除变更/已删节点的旧 `set_child_view(null)` → `add_node` / `update_node` → `add_view` → `update_view` + 分组/出现位置增改删 → 绑定新 `set_child_view` → `add_relation` / `update_relation` / `set_view_relations` / `remove_relation` → `delete_view` → `delete_node` → `set_note`（仅 `notesDir` 中提及节点）→ `remove_note`（仅 `removeNoteIds` 中显式节点）。
-4. **未提及节点保护**：`notesDir` 仅更新包含 `.md` 文件的节点正文；未出现在 `notesDir` 且不在 `removeNoteIds` 中的节点完整保留原有正文与磁盘路径。
+4. **未提及节点与 `removeNoteIds` 边界**：`notesDir` 仅更新包含 `.md` 文件的节点正文；未出现在 `notesDir` 且不在 `removeNoteIds` 中的节点完整保留原有正文与磁盘路径。`removeNoteIds` 中若包含目标结构中不存在的节点（含本次 `dsl` 已删除的节点）直接报 `invalid_data`；若指向目标结构中存在但当前本无笔记的节点则视作无变化跳过。

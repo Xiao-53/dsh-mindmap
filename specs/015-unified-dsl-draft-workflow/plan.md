@@ -39,7 +39,7 @@
 
 | 宪章原则 | Phase 0 评估 | Phase 1 设计后复核 | 说明 |
 | --- | --- | --- | --- |
-| **I. 内容生成与界面实现职责分离** | PASS（带措辞注记） | PASS | 模型仍只输出知识结构与 Markdown 正文，绝不触碰 HTML/CSS/坐标/`layout.json`；磁盘落盘仍为 `map.json` + 独立 Markdown 笔记。宪章第一条“输出仅限 JSON 知识结构”在本次升级为“轻量 DSL 编译到 `map.json`”，已在 `spec.md` Assumptions 显式记录，后续按需走宪章修订流程，不在实现中静默改宪章。 |
+| **I. 内容生成与界面实现职责分离** | PASS | PASS | 宪章已修订至 `v1.1.0`：模型只输出轻量 Markdown DSL 结构描述与 Markdown 节点正文，由工具编译校验为 `map.json` 落盘，绝不触碰 HTML/CSS/坐标/`layout.json`。 |
 | **II. 独立数据与稳定身份** | PASS | PASS | 正式导图目录、`map.json`、`layout.json`、稳定 ID、手动排版保留、共享节点复用及无效数据报错不静默改写全部保持不变；`.drafts/` 在列表/诊断/容量中彻底隔离。 |
 | **III. 用户控制发送与修改保护** | PASS | PASS | 乐观版本指纹、删除预览令牌 + DSH 宿主授权、多文件原子事务回滚全部保留；接口层强约束阻断行内大正文与空 `.md` 误删，不把提示词当作校验或防呆手段。 |
 | **IV. 官方契约与最小实现** | PASS | PASS | 维持 6 个工具、零新增依赖；DSH 草稿读写严格使用 `ctx.fs`（不绕过沙箱）；不引入 `atlas_draft` 或冗余抽象。 |

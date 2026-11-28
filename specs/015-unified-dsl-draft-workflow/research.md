@@ -31,7 +31,7 @@
     - 若目标名已存在（忽略大小写，适配 Windows NTFS），顺序尝试 `-2`、`-3`……直至找到空位；并发写 `map.atlas.md` 时使用 `createIfAbsent`（`O_CREAT | O_EXCL`）抢占，冲突则重试下一个递增后缀。
   - **目录名校验规则**（`validateDraftDirName(name)`，用于校验 AI 传入的 `dslFile` / `notesDir`）：
     - 必须匹配 `^\d{8}-(.+?)(?:-([2-9]\d*))?$`，其中日期为合法 `YYYYMMDD`；
-    - `<主题简名>` 不能为空、不能含路径分隔符或非法字符，且**拒绝纯随机乱码模式**：标准 UUID（`8-4-4-4-12` 十六进制）、≥12 位连续纯十六进制串（如 `a1b2c3d4e5f6...`）或 ≥16 位无语义混合数字字母随机串（排除含中文或可读词分隔的主题）。
+    - `<主题简名>` 不能为空、不能含路径分隔符或非法字符，且**拒绝纯随机乱码模式**：标准 UUID（`8-4-4-4-12` 十六进制）、任意按 `-` 切分的单段为 `>=12` 位连续纯十六进制串（如 `a1b2c3d4e5f6...`），或任意单个不含 `-` 且同时混含字母与数字的 `>=16` 位 ASCII 连续串（不误杀带连字符的合法英文主题如 `20261129-distillation-chapter-06`）。
   - **DSH `ctx.fs` 创建空 `notes/` 目录适配**：
     - 经核查 `node_modules/@deepseek-ai/dsh-fs/lib/types/index.d.ts`，`@deepseek-ai/dsh-fs` 暴露 `resolve`/`contains`/`stat`/`lstat`/`readText`/`listDir`/`writeText`/`deleteFile`，不提供独立 `mkdir` 方法，而是由 `writeText` 自动创建缺失父目录。
     - 因此在 DSH 侧 `saveDslDraft` 创建 `.drafts/<dir>/notes/` 时，先以 `createIfAbsent` 写入 `.drafts/<dir>/notes/.init` 再立即用返回的 `version` 调用 `deleteFile` 移除 `.init`（若底层 mock 文件系统不支持目录留空也不报错，目录将在 AI 首次写 `notes/<nodeId>.md` 时自动创建）；在 Node MCP 侧直接使用 `fs.mkdir(..., { recursive: true })`。
