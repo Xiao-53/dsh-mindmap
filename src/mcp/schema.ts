@@ -128,10 +128,10 @@ const CHANGES_ARRAY_SCHEMA = {
   type: 'array',
   minItems: 1,
   description:
-    '有序变更列表。每项必填 op 及该操作所需字段：'
+    '有序变更列表。每项必填 op 及对应字段：'
     + 'set_map_title{title} | add_node{node} | update_node{nodeId,fields} | '
-    + 'set_note{nodeId,markdown} | remove_note{nodeId} | insert_note_content{nodeId,anchor,kind,markdown} | '
-    + 'add_view{view} | update_view{viewId,fields} | set_child_view{nodeId,viewId(string|null)} | '
+    + 'set_note{nodeId,markdown|markdownFile} | remove_note{nodeId} | insert_note_content{nodeId,anchor,kind,markdown|markdownFile} | '
+    + 'add_view{view} | update_view{viewId,fields} | set_child_view{nodeId,viewId} | '
     + 'add_group{viewId,group} | update_group{viewId,groupId,fields} | remove_group{viewId,groupId} | '
     + 'put_occurrence{viewId,nodeId,groupId?} | remove_occurrence{viewId,nodeId} | '
     + 'add_relation{relation} | update_relation{relationId,fields} | remove_relation{relationId} | '
@@ -147,13 +147,14 @@ const CHANGES_ARRAY_SCHEMA = {
       relationId: ID_STRING,
       relationIds: { type: 'array', items: ID_STRING },
       markdown: { type: 'string' },
+      markdownFile: { type: 'string', description: '可选（与 markdown 二选一）：本地 .md 文件路径，读取原文作为正文，免 JSON 转义' },
       kind: { type: 'string', enum: ['inline_formula', 'display_formula', 'plot'] },
-      anchor: { type: 'object', description: '用户正文位置引用中的 anchor 对象（仅 insert_note_content 使用）' },
+      anchor: { type: 'object', description: '用户正文位置引用 anchor 对象' },
       node: BASE_NODE_SCHEMA,
       view: VIEW_SCHEMA,
       group: GROUP_SCHEMA,
       relation: RELATION_SCHEMA,
-      fields: { type: 'object', description: 'update_node / update_view / update_group / update_relation 要局部更新的字段' },
+      fields: { type: 'object', description: 'update_* 局部更新字段' },
     },
     required: ['op'],
     additionalProperties: false,
@@ -164,7 +165,15 @@ const COMPACT_TOOL_SCHEMAS: Partial<Record<AtlasToolName, JsonSchemaObject>> = {
   atlas_create: {
     type: 'object',
     properties: {
-      operationId: { ...ID_STRING, description: '本次创建的幂等操作 ID（完全相同请求重试时复用）' },
+      payloadFile: {
+        type: 'string',
+        description: '大导图首选：本地 JSON 草稿文件路径（含 operationId、content 及可选 notesDir/noteEntries/notes）。先写文件再调用，出错只需局部改文件重调，无需重复输出超长参数。',
+      },
+      notesDir: {
+        type: 'string',
+        description: '大导图首选：存放节点原文 Markdown 的本地目录路径，按 <nodeId>.md 自动读取，写公式与 dsh-plot 无需 JSON 转义。',
+      },
+      operationId: { ...ID_STRING, description: '幂等操作 ID（与 payloadFile 同用时可覆盖文件内字段）' },
       content: {
         type: 'object',
         properties: {
@@ -179,7 +188,7 @@ const COMPACT_TOOL_SCHEMAS: Partial<Record<AtlasToolName, JsonSchemaObject>> = {
       },
       noteEntries: {
         type: 'array',
-        description: '推荐：节点 Markdown 详情列表（每项 { nodeId, markdown }）。相比自由字典 notes 更稳定，避免大批量或含短横线 ID 时序列化为 null；无笔记可省略或传 []。',
+        description: '行内传参推荐：节点 Markdown 详情数组 [{ nodeId, markdown }]。',
         items: {
           type: 'object',
           properties: {
@@ -192,33 +201,38 @@ const COMPACT_TOOL_SCHEMAS: Partial<Record<AtlasToolName, JsonSchemaObject>> = {
       },
       notes: {
         type: 'object',
-        description: '兼容旧格式：nodeId 到 Markdown 字符串的映射（与 noteEntries 二选一，优先使用 noteEntries）。',
+        description: '兼容旧格式：nodeId -> markdown 映射（优先使用 payloadFile+notesDir 或 noteEntries）。',
         additionalProperties: { type: 'string' },
       },
     },
-    required: ['operationId', 'content'],
     additionalProperties: false,
   },
   atlas_preview: {
     type: 'object',
     properties: {
+      payloadFile: {
+        type: 'string',
+        description: '可选：本地 JSON 变更草稿文件路径（含 mapId、expectedFingerprint、changes）；行内参数可覆盖同名字段。',
+      },
       mapId: ID_STRING,
       expectedFingerprint: { type: 'string', minLength: 1 },
       changes: CHANGES_ARRAY_SCHEMA,
     },
-    required: ['mapId', 'expectedFingerprint', 'changes'],
     additionalProperties: false,
   },
   atlas_apply: {
     type: 'object',
     properties: {
+      payloadFile: {
+        type: 'string',
+        description: '可选：本地 JSON 变更草稿文件路径，可与 atlas_preview 共用，行内仅补充 operationId / previewToken 即可提交。',
+      },
       mapId: ID_STRING,
       expectedFingerprint: { type: 'string', minLength: 1 },
       operationId: ID_STRING,
       previewToken: { type: 'string' },
       changes: CHANGES_ARRAY_SCHEMA,
     },
-    required: ['mapId', 'expectedFingerprint', 'operationId', 'changes'],
     additionalProperties: false,
   },
 }

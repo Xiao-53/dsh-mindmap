@@ -211,7 +211,7 @@ test('Stdio MCP Server 端到端协议、6 工具全流程、删除预览、分�
       assert.equal(rawSchema.includes('"anyOf"'), false, `${tool.name} 不应含 anyOf`)
       assert.equal(rawSchema.includes('"oneOf"'), false, `${tool.name} 不应含 oneOf`)
       assert.equal(rawSchema.includes('"const"'), false, `${tool.name} 不应含 const`)
-      assert.ok(rawSchema.length < 4096, `${tool.name} schema 应足够紧凑 (${rawSchema.length}B)`)
+      assert.ok(rawSchema.length < 4600, `${tool.name} schema 应足够紧凑 (${rawSchema.length}B)`)
     }
 
     const promptsList = await client.request('prompts/list')
@@ -448,5 +448,152 @@ test('Stdio MCP Server：--readonly 只读保护、roots/list 自动绑定与 cw
     await cwdClient.close()
     await rm(rootsWorkspace, { recursive: true, force: true })
     await rm(cwdWorkspace, { recursive: true, force: true })
+  }
+})
+
+test('Stdio MCP Server：文件优先工作流（payloadFile + notesDir + markdownFile）与多层子图下钻', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-mcp-file-first-'))
+  const draftDir = await mkdtemp(join(tmpdir(), 'dsh-mcp-draft-'))
+  const client = new McpTestClient(['--workspace', workspace])
+  try {
+    await client.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} })
+    client.notify('notifications/initialized')
+
+    // 1. 准备 3 层嵌套子图（overview -> distillation -> tray-calc）+ 原生 Markdown 文件（免 JSON 转义）
+    const notesDir = join(draftDir, 'notes')
+    await mkdir(notesDir, { recursive: true })
+    const rawLatexNote = [
+      '## 相对挥发度与气液平衡',
+      '',
+      '$$y = \\frac{\\alpha x}{1 + (\\alpha - 1) x}$$',
+      '',
+      '```dsh-plot',
+      '{"version":1,"id":"vle-curve","kind":"function","title":"y-x 平衡线","xRange":[0,1],"yRange":[0,1],"series":[{"label":"a=2.5","expression":"2.5*x/(1+1.5*x)"}]}',
+      '```',
+      '',
+    ].join('\n')
+    await writeFile(join(notesDir, 'vle-basic.md'), rawLatexNote, 'utf8')
+    await writeFile(join(notesDir, 'mccabe-thiele.md'), '## 逐板计算与图解法\n直接写原生公式 $\\frac{R}{R+1}$。', 'utf8')
+
+    const createPayloadPath = join(draftDir, 'create.json')
+    await writeFile(
+      createPayloadPath,
+      JSON.stringify(
+        {
+          operationId: 'file-first-create-001',
+          content: {
+            title: '化工原理第六章·蒸馏',
+            rootViewId: 'overview',
+            nodes: [
+              { id: 'vle-basic', title: '气液相平衡', summary: '建立二元物系相平衡方程与 y-x 图关系', category: 'blue', icon: 'formula', childViewId: 'vle-sub' },
+              { id: 'tray-design', title: '板式塔计算', summary: '确定理论板数与回流比约束', category: 'sage', icon: 'layers', childViewId: 'tray-sub' },
+              { id: 'mccabe-thiele', title: 'McCabe-Thiele 图解法', summary: '由操作线与平衡线阶梯作图求解理论板数', category: 'gold', icon: 'target' },
+            ],
+            views: [
+              {
+                id: 'overview',
+                title: '第六章总览',
+                parentViewId: null,
+                groups: [],
+                occurrences: [{ nodeId: 'vle-basic' }],
+                relationIds: [],
+              },
+              {
+                id: 'vle-sub',
+                title: '气液相平衡子图',
+                parentViewId: 'overview',
+                centerNodeId: 'vle-basic',
+                groups: [],
+                occurrences: [{ nodeId: 'tray-design' }],
+                relationIds: [],
+              },
+              {
+                id: 'tray-sub',
+                title: '板式塔三级子图',
+                parentViewId: 'vle-sub',
+                centerNodeId: 'tray-design',
+                groups: [],
+                occurrences: [{ nodeId: 'mccabe-thiele' }],
+                relationIds: [],
+              },
+            ],
+            relations: [],
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    )
+
+    // 重复提供同一节点笔记（notesDir + noteEntries）应被拒绝
+    const conflictCreate = await client.callTool('atlas_create', {
+      payloadFile: createPayloadPath,
+      notesDir,
+      noteEntries: [{ nodeId: 'vle-basic', markdown: '重复' }],
+    })
+    assert.equal(conflictCreate.isError, true)
+    assert.equal(conflictCreate.payload.status, 'invalid_data')
+
+    // 正常通过 payloadFile + notesDir 创建
+    const created = await client.callTool('atlas_create', {
+      payloadFile: createPayloadPath,
+      notesDir,
+    })
+    assert.equal(created.isError, false, JSON.stringify(created.payload))
+    const mapId = created.payload.mapId
+
+    const read = await client.callTool('atlas_read', { mapId })
+    assert.equal(read.isError, false)
+    assert.equal(read.payload.map.views.length, 3)
+    assert.equal(read.payload.notes['vle-basic'], rawLatexNote)
+    assert.match(read.payload.notes['mccabe-thiele'], /\\frac\{R\}\{R\+1\}/)
+
+    // 2. 通过 payloadFile + markdownFile 复用同一份变更草稿进行 preview + apply
+    const updatedMdPath = join(draftDir, 'updated-note.md')
+    await writeFile(updatedMdPath, '## 更新后的图解法\n保留核心公式并移除旧图块验证预览。', 'utf8')
+    const changePayloadPath = join(draftDir, 'changes.json')
+    await writeFile(
+      changePayloadPath,
+      JSON.stringify(
+        {
+          mapId,
+          expectedFingerprint: read.payload.fingerprint,
+          changes: [{ op: 'set_note', nodeId: 'vle-basic', markdownFile: 'updated-note.md' }],
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    )
+
+    // 同时传 markdown 与 markdownFile 应拒绝
+    const ambiguous = await client.callTool('atlas_preview', {
+      mapId,
+      expectedFingerprint: read.payload.fingerprint,
+      changes: [{ op: 'set_note', nodeId: 'vle-basic', markdown: 'a', markdownFile: updatedMdPath }],
+    })
+    assert.equal(ambiguous.isError, true)
+    assert.equal(ambiguous.payload.status, 'invalid_data')
+
+    // 预览（检测到移除 vle-curve 图块）
+    const preview = await client.callTool('atlas_preview', { payloadFile: changePayloadPath })
+    assert.equal(preview.isError, false, JSON.stringify(preview.payload))
+    assert.ok(preview.payload.removals.some((r: string) => r.includes('vle-curve')))
+
+    // 直接复用同一 payloadFile，行内仅补 operationId 与 previewToken 提交
+    const applied = await client.callTool('atlas_apply', {
+      payloadFile: changePayloadPath,
+      operationId: 'file-first-apply-001',
+      previewToken: preview.payload.previewToken,
+    })
+    assert.equal(applied.isError, false, JSON.stringify(applied.payload))
+
+    const after = await client.callTool('atlas_read', { mapId, nodeIds: ['vle-basic'] })
+    assert.equal(after.payload.notes['vle-basic'], '## 更新后的图解法\n保留核心公式并移除旧图块验证预览。')
+  } finally {
+    await client.close()
+    await rm(workspace, { recursive: true, force: true })
+    await rm(draftDir, { recursive: true, force: true })
   }
 })
