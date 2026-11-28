@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { WorkspaceFileScope } from '@deepseek-ai/dsh-api-workspace-files'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import type { FsVersion } from '@deepseek-ai/dsh-fs'
-import { AtlasError, createHostFiles, inspectCreatePlaceholder, mapPath } from '../map-files.ts'
+import { AtlasError, createHostFiles, inspectCreatePlaceholder, mapPath, type MapFilePort } from '../map-files.ts'
 import type { TransactionPort } from '../transaction.ts'
 export function transactionPort(ctx: Context, scope: WorkspaceFileScope, mapId: string, policy: SandboxExecutionPolicy): TransactionPort {
   // 回退必须在调用取消后仍能完成，不复用已取消的工具signal。
@@ -31,11 +31,15 @@ export function transactionPort(ctx: Context, scope: WorkspaceFileScope, mapId: 
   }
 }
 
-// 在已回退或尚未提交的创建失败后，释放占位文件，保留必要请求指纹供重试/冲突检查。
-export async function releaseFailedCreate(ctx: Context, scope: WorkspaceFileScope, mapId: string, operationId: string, request: string, policy: SandboxExecutionPolicy, code: string) {
-  const signal = new AbortController().signal
-  const files = createHostFiles(ctx, scope, signal, policy)
-  const metadata = transactionPort(ctx, scope, mapId, policy)
+// 宿主无关的失败创建占位释放逻辑；保留必要请求指纹供重试/冲突检查。
+export async function releaseFailedCreateWithPorts(
+  files: MapFilePort,
+  metadata: TransactionPort,
+  mapId: string,
+  operationId: string,
+  request: string,
+  code: string,
+) {
   const matches = (state: Awaited<ReturnType<typeof inspectCreatePlaceholder>>) => state?.operationId === operationId && state.request === request
   if (!await metadata.read(`.transactions/${operationId}/reservation.json`) && !await metadata.read(`.transactions/${operationId}/failed.json`)) return true
   const state = await inspectCreatePlaceholder(files, mapId)
@@ -72,4 +76,12 @@ export async function releaseFailedCreate(ctx: Context, scope: WorkspaceFileScop
     const lock = await metadata.read('.transactions/active.json')
     if (lock?.text === lockText) await metadata.remove('.transactions/active.json', lock.version)
   }
+}
+
+// 在已回退或尚未提交的创建失败后，释放占位文件，保留必要请求指纹供重试/冲突检查。
+export async function releaseFailedCreate(ctx: Context, scope: WorkspaceFileScope, mapId: string, operationId: string, request: string, policy: SandboxExecutionPolicy, code: string) {
+  const signal = new AbortController().signal
+  const files = createHostFiles(ctx, scope, signal, policy)
+  const metadata = transactionPort(ctx, scope, mapId, policy)
+  return releaseFailedCreateWithPorts(files, metadata, mapId, operationId, request, code)
 }

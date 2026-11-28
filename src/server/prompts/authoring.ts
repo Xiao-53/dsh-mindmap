@@ -39,3 +39,10 @@ export const mindmapSkillName = parsed.name
 export const mindmapDescription = parsed.description
 export const mindmapWhenToUse = parsed.whenToUse
 export const mindmapAuthoring = parsed.content
+
+const externalOpening =
+  '通过当前工作区绑定的思维导图 MCP 工具（atlas_list / atlas_read / atlas_create / atlas_preview / atlas_apply / atlas_cleanup_create）创建、读取和维护地图。收到用户的导图任务后按以下规则执行；仅询问能力或尚未给出具体任务时，简短说明可新建、补充或修改导图，等待具体需求，不创建空图。'
+const firstParagraphBreak = mindmapAuthoring.indexOf('\n\n')
+export const externalMindmapInstructions = firstParagraphBreak >= 0
+  ? `${externalOpening}${mindmapAuthoring.slice(firstParagraphBreak)}`
+  : `${externalOpening}\n\n${mindmapAuthoring}`

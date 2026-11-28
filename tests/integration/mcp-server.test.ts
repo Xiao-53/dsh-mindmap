@@ -1,0 +1,432 @@
+import assert from 'node:assert/strict'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { Context } from '@deepseek-ai/cordis'
+import { WorkspaceFiles } from '@deepseek-ai/dsh-api-workspace-files'
+import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
+import { createNodeStorage } from '../../src/mcp/node-storage.ts'
+import { createHostFiles, readSnapshot } from '../../src/server/map-files.ts'
+
+const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)))
+const MCP_ENTRY = join(REPO_ROOT, 'scripts', 'mcp-server.mjs')
+
+class McpTestClient {
+  readonly proc: ChildProcessWithoutNullStreams
+  private nextId = 1
+  private buffer = ''
+  private stderr = ''
+  private pending = new Map<number, { resolve: (msg: any) => void; reject: (err: Error) => void }>()
+  private onServerRequest?: (req: any) => unknown
+
+  constructor(args: string[], options?: { cwd?: string; onServerRequest?: (req: any) => unknown }) {
+    this.onServerRequest = options?.onServerRequest
+    this.proc = spawn(process.execPath, [MCP_ENTRY, ...args], {
+      cwd: options?.cwd ?? REPO_ROOT,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    this.proc.stdout.setEncoding('utf8')
+    this.proc.stderr.setEncoding('utf8')
+    this.proc.stderr.on('data', chunk => {
+      this.stderr += chunk
+    })
+    this.proc.stdout.on('data', chunk => {
+      this.buffer += chunk
+      let idx = this.buffer.indexOf('\n')
+      while (idx >= 0) {
+        const line = this.buffer.slice(0, idx).trim()
+        this.buffer = this.buffer.slice(idx + 1)
+        if (line) this.handleLine(line)
+        idx = this.buffer.indexOf('\n')
+      }
+    })
+    this.proc.on('exit', code => {
+      for (const p of this.pending.values()) {
+        p.reject(new Error(`MCP 进程提前退出 (code=${code}): ${this.stderr}`))
+      }
+      this.pending.clear()
+    })
+  }
+
+  private handleLine(line: string) {
+    const msg = JSON.parse(line)
+    if (typeof msg.method === 'string' && msg.id !== undefined) {
+      const result = this.onServerRequest ? this.onServerRequest(msg) : {}
+      this.proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result })}\n`)
+      return
+    }
+    if (typeof msg.id === 'number' && this.pending.has(msg.id)) {
+      const p = this.pending.get(msg.id)!
+      this.pending.delete(msg.id)
+      p.resolve(msg)
+    }
+  }
+
+  request(method: string, params?: Record<string, unknown>): Promise<any> {
+    const id = this.nextId++
+    return new Promise((resolvePromise, rejectPromise) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        rejectPromise(new Error(`请求超时: ${method}; stderr=${this.stderr}`))
+      }, 15000)
+      this.pending.set(id, {
+        resolve: msg => {
+          clearTimeout(timer)
+          resolvePromise(msg)
+        },
+        reject: err => {
+          clearTimeout(timer)
+          rejectPromise(err)
+        },
+      })
+      this.proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) })}\n`)
+    })
+  }
+
+  notify(method: string, params?: Record<string, unknown>) {
+    this.proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, ...(params ? { params } : {}) })}\n`)
+  }
+
+  async callTool(name: string, args: Record<string, unknown> = {}) {
+    const res = await this.request('tools/call', { name, arguments: args })
+    assert.ok(res.result, `tools/call 缺少 result: ${JSON.stringify(res)}`)
+    const text = res.result.content?.[0]?.text
+    assert.equal(typeof text, 'string')
+    return { isError: Boolean(res.result.isError), payload: JSON.parse(text) }
+  }
+
+  async close() {
+    this.proc.stdin.end()
+    await new Promise<void>(resolvePromise => {
+      const timer = setTimeout(() => {
+        this.proc.kill()
+        resolvePromise()
+      }, 3000)
+      this.proc.once('exit', () => {
+        clearTimeout(timer)
+        resolvePromise()
+      })
+    })
+  }
+}
+
+test('Node 存储安全边界：越界路径、Junction 逃逸、原子锁冲突、CAS 版本冲突与旧版 library 兼容', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-mcp-ws-'))
+  const outside = await mkdtemp(join(tmpdir(), 'dsh-mcp-outside-'))
+  try {
+    await writeFile(join(outside, 'secret.md'), 'outside secret')
+    const mapDir = join(workspace, 'dsh-knowledge-maps', 'map-sec')
+    await mkdir(join(mapDir, 'notes'), { recursive: true })
+    await symlink(outside, join(mapDir, 'escape-dir'), process.platform === 'win32' ? 'junction' : 'dir')
+
+    const storage = createNodeStorage(workspace)
+
+    // 1. 拒绝 .. 越界与 Junction 逃逸
+    await assert.rejects(
+      storage.port.read('dsh-knowledge-maps/map-sec/../../outside.md', 'map-sec'),
+      { code: 'path_outside_map' },
+    )
+    await assert.rejects(
+      storage.port.read('dsh-knowledge-maps/map-sec/escape-dir/secret.md', 'map-sec'),
+      { code: 'path_outside_map' },
+    )
+
+    // 2. 原子锁 createIfAbsent ('wx') 与版本冲突 replaceIfVersion
+    const txPort = storage.transactionPort('map-sec')
+    const v1 = await txPort.put('.transactions/active.json', '{"owner":"a"}', null)
+    assert.equal(typeof v1, 'string')
+    await assert.rejects(
+      txPort.put('.transactions/active.json', '{"owner":"b"}', null),
+      { code: 'version_conflict' },
+    )
+    // 外部修改后旧版本写入应冲突
+    const activeAbs = join(mapDir, '.transactions', 'active.json')
+    await writeFile(activeAbs, '{"owner":"external-modified"}')
+    await assert.rejects(
+      txPort.put('.transactions/active.json', '{"owner":"a2"}', v1),
+      { code: 'version_conflict' },
+    )
+    const latest = await txPort.read('.transactions/active.json')
+    assert.ok(latest)
+    await txPort.remove('.transactions/active.json', latest.version)
+    assert.equal(await txPort.read('.transactions/active.json'), null)
+
+    // 3. 兼容旧格式 library.json 自动迁移读取
+    await writeFile(
+      join(workspace, 'dsh-knowledge-maps', 'library.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        folders: [{ id: 'f1', title: '学习', parentId: null }],
+        mapFolders: { 'map-sec': 'f1', 'missing-folder-map': 'nonexistent' },
+        rootMapOrder: ['map-sec', 'map-sec'],
+      }),
+    )
+    const lib = await storage.readLibrary()
+    assert.equal(lib.legacyMigrated, true)
+    assert.deepEqual(lib.data.mapFolders, { 'map-sec': 'f1' })
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
+  }
+})
+
+test('Stdio MCP Server 端到端协议、6 工具全流程、删除预览、分页及与 DSH 双向兼容', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-mcp-e2e-'))
+  const client = new McpTestClient(['--workspace', workspace])
+  try {
+    // 1. initialize / ping / tools/list / prompts/list / prompts/get
+    const init = await client.request('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'test-client', version: '1.0.0' },
+    })
+    assert.equal(init.result.protocolVersion, '2025-06-18')
+    assert.equal(init.result.serverInfo.name, 'dsh-mindmap')
+    assert.match(init.result.instructions, /dsh-plot/)
+    assert.match(init.result.instructions, /atlas_create/)
+    client.notify('notifications/initialized')
+
+    const ping = await client.request('ping')
+    assert.deepEqual(ping.result, {})
+
+    const toolsList = await client.request('tools/list')
+    const names = toolsList.result.tools.map((t: any) => t.name).sort()
+    assert.deepEqual(names, [
+      'atlas_apply',
+      'atlas_cleanup_create',
+      'atlas_create',
+      'atlas_list',
+      'atlas_preview',
+      'atlas_read',
+    ])
+    for (const tool of toolsList.result.tools) {
+      assert.equal(tool.inputSchema.type, 'object')
+      assert.equal(tool.inputSchema.$defs, undefined)
+      assert.equal(tool.inputSchema.$schema, undefined)
+      assert.equal(typeof tool.annotations?.readOnlyHint, 'boolean')
+    }
+
+    const promptsList = await client.request('prompts/list')
+    assert.equal(promptsList.result.prompts[0].name, 'mindmap')
+    const promptGet = await client.request('prompts/get', {
+      name: 'mindmap',
+      arguments: { task: '整理缓存架构图' },
+    })
+    assert.match(promptGet.result.messages[0].content.text, /整理缓存架构图/)
+
+    // 2. 创建含 12 个节点与原生 SVG dsh-plot 图表的导图（测试分页 + 图块校验）
+    const nodes = Array.from({ length: 12 }, (_, i) => ({
+      id: `n${i + 1}`,
+      title: `节点 ${i + 1}`,
+      summary: `负责步骤 ${i + 1} 的输入校验与结果输出`,
+      category: 'blue',
+      icon: 'layers',
+    }))
+    const notes: Record<string, string> = {}
+    for (let i = 0; i < 12; i++) {
+      notes[`n${i + 1}`] = i === 0
+        ? '## 吞吐指标\n\n```dsh-plot\n{"version":1,"id":"throughput","kind":"bar","categories":["Q1","Q2"],"series":[{"label":"吞吐","unit":"qps","values":[120,240]}]}\n```\n'
+        : `节点 ${i + 1} 详细说明`
+    }
+    const created = await client.callTool('atlas_create', {
+      operationId: 'mcp-create-001',
+      content: {
+        title: '外部 Agent 创建导图',
+        rootViewId: 'overview',
+        nodes,
+        views: [
+          {
+            id: 'overview',
+            title: '总览',
+            parentViewId: null,
+            groups: [],
+            occurrences: nodes.map(n => ({ nodeId: n.id })),
+            relationIds: ['r1'],
+          },
+        ],
+        relations: [{ id: 'r1', fromNodeId: 'n1', toNodeId: 'n2', type: 'dependency' }],
+      },
+      notes,
+    })
+    assert.equal(created.isError, false, JSON.stringify(created.payload))
+    assert.equal(created.payload.status, 'success')
+    const mapId = created.payload.mapId
+
+    // 3. atlas_list + atlas_read 分页
+    const listed = await client.callTool('atlas_list', {})
+    assert.equal(listed.isError, false)
+    assert.deepEqual(listed.payload.maps, [{ id: mapId, title: '外部 Agent 创建导图' }])
+
+    const page1 = await client.callTool('atlas_read', { mapId })
+    assert.equal(page1.isError, false)
+    assert.equal(Object.keys(page1.payload.notes).length, 10)
+    assert.equal(page1.payload.notesTotal, 12)
+    assert.ok(page1.payload.nextCursor)
+
+    const page2 = await client.callTool('atlas_read', { mapId, cursor: page1.payload.nextCursor })
+    assert.equal(page2.isError, false)
+    assert.equal(Object.keys(page2.payload.notes).length, 2)
+    assert.equal(page2.payload.nextCursor, null)
+
+    // 4. atlas_apply 普通修改与同 operationId 幂等重放
+    const applyArgs = {
+      mapId,
+      operationId: 'mcp-apply-001',
+      expectedFingerprint: page1.payload.fingerprint,
+      changes: [{ op: 'set_map_title', title: '外部 Agent 更新标题' }],
+    }
+    const applied = await client.callTool('atlas_apply', applyArgs)
+    assert.equal(applied.isError, false, JSON.stringify(applied.payload))
+    const replayed = await client.callTool('atlas_apply', applyArgs)
+    assert.equal(replayed.isError, false)
+    assert.deepEqual(replayed.payload, applied.payload)
+
+    // 5. 删除变更：无预览拒绝 -> 预览 -> 带 previewToken 提交成功
+    const deleteChanges = [{ op: 'delete_node', nodeId: 'n12' }]
+    const blocked = await client.callTool('atlas_apply', {
+      mapId,
+      operationId: 'mcp-del-001',
+      expectedFingerprint: applied.payload.fingerprint,
+      changes: deleteChanges,
+    })
+    assert.equal(blocked.isError, true)
+    assert.equal(blocked.payload.status, 'preview_required')
+
+    const preview = await client.callTool('atlas_preview', {
+      mapId,
+      expectedFingerprint: applied.payload.fingerprint,
+      changes: deleteChanges,
+    })
+    assert.equal(preview.isError, false)
+    assert.equal(preview.payload.status, 'preview')
+    assert.ok(preview.payload.removals.length > 0)
+
+    const deleted = await client.callTool('atlas_apply', {
+      mapId,
+      operationId: 'mcp-del-002',
+      expectedFingerprint: applied.payload.fingerprint,
+      changes: deleteChanges,
+      previewToken: preview.payload.previewToken,
+    })
+    assert.equal(deleted.isError, false, JSON.stringify(deleted.payload))
+    assert.equal(deleted.payload.status, 'success')
+
+    // 6. 与 DSH 原生 LocalFileSystem + createHostFiles + readSnapshot 双向兼容实测
+    const ctx = new Context()
+    new LocalFileSystem(ctx, { cwd: workspace, diffBasisMaxBytes: 1048576 })
+    new WorkspaceFiles(ctx, {
+      maxBytes: 2097152,
+      maxFileBytes: 33554432,
+      maxLines: 5000,
+      maxEntries: 2000,
+      search: {
+        maxResults: 512,
+        maxEntries: 100000,
+        graceMs: 3000,
+        timeoutMs: 30000,
+        stderrMaxBytes: 65536,
+      },
+    })
+    const dshPort = createHostFiles(
+      ctx,
+      { workspaceRoot: workspace, sessionId: 'dsh-compat' as any },
+      new AbortController().signal,
+    )
+    const dshSnap = await readSnapshot(dshPort, mapId)
+    assert.equal(dshSnap.map.title, '外部 Agent 更新标题')
+    assert.equal(dshSnap.map.nodes.length, 11)
+    assert.match(dshSnap.notes.n1, /throughput/)
+    assert.ok(dshSnap.writable)
+    // 确认落盘文件确实在 dsh-knowledge-maps/<mapId>/map.json
+    const rawMap = JSON.parse(await readFile(join(workspace, 'dsh-knowledge-maps', mapId, 'map.json'), 'utf8'))
+    assert.equal(rawMap.id, mapId)
+  } finally {
+    await client.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})
+
+test('Stdio MCP Server：--readonly 只读保护、roots/list 自动绑定与 cwd 回退', async () => {
+  const rootsWorkspace = await mkdtemp(join(tmpdir(), 'dsh-mcp-roots-'))
+  const cwdWorkspace = await mkdtemp(join(tmpdir(), 'dsh-mcp-cwd-'))
+  const content = {
+    title: '绑定测试',
+    rootViewId: 'root',
+    nodes: [{ id: 'a', title: '起点', summary: '测试起点节点', category: 'blue', icon: 'check' }],
+    views: [{ id: 'root', title: '总览', parentViewId: null, groups: [], occurrences: [{ nodeId: 'a' }], relationIds: [] }],
+    relations: [],
+  }
+
+  // 1. --readonly 拦截写入
+  const roClient = new McpTestClient(['--workspace', cwdWorkspace, '--readonly'])
+  try {
+    await roClient.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} })
+    roClient.notify('notifications/initialized')
+    const denied = await roClient.callTool('atlas_create', {
+      operationId: 'ro-create-1',
+      content,
+      notes: {},
+    })
+    assert.equal(denied.isError, true)
+    assert.equal(denied.payload.status, 'permission_denied')
+  } finally {
+    await roClient.close()
+  }
+
+  // 2. 未传 --workspace 时优先使用客户端 roots/list 提供的目录
+  let rootsRequested = false
+  const rootsClient = new McpTestClient([], {
+    cwd: cwdWorkspace,
+    onServerRequest: req => {
+      if (req.method === 'roots/list') {
+        rootsRequested = true
+        return { roots: [{ uri: pathToFileURL(rootsWorkspace).href, name: 'session-root' }] }
+      }
+      return {}
+    },
+  })
+  try {
+    await rootsClient.request('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: { roots: { listChanged: true } },
+    })
+    rootsClient.notify('notifications/initialized')
+    const created = await rootsClient.callTool('atlas_create', {
+      operationId: 'roots-create-1',
+      content,
+      notes: {},
+    })
+    assert.equal(rootsRequested, true)
+    assert.equal(created.isError, false, JSON.stringify(created.payload))
+    const saved = JSON.parse(
+      await readFile(join(rootsWorkspace, 'dsh-knowledge-maps', created.payload.mapId, 'map.json'), 'utf8'),
+    )
+    assert.equal(saved.title, '绑定测试')
+  } finally {
+    await rootsClient.close()
+  }
+
+  // 3. 未传 --workspace 且客户端不支持 roots 时回退子进程 cwd
+  const cwdClient = new McpTestClient([], { cwd: cwdWorkspace })
+  try {
+    await cwdClient.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} })
+    cwdClient.notify('notifications/initialized')
+    const created = await cwdClient.callTool('atlas_create', {
+      operationId: 'cwd-create-1',
+      content,
+      notes: {},
+    })
+    assert.equal(created.isError, false, JSON.stringify(created.payload))
+    const saved = JSON.parse(
+      await readFile(join(cwdWorkspace, 'dsh-knowledge-maps', created.payload.mapId, 'map.json'), 'utf8'),
+    )
+    assert.equal(saved.title, '绑定测试')
+  } finally {
+    await cwdClient.close()
+    await rm(rootsWorkspace, { recursive: true, force: true })
+    await rm(cwdWorkspace, { recursive: true, force: true })
+  }
+})

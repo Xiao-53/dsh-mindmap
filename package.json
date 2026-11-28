@@ -1,6 +1,6 @@
 {
   "name": "@xiao-53/dsh-mindmap",
-  "version": "0.4.7-preview.4",
+  "version": "0.4.7-preview.5",
   "description": "DSH 原生侧栏思维导图，支持 Markdown 笔记、布局保存和离线 HTML 导出。",
   "license": "MIT",
   "keywords": [
@@ -62,7 +62,8 @@
     "verify:layer1": "node scripts/e2e-env.mjs layer1",
     "verify:e2e:start": "node scripts/e2e-env.mjs start",
     "verify:e2e:serve": "node scripts/e2e-env.mjs serve",
-    "verify:e2e:stop": "node scripts/e2e-env.mjs stop"
+    "verify:e2e:stop": "node scripts/e2e-env.mjs stop",
+    "mcp": "node scripts/mcp-server.mjs"
   },
   "dependencies": {
     "katex": "0.19.1",
