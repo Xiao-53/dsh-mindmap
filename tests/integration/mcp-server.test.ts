@@ -207,6 +207,11 @@ test('Stdio MCP Server 端到端协议、6 工具全流程、删除预览、分�
       assert.equal(tool.inputSchema.$defs, undefined)
       assert.equal(tool.inputSchema.$schema, undefined)
       assert.equal(typeof tool.annotations?.readOnlyHint, 'boolean')
+      const rawSchema = JSON.stringify(tool.inputSchema)
+      assert.equal(rawSchema.includes('"anyOf"'), false, `${tool.name} 不应含 anyOf`)
+      assert.equal(rawSchema.includes('"oneOf"'), false, `${tool.name} 不应含 oneOf`)
+      assert.equal(rawSchema.includes('"const"'), false, `${tool.name} 不应含 const`)
+      assert.ok(rawSchema.length < 4096, `${tool.name} schema 应足够紧凑 (${rawSchema.length}B)`)
     }
 
     const promptsList = await client.request('prompts/list')
@@ -217,20 +222,35 @@ test('Stdio MCP Server 端到端协议、6 工具全流程、删除预览、分�
     })
     assert.match(promptGet.result.messages[0].content.text, /整理缓存架构图/)
 
-    // 2. 创建含 12 个节点与原生 SVG dsh-plot 图表的导图（测试分页 + 图块校验）
+    // 2. 创建含 12 个带短横线 ID 节点与原生 SVG dsh-plot 图表的导图（测试 noteEntries 数组 + 分页 + 图块校验）
     const nodes = Array.from({ length: 12 }, (_, i) => ({
-      id: `n${i + 1}`,
+      id: `node-item-${i + 1}`,
       title: `节点 ${i + 1}`,
       summary: `负责步骤 ${i + 1} 的输入校验与结果输出`,
       category: 'blue',
       icon: 'layers',
     }))
-    const notes: Record<string, string> = {}
-    for (let i = 0; i < 12; i++) {
-      notes[`n${i + 1}`] = i === 0
-        ? '## 吞吐指标\n\n```dsh-plot\n{"version":1,"id":"throughput","kind":"bar","categories":["Q1","Q2"],"series":[{"label":"吞吐","unit":"qps","values":[120,240]}]}\n```\n'
-        : `节点 ${i + 1} 详细说明`
-    }
+    const noteEntries = nodes.map((node, i) => ({
+      nodeId: node.id,
+      markdown:
+        i === 0
+          ? '## 吞吐指标\n\n```dsh-plot\n{"version":1,"id":"throughput","kind":"bar","categories":["Q1","Q2"],"series":[{"label":"吞吐","unit":"qps","values":[120,240]}]}\n```\n'
+          : `节点 ${i + 1} 详细说明`,
+    }))
+    const dupEntries = await client.callTool('atlas_create', {
+      operationId: 'mcp-create-dup',
+      content: {
+        title: '重复笔记拦截测试',
+        rootViewId: 'overview',
+        nodes: [nodes[0]],
+        views: [{ id: 'overview', title: '总览', parentViewId: null, groups: [], occurrences: [{ nodeId: nodes[0].id }], relationIds: [] }],
+        relations: [],
+      },
+      noteEntries: [noteEntries[0], noteEntries[0]],
+    })
+    assert.equal(dupEntries.isError, true)
+    assert.equal(dupEntries.payload.status, 'invalid_data')
+
     const created = await client.callTool('atlas_create', {
       operationId: 'mcp-create-001',
       content: {
@@ -247,9 +267,9 @@ test('Stdio MCP Server 端到端协议、6 工具全流程、删除预览、分�
             relationIds: ['r1'],
           },
         ],
-        relations: [{ id: 'r1', fromNodeId: 'n1', toNodeId: 'n2', type: 'dependency' }],
+        relations: [{ id: 'r1', fromNodeId: 'node-item-1', toNodeId: 'node-item-2', type: 'dependency' }],
       },
-      notes,
+      noteEntries,
     })
     assert.equal(created.isError, false, JSON.stringify(created.payload))
     assert.equal(created.payload.status, 'success')
@@ -285,7 +305,7 @@ test('Stdio MCP Server 端到端协议、6 工具全流程、删除预览、分�
     assert.deepEqual(replayed.payload, applied.payload)
 
     // 5. 删除变更：无预览拒绝 -> 预览 -> 带 previewToken 提交成功
-    const deleteChanges = [{ op: 'delete_node', nodeId: 'n12' }]
+    const deleteChanges = [{ op: 'delete_node', nodeId: 'node-item-12' }]
     const blocked = await client.callTool('atlas_apply', {
       mapId,
       operationId: 'mcp-del-001',
@@ -338,7 +358,7 @@ test('Stdio MCP Server 端到端协议、6 工具全流程、删除预览、分�
     const dshSnap = await readSnapshot(dshPort, mapId)
     assert.equal(dshSnap.map.title, '外部 Agent 更新标题')
     assert.equal(dshSnap.map.nodes.length, 11)
-    assert.match(dshSnap.notes.n1, /throughput/)
+    assert.match(dshSnap.notes['node-item-1'], /throughput/)
     assert.ok(dshSnap.writable)
     // 确认落盘文件确实在 dsh-knowledge-maps/<mapId>/map.json
     const rawMap = JSON.parse(await readFile(join(workspace, 'dsh-knowledge-maps', mapId, 'map.json'), 'utf8'))

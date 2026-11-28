@@ -96,6 +96,56 @@ function firstFileRoot(roots: unknown): string | undefined {
   return undefined
 }
 
+const MCP_INSTRUCTIONS_ADDENDUM = `
+
+## 外部 Agent MCP 调用补充说明
+
+- **优先使用 \`noteEntries\` 数组传节点正文**：调用 \`atlas_create\` 时，优先传入 \`noteEntries: [{ "nodeId": "receive", "markdown": "..." }]\`（强类型数组，兼容任意带短横线 ID 与大批量长笔记，避免模型将自由字典 \`notes\` 序列化为 \`null\`）；\`notes\` 对象仍兼容但不再必填。
+- **超长文档建议分批写入正文**：当一次整理的节点超过 15 个且含大量公式/图表正文时，可先用 \`atlas_create\` 创建完整结构及首批核心笔记，再用 \`atlas_apply\`（每次批量提交若干条 \`set_note\`）补充剩余节点正文，避免单次输出超大 JSON 参数。`
+
+const MCP_INSTRUCTIONS = `${externalMindmapInstructions}${MCP_INSTRUCTIONS_ADDENDUM}`
+
+function normalizeCreateArgs(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
+  const input = raw as Record<string, unknown>
+  if (!('noteEntries' in input) && 'notes' in input) return raw
+
+  const merged: Record<string, string> = {}
+  if (input.notes !== undefined) {
+    if (!input.notes || typeof input.notes !== 'object' || Array.isArray(input.notes)) {
+      throw new AtlasToolError('invalid_data', 'notes 必须为 nodeId 到 Markdown 字符串的映射对象')
+    }
+    for (const [key, value] of Object.entries(input.notes as Record<string, unknown>)) {
+      if (typeof value !== 'string') {
+        throw new AtlasToolError('invalid_data', `notes.${key} 必须为字符串`)
+      }
+      merged[key] = value
+    }
+  }
+  if (input.noteEntries !== undefined) {
+    if (!Array.isArray(input.noteEntries)) {
+      throw new AtlasToolError('invalid_data', 'noteEntries 必须为数组')
+    }
+    const seen = new Set<string>()
+    for (const item of input.noteEntries) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new AtlasToolError('invalid_data', 'noteEntries 每项必须为 { nodeId, markdown } 对象')
+      }
+      const { nodeId, markdown, ...extra } = item as Record<string, unknown>
+      if (Object.keys(extra).length > 0 || typeof nodeId !== 'string' || typeof markdown !== 'string') {
+        throw new AtlasToolError('invalid_data', 'noteEntries 每项仅允许包含字符串字段 nodeId 与 markdown')
+      }
+      if (seen.has(nodeId) || Object.hasOwn(merged, nodeId)) {
+        throw new AtlasToolError('invalid_data', `noteEntries 中存在重复节点笔记：${nodeId}`)
+      }
+      seen.add(nodeId)
+      merged[nodeId] = markdown
+    }
+  }
+  const { noteEntries: _ignored, ...rest } = input
+  return { ...rest, notes: merged }
+}
+
 export function createMcpServer(options: McpServerOptions = {}) {
   const input = options.input ?? process.stdin
   const output = options.output ?? process.stdout
@@ -109,7 +159,7 @@ export function createMcpServer(options: McpServerOptions = {}) {
   const serializedTools = ATLAS_TOOLS.map(tool => ({
     name: tool.name,
     description: tool.description,
-    inputSchema: zodToMcpInputSchema(tool.schema),
+    inputSchema: zodToMcpInputSchema(tool.schema, tool.name),
     annotations: tool.annotations,
   }))
 
@@ -216,7 +266,7 @@ export function createMcpServer(options: McpServerOptions = {}) {
             name: 'dsh-mindmap',
             version: SERVER_VERSION,
           },
-          instructions: externalMindmapInstructions,
+          instructions: MCP_INSTRUCTIONS,
         })
         return
       }
@@ -244,7 +294,8 @@ export function createMcpServer(options: McpServerOptions = {}) {
         try {
           const workspace = await currentWorkspace()
           const env = createNodeAtlasEnv(workspace, { readOnly, signal: controller.signal })
-          const result = await engine.execute(name as AtlasToolName, toolArgs, env)
+          const normalizedArgs = name === 'atlas_create' ? normalizeCreateArgs(toolArgs) : toolArgs
+          const result = await engine.execute(name as AtlasToolName, normalizedArgs, env)
           sendResult(id, {
             content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
             isError: false,
@@ -303,8 +354,8 @@ export function createMcpServer(options: McpServerOptions = {}) {
         }
         const task = typeof msg.params?.arguments?.task === 'string' ? msg.params.arguments.task.trim() : ''
         const promptText = task
-          ? `${externalMindmapInstructions}\n\n## 当前任务\n\n${task}`
-          : externalMindmapInstructions
+          ? `${MCP_INSTRUCTIONS}\n\n## 当前任务\n\n${task}`
+          : MCP_INSTRUCTIONS
         sendResult(id, {
           description: mindmapDescription,
           messages: [
