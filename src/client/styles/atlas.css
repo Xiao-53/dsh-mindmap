@@ -534,6 +534,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  will-change: transform, opacity;
 }
 .dsh-atlas .inspector-head {
   padding: 20px 19px 14px;
@@ -1126,8 +1127,27 @@
 
 .dsh-atlas .atlas-path-row .atlas-host-tools { gap: 3px; margin-top: 0; white-space: nowrap; }
 .dsh-atlas .inspector.inspector-inline .inspector-flag { font-size: 11px; font-weight: 550; letter-spacing: .25px; color: #817467; }
+.dsh-atlas .inspector.inspector-inline .inspector-flag-actions { display: inline-flex; align-items: center; gap: 6px; }
 .dsh-atlas .inspector.inspector-inline .inspector-flag button { width: 28px; height: 28px; border-radius: 5px; }
 .dsh-atlas .inspector.inspector-inline .inspector-flag button:hover { background: #eee8df; }
+.dsh-atlas .inspector.inspector-inline .inspector-flag .inspector-drill-btn {
+  width: auto;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 99px;
+  border: 1px solid #e5d8c8;
+  background: #faf3ea;
+  color: #8f5c41;
+  font-size: 11px;
+  font-weight: 620;
+  letter-spacing: 0;
+  transition: background .15s, border-color .15s, color .15s;
+}
+.dsh-atlas .inspector.inspector-inline .inspector-flag .inspector-drill-btn:hover {
+  background: #f2e4d3;
+  border-color: #d6bfa5;
+  color: #77472f;
+}
 
 .dsh-atlas .note-rich-body, .dsh-atlas .note-live-editor {
   min-height: 68px; padding-block: 6px; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 3px;
@@ -1198,67 +1218,82 @@
   position: relative;
   min-width: 0;
   margin: 12px 0;
-  padding: 10px;
-  border: 1px solid #dce4ec;
-  border-radius: 10px;
-  background: #f9fbfd;
-  color: #223043;
+  padding: 11px 12px 10px;
+  border: 1px solid #e6dfd1;
+  border-radius: 12px;
+  background: #fcfaf4;
+  color: #3a342c;
   overflow-wrap: anywhere;
 }
 .dsh-atlas .note-plot:focus-visible {
-  outline: 2px solid #52789d;
+  outline: 2px solid #a96649;
   outline-offset: 2px;
 }
-.dsh-atlas .note-plot figcaption { font-weight: 650; }
-.dsh-atlas .note-plot-surface { position: relative; margin-top: 4px; user-select: none; }
-.dsh-atlas .note-plot-board { position: relative; overflow: hidden; width: 100%; height: clamp(150px, 38vw, 205px); pointer-events: none; }
-.dsh-atlas .note-plot-categories { position: absolute; bottom: 0; left: 17.76%; width: 77.22%; height: 17px; pointer-events: none; }
-.dsh-atlas .note-plot-categories span {
+.dsh-atlas .note-plot figcaption { font-weight: 660; font-size: 13px; color: #3d362e; }
+.dsh-atlas .note-plot-surface { position: relative; margin-top: 6px; user-select: none; }
+.dsh-atlas .note-plot-svg { display: block; width: 100%; height: auto; overflow: visible; }
+.dsh-atlas .note-plot-svg-pie { max-width: 260px; margin: 0 auto; }
+.dsh-atlas .note-plot-tick, .dsh-atlas .note-plot-donut-main { font-variant-numeric: tabular-nums; }
+.dsh-atlas .note-plot-tooltip {
   position: absolute;
-  transform: translateX(-50%);
-  max-width: 24%;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  overflow: hidden;
-  color: #526174;
-  font-size: 10px;
+  z-index: 6;
+  pointer-events: none;
+  transform: translate(10px, -50%);
+  min-width: 96px;
+  max-width: 176px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid #e2d8c7;
+  background: rgba(255, 253, 248, 0.96);
+  box-shadow: 0 6px 18px rgba(72, 56, 36, 0.14);
+  font-size: 11px;
+  line-height: 1.45;
+  color: #3d362e;
 }
+.dsh-atlas .note-plot-tooltip.is-left { transform: translate(calc(-100% - 10px), -50%); }
+.dsh-atlas .note-plot-tooltip-title { font-weight: 660; margin-bottom: 3px; color: #5b5043; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-atlas .note-plot-tooltip-row { display: flex; align-items: center; gap: 5px; }
+.dsh-atlas .note-plot-tooltip-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.dsh-atlas .note-plot-tooltip-label { color: #7b7062; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-atlas .note-plot-tooltip-value { margin-left: auto; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dsh-atlas .note-plot-legend {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;
   padding: 0;
-  margin: 4px 0;
+  margin: 6px 0 4px;
   list-style: none;
+  font-size: 12px;
+  color: #61584c;
 }
 .dsh-atlas .note-plot-legend li { display: flex; align-items: baseline; gap: 4px; max-width: 100%; min-width: 0; }
 .dsh-atlas .note-plot-key { flex: none; font-size: 11px; }
 .dsh-atlas .note-plot-formula { overflow: auto hidden; min-width: 0; }
-.dsh-atlas .note-plot-range, .dsh-atlas .note-plot-status { color: #526174; font-size: 12px; margin: 4px 0 0; }
-.dsh-atlas .note-plot-data summary { cursor: pointer; }
-.dsh-atlas .note-plot-data table { width: 100%; table-layout: fixed; font-size: 12px; }
-.dsh-atlas .note-plot-data td, .dsh-atlas .note-plot-data th { text-align: left; padding: 2px 3px; border-bottom: 1px solid #dce4ec; }
+.dsh-atlas .note-plot-range, .dsh-atlas .note-plot-status { color: #7a7063; font-size: 12px; margin: 4px 0 0; }
+.dsh-atlas .note-plot-data summary { cursor: pointer; font-size: 12px; color: #7a7063; }
+.dsh-atlas .note-plot-data table { width: 100%; table-layout: fixed; font-size: 12px; margin-top: 4px; }
+.dsh-atlas .note-plot-data td, .dsh-atlas .note-plot-data th { text-align: left; padding: 3px 4px; border-bottom: 1px solid #e9e2d6; font-variant-numeric: tabular-nums; }
 .dsh-atlas .note-plot pre { max-width: 100%; white-space: pre-wrap; }
 .dsh-atlas .note-plot-menu {
   position: absolute;
   top: 4px;
   right: 4px;
-  z-index: 3;
+  z-index: 8;
   padding: 4px;
-  border: 1px solid #d5dee8;
+  border: 1px solid #e2d8c7;
   border-radius: 7px;
-  background: #fff;
-  box-shadow: 0 3px 10px #22304324;
+  background: #fffdf8;
+  box-shadow: 0 4px 14px rgba(72, 56, 36, 0.16);
 }
 .dsh-atlas .note-plot-menu button {
   background: transparent;
   border: 0;
-  color: #223043;
-  padding: 5px 7px;
+  color: #3a342c;
+  padding: 5px 8px;
   border-radius: 4px;
   cursor: pointer;
 }
-.dsh-atlas .note-plot-menu button:is(:hover, :focus-visible) { background: #edf3fa; }
+.dsh-atlas .note-plot-menu button:is(:hover, :focus-visible) { background: #f2ece1; }
 .dsh-atlas .note-plot-host { position: relative; }
 .dsh-atlas .note-plot-controls { position: absolute; top: 5px; right: 6px; display: flex; gap: 3px; }
 .dsh-atlas .note-plot-controls button, .dsh-atlas .note-position-menu button {

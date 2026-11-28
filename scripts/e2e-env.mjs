@@ -182,7 +182,7 @@ function seedIsolatedWorkspace(tmpHome) {
       {
         id: 'n-math',
         title: '公式与图像',
-        summary: 'KaTeX 与 JSXGraph 渲染验证',
+        summary: 'KaTeX 与原生 SVG 图表渲染验证',
         category: 'sage',
         icon: 'atom',
         notePath: 'notes/n-math.md',

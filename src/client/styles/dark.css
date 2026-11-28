@@ -343,6 +343,18 @@
   color: #ebe6dc;
 }
 
+.dsh-atlas[data-atlas-theme="dark"] .inspector.inspector-inline .inspector-flag .inspector-drill-btn {
+  border-color: #4a3a2f;
+  background: #2f2620;
+  color: #dca386;
+}
+
+.dsh-atlas[data-atlas-theme="dark"] .inspector.inspector-inline .inspector-flag .inspector-drill-btn:hover {
+  background: #3b2f27;
+  border-color: #644c3c;
+  color: #ebb79c;
+}
+
 .dsh-atlas[data-atlas-theme="dark"] .inspector h2 {
   color: #efeae0;
 }
@@ -521,43 +533,66 @@
 }
 
 .dsh-atlas[data-atlas-theme="dark"] .note-plot {
-  border-color: #323d4a;
-  background: #1f252c;
-  color: #dbe4ee;
+  border-color: #38332c;
+  background: #22201c;
+  color: #e4ddd1;
+}
+
+.dsh-atlas[data-atlas-theme="dark"] .note-plot figcaption {
+  color: #eee8dd;
 }
 
 .dsh-atlas[data-atlas-theme="dark"] .note-plot:focus-visible {
-  outline-color: #73a3d1;
+  outline-color: #cf8a6b;
 }
 
-.dsh-atlas[data-atlas-theme="dark"] .note-plot-categories span,
+.dsh-atlas[data-atlas-theme="dark"] .note-plot-tooltip {
+  border-color: #464037;
+  background: rgba(37, 35, 31, 0.96);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.48);
+  color: #ece6db;
+}
+
+.dsh-atlas[data-atlas-theme="dark"] .note-plot-tooltip-title {
+  color: #d6ccbd;
+}
+
+.dsh-atlas[data-atlas-theme="dark"] .note-plot-tooltip-label {
+  color: #a99f90;
+}
+
+.dsh-atlas[data-atlas-theme="dark"] .note-plot-legend {
+  color: #c5bcad;
+}
+
 .dsh-atlas[data-atlas-theme="dark"] .note-plot-range,
-.dsh-atlas[data-atlas-theme="dark"] .note-plot-status {
-  color: #93a4b8;
+.dsh-atlas[data-atlas-theme="dark"] .note-plot-status,
+.dsh-atlas[data-atlas-theme="dark"] .note-plot-data summary {
+  color: #a29889;
 }
 
 .dsh-atlas[data-atlas-theme="dark"] .note-plot-data td,
 .dsh-atlas[data-atlas-theme="dark"] .note-plot-data th {
-  border-bottom-color: #323d4a;
+  border-bottom-color: #38332c;
 }
 
 .dsh-atlas[data-atlas-theme="dark"] .note-plot-menu {
-  border-color: #3a4654;
-  background: #252c35;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+  border-color: #464037;
+  background: #282521;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.48);
 }
 
 .dsh-atlas[data-atlas-theme="dark"] .note-plot-menu button {
-  color: #dbe4ee;
+  color: #e6dfd3;
 }
 
 .dsh-atlas[data-atlas-theme="dark"] .note-plot-menu button:is(:hover, :focus-visible) {
-  background: #313b47;
+  background: #35312a;
 }
 
 .dsh-atlas[data-atlas-theme="dark"] .note-plot-controls button {
-  background: #2c3239;
-  color: #b8ccd4;
+  background: #2e2b26;
+  color: #c7bdb0;
 }
 
 .dsh-atlas[data-atlas-theme="dark"] .note-plot-drop {

@@ -68,6 +68,26 @@ test('笔记原始 HTML、脚本、事件及危险协议不执行，合法本地
   assert.ok(markup.includes('data:image/png;base64'))
   assert.ok(markup.includes('E = mc²'))
 })
+
+test('原生 SVG NotePlot 正确渲染 function/bar/line/area/scatter/pie/donut 且不依赖 JSXGraph', () => {
+  const blocks = [
+    { version: 1, id: 'f1', kind: 'function', title: '二次函数', series: [{ expression: 'x^2' }] },
+    { version: 1, id: 'b1', kind: 'bar', categories: ['甲', '乙'], series: [{ label: '数量', values: [3, 7] }] },
+    { version: 1, id: 'a1', kind: 'area', categories: ['Q1', 'Q2', 'Q3'], series: [{ label: '趋势', values: [2, 6, 4] }] },
+    { version: 1, id: 's1', kind: 'scatter', xLabel: 'X', yLabel: 'Y', series: [{ label: '采样', points: [[1, 2], [3, 5]] }] },
+    { version: 1, id: 'd1', kind: 'donut', title: '结构占比', unit: '%', items: [{ label: '核心', value: 75 }, { label: '辅助', value: 25 }] },
+  ]
+  const markdown = blocks.map(block => '```dsh-plot\n' + JSON.stringify(block) + '\n```').join('\n\n')
+  const markup = renderToStaticMarkup(createElement(RenderNote, { nodeId: 'n1', resources: {}, markdown }))
+  const doc = new JSDOM(markup).window.document
+  assert.equal(doc.querySelectorAll('figure.note-plot').length, blocks.length)
+  assert.equal(doc.querySelectorAll('figure.note-plot svg.note-plot-svg').length, blocks.length)
+  assert.ok(doc.querySelector('[data-note-plot="f1"] path'))
+  assert.ok(doc.querySelector('[data-note-plot="b1"] path'))
+  assert.ok(doc.querySelector('[data-note-plot="a1"] linearGradient'))
+  assert.ok(doc.querySelector('[data-note-plot="s1"] circle'))
+  assert.ok(doc.querySelector('[data-note-plot="d1"]')?.textContent?.includes('75.0%'))
+})
 test('空选区不会沿用历史目标，选区限制在详情内，公式字符与上下文完整', () => {
   const dom = new JSDOM(
     '<div id="note">公式：<b>E = mc²</b>。条件</div><div id="other">无关</div>',
@@ -421,12 +441,19 @@ test('首期面板实际挂载、加载、搜索、打开/关闭笔记和复制�
     const currentReading = () => Object.values(state.maps)[0] as any
     await act(async () => { leafNode.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
     assert.ok(container.querySelector('.inspector'))
+    const cameraBeforeSubgraphClick = { ...currentReading().cameras.root }
     await act(async () => { subgraphNode.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
     assert.equal(currentReading().viewId, 'root')
     assert.equal(currentReading().selectedNodeId, 'a')
-    assert.equal(currentReading().detailHidden, true)
-    assert.equal(container.querySelector('.inspector'), null)
+    assert.equal(currentReading().detailHidden, false)
+    assert.ok(container.querySelector('.inspector'))
+    assert.ok(container.querySelector('.inspector-drill-btn'))
+    assert.notDeepEqual(currentReading().cameras.root, cameraBeforeSubgraphClick)
     assert.ok(container.querySelector('.edges-focus [data-relation="ab"][data-focus="out"]'))
+    await act(async () => {
+      container.querySelector('.reading-pane')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    assert.equal(currentReading().detailHidden, true)
     await act(async () => {
       container.querySelector('.reading-pane')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     })
@@ -436,7 +463,7 @@ test('首期面板实际挂载、加载、搜索、打开/关闭笔记和复制�
     })
     assert.equal(currentReading().viewId, 'root')
     assert.equal(currentReading().selectedNodeId, 'a')
-    assert.equal(currentReading().detailHidden, true)
+    assert.equal(currentReading().detailHidden, false)
     await act(async () => {
       subgraphNode.dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true }))
     })
@@ -450,6 +477,7 @@ test('首期面板实际挂载、加载、搜索、打开/关闭笔记和复制�
     dom.window.close()
   }
 })
+
 
 test('管理页支持直接拖到目标导图下方、展开文件夹内不冒泡回根目录、文件夹排序不嵌套且搜索禁用拖拽', async () => {
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/' })
@@ -584,6 +612,7 @@ test('管理页支持直接拖到目标导图下方、展开文件夹内不冒�
 })
 
 
+
 test('关系胶囊按当前视图过滤、稳定去重，未选中恢复默认连线', async () => {
   const { sampleMap } = await import('../support/maps.ts')
   const map = sampleMap(), view = map.views[0]
@@ -711,6 +740,7 @@ test('014 MapScene 单击选中挂载高亮光晕、悬停不提层，水平短�
     dom.window.close()
   }
 })
+
 
 test('014 非离线工具栏“整理未锁定节点”保留手动拖动节点、整理未锁定节点且可撤销；离线模式不显示入口', async () => {
   const { emptyMap } = await import('../support/maps.ts')
@@ -904,6 +934,139 @@ test('014 非离线工具栏“整理未锁定节点”保留手动拖动节点�
     })
     assert.ok(container.querySelector('.map-scene'))
     assert.equal(container.querySelector('[aria-label="整理未锁定节点"]'), null, '离线模式不得渲染整理未锁定节点按钮')
+  } finally {
+    await act(async () => root.unmount())
+    for (const [key, original] of originals) {
+      if (original) Object.defineProperty(globalThis, key, original)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+    dom.window.close()
+  }
+})
+
+test('详情面板 100ms 防抖、滑入滑出动效、100ms 内双击取消打开不闪屏，且支持面板内直达子图', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://atlas.test' })
+  const originals = new Map<string, PropertyDescriptor | undefined>()
+  const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = []
+  let rafSeq = 0
+  const flushRaf = () => {
+    const batch = rafQueue.splice(0)
+    for (const item of batch) item.cb(performance.now())
+  }
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+  class Observer {
+    callback: (entries: unknown[]) => void
+    constructor(callback: (entries: unknown[]) => void) { this.callback = callback }
+    observe() { this.callback([{ contentRect: { width: 900, height: 600 } }]) }
+    disconnect() {}
+  }
+  const replacements: Record<string, unknown> = {
+    window: dom.window,
+    document: dom.window.document,
+    Element: dom.window.Element,
+    HTMLElement: dom.window.HTMLElement,
+    Node: dom.window.Node,
+    NodeFilter: dom.window.NodeFilter,
+    ResizeObserver: Observer,
+    requestAnimationFrame: (cb: FrameRequestCallback) => {
+      const id = ++rafSeq
+      rafQueue.push({ id, cb })
+      return id
+    },
+    cancelAnimationFrame: (id: number) => {
+      const idx = rafQueue.findIndex(item => item.id === id)
+      if (idx >= 0) rafQueue.splice(idx, 1)
+    },
+    IS_REACT_ACT_ENVIRONMENT: true,
+  }
+  for (const [key, value] of Object.entries(replacements)) {
+    originals.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value })
+  }
+  Object.defineProperty(dom.window, 'matchMedia', { value: () => ({ matches: false }) })
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'getBoundingClientRect', {
+    value: () => ({ width: 900, height: 600, x: 0, y: 0, top: 0, left: 0, bottom: 600, right: 900 }),
+  })
+  for (const name of ['setPointerCapture', 'releasePointerCapture']) {
+    Object.defineProperty(dom.window.HTMLElement.prototype, name, { value: () => {} })
+  }
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'hasPointerCapture', { value: () => true })
+
+  const snapshot = await readSnapshot(new MemoryFiles(), 'map-a')
+  let state: any = { maps: {}, pending: {}, selectedMapId: 'map-a' }
+  const listeners = new Set<() => void>()
+  const update = (next: any) => { state = next; listeners.forEach(fn => fn()) }
+  const actions = {
+    selectMap: (id: string) => update({ ...state, selectedMapId: id }),
+    setReading: (key: string, reading: any) => update({ ...state, maps: { ...state.maps, [key]: reading } }),
+    setPending: (key: string, pending: any) => update({ ...state, pending: { ...state.pending, [key]: pending } }),
+    setCamera: (key: string, seed: any, viewId: string, camera: any) => {
+      const reading = state.maps[key] ?? seed
+      actions.setReading(key, { ...reading, cameras: { ...reading.cameras, [viewId]: camera } })
+    },
+  }
+  const host = {
+    list: async () => ({ maps: [{ id: 'map-a', title: '知识地图' }], diagnostics: [] }),
+    read: async () => snapshot,
+    watch: () => () => {},
+  }
+  const tab: any = { visible: true, navigation: { revision: 1, params: { mapId: 'map-a' } }, actions: { close: () => {} } }
+  const useStore = (selector: (v: any) => any) =>
+    selector(useSyncExternalStore(fn => { listeners.add(fn); return () => listeners.delete(fn) }, () => state))
+  const { createRoot } = await import('react-dom/client')
+  const container = dom.window.document.querySelector('#root')!
+  const root = createRoot(container)
+  const readingState = () => Object.values(state.maps)[0] as any
+  try {
+    await act(async () => {
+      root.render(createElement(ReadingPane, {
+        offline: true, host, sessionId: 's-anim', actions, useStore,
+        useTabInfo: () => ({ tab }), onLibrary: () => {},
+      }))
+    })
+    const nodeA = container.querySelector<HTMLElement>('[data-node="a"]')!
+    const nodeB = container.querySelector<HTMLElement>('[data-node="b"]')!
+    const initialCamera = { ...readingState().cameras.root }
+
+    // 1) 单击普通节点：0ms 立即高亮，100ms 内面板未出现；超过 100ms 后挂载并在 rAF 切入 .open，同时联动移动相机
+    await act(async () => { nodeB.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+    assert.equal(readingState().selectedNodeId, 'b')
+    assert.equal(readingState().detailHidden, true)
+    assert.equal(container.querySelector('.inspector'), null)
+    assert.deepEqual(readingState().cameras.root, initialCamera)
+    await act(async () => { await wait(130) })
+    assert.equal(readingState().detailHidden, false)
+    const mounted = container.querySelector('.inspector')!
+    assert.ok(mounted)
+    assert.ok(!mounted.classList.contains('open'), '首帧应先处于滑入起点再经 rAF 切入 .open')
+    await act(async () => { flushRaf(); flushRaf() })
+    assert.ok(container.querySelector('.inspector.open'))
+    assert.notDeepEqual(readingState().cameras.root, initialCamera)
+
+    // 2) 关闭时进入滑出态（移除 .open 但不立即卸载），中途再点节点取消卸载无缝滑回，正式滑出结束后卸载
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="关闭笔记"]')!.click() })
+    const closing = container.querySelector('.inspector')
+    assert.ok(closing && !closing.classList.contains('open'), '关闭时应先移除 .open 播放滑出动画')
+    await act(async () => { nodeA.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+    await act(async () => { await wait(130); flushRaf(); flushRaf() })
+    assert.ok(container.querySelector('.inspector.open'), '滑出中途点击新节点应平滑滑回打开态')
+    assert.ok(container.querySelector('.inspector-drill-btn'), '子图节点详情应提供进入子图按钮')
+
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="关闭笔记"]')!.click() })
+    assert.ok(container.querySelector('.inspector') && !container.querySelector('.inspector.open'))
+    await act(async () => { await wait(420) })
+    assert.equal(container.querySelector('.inspector'), null, '滑出动画完成后应卸载面板')
+
+    // 3) 100ms 内双击子图节点：取消防抖，零闪屏直接进入子图，且父视图相机未发生意外移动
+    const beforeDrillCamera = { ...readingState().cameras.root }
+    await act(async () => {
+      nodeA.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+      nodeA.dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true }))
+    })
+    assert.equal(container.querySelector('.inspector'), null, '100ms 内双击子图不应闪出详情面板')
+    await act(async () => { await wait(560) })
+    assert.equal(readingState().viewId, 'child')
+    assert.deepEqual(readingState().cameras.root, beforeDrillCamera)
   } finally {
     await act(async () => root.unmount())
     for (const [key, original] of originals) {

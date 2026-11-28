@@ -27,9 +27,11 @@ export const mindmapAuthoring = `通过当前工作区的思维导图插件创�
 - 需要请 DSH 添加内容时，引导用户在编辑态正文右键选择「添加图表/公式」，或在块间空白选「添加此位置到正文」，然后写明需求并手动发送。修改已有图表可先用图表右键加入引用。读到用户发来的选文、图表或位置引用时，以其中的来源标识定位。
 
 ## 节点笔记图块
-- 用户要求绘图时，在目标节点正文插入顶层 dsh-plot 围栏，首行用三个反引号接 dsh-plot，末行用三个反引号，中间只放 JSON，围栏前后留空行。只给数据，由插件绘制。
+- 用户要求绘图时，在目标节点正文插入顶层 dsh-plot 围栏，首行用三个反引号接 dsh-plot，末行用三个反引号，中间只放 JSON，围栏前后留空行。只给数据，由插件原生 SVG 绘制。结构、架构、流程、时序与实体关系优先用主画布和子图节点表达，不生成 Mermaid 代码块或外部图库代码。
 - 函数图示例：{"version":1,"id":"quadratic","kind":"function","title":"二次函数","series":[{"expression":"x^2"}]}。同轴可放 1–3 条式子，每式至多 256 字符，label 可选。使用 x、pi/e、四则、显式乘号、括号、幂和 sin、cos、tan、sqrt、abs、exp、ln；三角函数用弧度。xRange/yRange 各默认 [-5,5]，可分别给两个严格递增有限数。
-- 柱状图示例：{"version":1,"id":"counts","kind":"bar","categories":["甲","乙"],"series":[{"label":"计数","unit":"次","values":[0,3]}]}。kind 也可用 line，折线可省略 categories，按 1 起的序号绘制。每图 1–3 系列，每系列 1–100 个等长值，统一按类目顺序；null 表示缺值，0 是已知数值。保留原单位和真实数据；缺少所需数据时说明或按用户授权取得，不推测成事实。
+- 柱状/折线/面积图示例：{"version":1,"id":"counts","kind":"bar","categories":["甲","乙"],"series":[{"label":"计数","unit":"次","values":[0,3]}]}。kind 可用 bar、line、area；line/area 可省略 categories，按 1 起的序号绘制。每图 1–3 系列，每系列 1–100 个等长值，统一按类目顺序；null 表示缺值，0 是已知数值。
+- 散点图示例：{"version":1,"id":"corr","kind":"scatter","xLabel":"时间","yLabel":"误差","series":[{"label":"样本","unit":"ms","points":[[1,12],[2,8]]}]}。1–3 系列，每系列 1–200 对有限数 [x,y]；xRange/yRange、xLabel/yLabel、unit 均可选。
+- 饼图/环形图示例：{"version":1,"id":"share","kind":"donut","unit":"%","items":[{"label":"计算","value":60},{"label":"通信","value":40}]}。kind 可用 pie 或 donut，items 含 1–12 项非负数值且至少一项大于 0；unit 可选。保留原单位和真实数据；缺少所需数据时说明或按用户授权取得，不推测成事实。
 - 图块 ID 在节点笔记内唯一，修改保留 ID。同名图按地图、节点和图块 ID 定位。
 
 ## 新建契约与完整示例

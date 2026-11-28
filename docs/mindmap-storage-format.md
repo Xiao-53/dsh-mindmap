@@ -149,7 +149,7 @@ library.json在原schemaVersion:1下增加可选字段：deletedMapTitles为mapI
 
 ## 0.4.0-preview.6 节点笔记只读图块
 
-图块保存在节点 Markdown 的独立 `dsh-plot` 围栏中，字段含 `version: 1`、节点内唯一的 `id` 和 `kind`（`function`、`bar` 或 `line`）。函数式与统计数据见 [图块格式](../specs/004-function-plot/contracts/plot-markdown.md)。旧笔记无需迁移，历史坏块可以局部原文回退。手动保存保留已有围栏原文，AI 写入候选在保存前校验。离线分享读取已保存的 Markdown、布局和资源。
+图块保存在节点 Markdown 的独立 `dsh-plot` 围栏中，字段含 `version: 1`、节点内唯一的 `id` 和 `kind`（`function`、`bar`、`line`、`area`、`scatter`、`pie` 或 `donut`），由插件原生 React SVG 渲染（离线 HTML 同源，无外部图表库依赖）。函数式与统计数据见 [图块格式](../specs/004-function-plot/contracts/plot-markdown.md)。旧笔记无需迁移，历史坏块可以局部原文回退。手动保存保留已有围栏原文，AI 写入候选在保存前校验。离线分享读取已保存的 Markdown、布局和资源。
 
 ## 0.4.0-preview.8 整图编辑与固定分组背景
 

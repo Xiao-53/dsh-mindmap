@@ -26,6 +26,9 @@ export function NoteInspector({
   onRetry,
   notify,
   reference,
+  open = true,
+  onTransitionEnd,
+  onEnterSubgraph,
   offline, width = 320, onWidth,
 }: {
   editSession?: EditSession
@@ -44,6 +47,9 @@ export function NoteInspector({
   onRetry?: () => void
   notify: (text: string) => void
   reference?: ReferenceSnapshot
+  open?: boolean
+  onTransitionEnd?: () => void
+  onEnterSubgraph?: () => void
   width?: number
   onWidth?: (width: number) => void
   offline?: boolean
@@ -65,8 +71,16 @@ export function NoteInspector({
   const toggleScroll = useRef<{ top: number; anchor?: NoteViewportAnchor }>()
   const markdown = snapshot.notes[node.id] ?? ''
   useLayoutEffect(() => {
-    close.current?.focus({ preventScroll: true })
-  }, [node.id])
+    if (open) close.current?.focus({ preventScroll: true })
+  }, [node.id, open])
+  useEffect(() => {
+    setEditing(false)
+    setMenu(false)
+    setReferenceFallback(false)
+  }, [node.id, viewId])
+  useEffect(() => {
+    if (!open) setMenu(false)
+  }, [open])
   useLayoutEffect(() => {
     if (scrollable.current) {
       scrollable.current.scrollTop = toggleScroll.current?.top ?? scroll
@@ -141,9 +155,13 @@ export function NoteInspector({
   return (
     <aside
       ref={readable}
-      className={`inspector open inspector-inline${canEdit ? ' inspector-editable' : ''}`}
+      className={`inspector${open ? ' open' : ''} inspector-inline${canEdit ? ' inspector-editable' : ''}`}
       style={{ width }}
       aria-label={`${node.title} 的笔记`}
+      aria-hidden={open ? undefined : true}
+      onTransitionEnd={e => {
+        if (!open && e.target === e.currentTarget && e.propertyName === 'transform') onTransitionEnd?.()
+      }}
       onCopy={e => copyFormulaSelection(e.currentTarget, e.nativeEvent)}
       onContextMenu={e => {
         if ((e.target as HTMLElement).closest('textarea,input,button,[contenteditable="true"]')) return
@@ -167,9 +185,21 @@ export function NoteInspector({
       <header className="inspector-head">
         <div className="inspector-flag">
           <span>节点详情</span>
-          <button ref={close} aria-label="关闭笔记" onClick={onClose}>
-            ×
-          </button>
+          <div className="inspector-flag-actions">
+            {onEnterSubgraph && (
+              <button
+                type="button"
+                className="inspector-drill-btn"
+                onClick={onEnterSubgraph}
+                title="进入内部思维导图"
+              >
+                进入子图 →
+              </button>
+            )}
+            <button ref={close} aria-label="关闭笔记" onClick={onClose}>
+              ×
+            </button>
+          </div>
         </div>
       </header>
       <div

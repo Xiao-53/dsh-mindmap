@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReferenceInsert, TokenSpan } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
 import { plotText } from '../shared/note-plot.ts'
@@ -230,6 +230,72 @@ export function ReadingPane(props: ReadingPaneProps) {
   const viewLayout = vp.layout?.views.find(v => v.viewId === view?.id)
   const node = snapshot?.map.nodes.find(n => n.id === reading?.selectedNodeId)
   const menuNode = snapshot?.map.nodes.find(n => n.id === nav.nodeMenu?.id)
+
+  const wantsInspector = Boolean(snapshot && node && reading && !reading.detailHidden && !nav.searchOpen)
+  const [inspectorSheet, setInspectorSheet] = useState<{
+    node: NonNullable<typeof node>
+    viewId?: string
+    scroll: number
+    open: boolean
+  } | undefined>()
+  const inspectorCloseTimer = useRef<ReturnType<typeof setTimeout>>()
+  const inspectorFrameA = useRef<number>()
+  const inspectorFrameB = useRef<number>()
+
+  useLayoutEffect(() => {
+    const clearScheduled = () => {
+      if (inspectorCloseTimer.current !== undefined) {
+        clearTimeout(inspectorCloseTimer.current)
+        inspectorCloseTimer.current = undefined
+      }
+      if (inspectorFrameA.current !== undefined) {
+        cancelAnimationFrame(inspectorFrameA.current)
+        inspectorFrameA.current = undefined
+      }
+      if (inspectorFrameB.current !== undefined) {
+        cancelAnimationFrame(inspectorFrameB.current)
+        inspectorFrameB.current = undefined
+      }
+    }
+    clearScheduled()
+    const reduced = typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    if (wantsInspector && node && reading) {
+      const nextBase = { node, viewId: view?.id, scroll: reading.detailScroll }
+      if (reduced || typeof requestAnimationFrame !== 'function') {
+        setInspectorSheet({ ...nextBase, open: true })
+      } else {
+        setInspectorSheet(prev => {
+          if (prev) return { ...nextBase, open: true }
+          return { ...nextBase, open: false }
+        })
+        inspectorFrameA.current = requestAnimationFrame(() => {
+          inspectorFrameA.current = undefined
+          inspectorFrameB.current = requestAnimationFrame(() => {
+            inspectorFrameB.current = undefined
+            setInspectorSheet(prev => (prev ? { ...prev, open: true } : prev))
+          })
+        })
+      }
+      return clearScheduled
+    }
+    if (reduced) {
+      setInspectorSheet(undefined)
+      return clearScheduled
+    }
+    setInspectorSheet(prev => (prev ? { ...prev, open: false } : undefined))
+    inspectorCloseTimer.current = setTimeout(() => {
+      inspectorCloseTimer.current = undefined
+      setInspectorSheet(prev => (prev && !prev.open ? undefined : prev))
+    }, 380)
+    return clearScheduled
+  }, [wantsInspector, node?.id, view?.id, snapshot?.fingerprint])
+
+  const inspectorNode = inspectorSheet && snapshot
+    ? (snapshot.map.nodes.find(n => n.id === inspectorSheet.node.id) ?? inspectorSheet.node)
+    : undefined
+  const inspectorDrillDest = inspectorNode && inspectorSheet
+    ? nodeDestination(inspectorNode, inspectorSheet.viewId ?? view?.id ?? '')
+    : undefined
 
   return (
     <AtlasThemeProvider value={theme}>
@@ -480,12 +546,12 @@ export function ReadingPane(props: ReadingPaneProps) {
                 onDragEnd={() => vp.endDrag(root.current)}
                 onMenu={props.offline ? undefined : nav.openNodeMenu}
                 onSelect={id => { void doc.guard(() => nav.selectNode(id)) }}
-                onNote={id => { void doc.guard(() => nav.openNote(id)) }}
+                onNote={id => { void doc.guard(() => nav.openNodeDetail(id)) }}
                 onOpen={id => {
                   const targetNode = snapshot.map.nodes.find(n => n.id === id)!
                   const dest = nodeDestination(targetNode, view.id)
                   nav.focus.current = root.current?.querySelector<HTMLElement>(`[data-node="${id}"]`) ?? null
-                  void doc.guard(() => { if (dest) nav.navigate(dest); else nav.openNote(id) })
+                  void doc.guard(() => { if (dest) nav.drillFromNode(id, dest); else nav.openNodeDetail(id) })
                 }}
               />
             </MapViewport>
@@ -505,20 +571,31 @@ export function ReadingPane(props: ReadingPaneProps) {
               )}
             </div>
           )}
-          {snapshot && node && reading && !reading.detailHidden && !nav.searchOpen && (
+          {snapshot && inspectorSheet && inspectorNode && reading && (
             <NoteInspector
-              key={`${view?.id}/${node.id}`}
               snapshot={snapshot}
               editSession={props.offline ? undefined : doc.editor.current}
               bodyEditor={props.offline ? undefined : props.bodyEditor}
-              viewId={view?.id}
-              node={node}
+              viewId={inspectorSheet.viewId ?? view?.id}
+              node={inspectorNode}
+              open={inspectorSheet.open}
+              onTransitionEnd={() => {
+                if (inspectorCloseTimer.current !== undefined) {
+                  clearTimeout(inspectorCloseTimer.current)
+                  inspectorCloseTimer.current = undefined
+                }
+                setInspectorSheet(prev => (prev && !prev.open ? undefined : prev))
+              }}
+              onEnterSubgraph={inspectorDrillDest ? () => {
+                nav.focus.current = root.current?.querySelector<HTMLElement>(`[data-node="${inspectorNode.id}"]`) ?? null
+                void doc.guard(() => nav.drillFromNode(inspectorNode.id, inspectorDrillDest))
+              } : undefined}
               width={nav.inspectorWidth}
               onWidth={nav.setInspectorWidth}
-              scroll={reading.detailScroll}
+              scroll={inspectorSheet.open ? reading.detailScroll : inspectorSheet.scroll}
               onScroll={top => {
                 const current = latest.current.reading
-                if (current?.viewId === view?.id && current?.selectedNodeId === node.id && current.detailScroll !== top) {
+                if (current?.viewId === view?.id && current?.selectedNodeId === inspectorNode.id && current.detailScroll !== top) {
                   const next = { ...current, detailScroll: top }
                   latest.current.reading = next
                   actions.setReading(key, next)
@@ -529,13 +606,13 @@ export function ReadingPane(props: ReadingPaneProps) {
               onFinishEdit={finish => { void doc.guard(finish) }}
               onInsert={props.offline ? undefined : selection => nav.insert(selection)}
               onPlotReference={props.offline ? undefined : plot =>
-                nav.insert({ text: plotText(plot), before: '', after: '' }, node.id, 'plot', plot)}
+                nav.insert({ text: plotText(plot), before: '', after: '' }, inspectorNode.id, 'plot', plot)}
               onPositionReference={props.offline ? undefined : (anchor, text) =>
-                nav.insert({ text, before: '', after: '' }, node.id, 'note-position', undefined, anchor)}
+                nav.insert({ text, before: '', after: '' }, inspectorNode.id, 'note-position', undefined, anchor)}
               offline={props.offline}
               onRetry={!props.offline && pending ? nav.retry : undefined}
               notify={notify}
-              reference={nav.reference?.nodeId === node.id ? nav.reference : undefined}
+              reference={nav.reference?.nodeId === inspectorNode.id ? nav.reference : undefined}
             />
           )}
           {nav.searchOpen && snapshot && (
@@ -543,7 +620,7 @@ export function ReadingPane(props: ReadingPaneProps) {
               snapshot={snapshot}
               close={nav.closeSearch}
               choose={result => {
-                void doc.guard(() => nav.navigate(snapshot.map.nodes.find(n => n.id === result.nodeId)?.childViewId ?? result.viewId, result.nodeId))
+                void doc.guard(() => nav.navigate(result.viewId, result.nodeId))
               }}
             />
           )}

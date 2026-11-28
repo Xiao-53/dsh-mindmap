@@ -141,7 +141,7 @@ map.json 字段（? 表示可选，无值时省略）：
 
 ## 0.4.0-preview.6 节点笔记图块
 
-`/mindmap` 支持用节点 Markdown 的 `dsh-plot` 围栏表达函数图、柱状图与折线图。函数式、范围和真实统计数据按 [图块契约](../specs/004-function-plot/contracts/plot-markdown.md) 组织。用户手动发送明确指令后，按地图、节点和图块 ID 重读并核对快照，随后沿用 `set_note` 和读取所得版本；删除图块也走现有预览和宿主授权。
+`/mindmap` 支持用节点 Markdown 的 `dsh-plot` 围栏表达函数图、柱状图、折线图、面积图、散点图、饼图与环形图（原生 React SVG 渲染，不引入 Mermaid 或外部图库；结构、流程、时序与实体关系继续用主画布和子图节点表达）。函数式、范围和真实统计数据按 [图块契约](../specs/004-function-plot/contracts/plot-markdown.md) 及运行时 skill 组织。用户手动发送明确指令后，按地图、节点和图块 ID 重读并核对快照，随后沿用 `set_note` 和读取所得版本；删除图块也走现有预览和宿主授权。
 
 ## 0.4.0-preview.8 正文位置引用
 

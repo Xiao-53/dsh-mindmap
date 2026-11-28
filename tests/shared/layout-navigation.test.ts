@@ -225,19 +225,44 @@ test('小分组紧凑包裹，历史 columns 无损读取且主动重排归一',
   assert.equal(relayoutView(map, 'root', 'columns', {}).mode, 'grid')
 })
 
-test('点击关系胶囊采用适配缩放加 10%，且不改变搜索和引用定位默认缩放', () => {
-  const map = sampleMap()
-  const layout = fillLayout(map, undefined, {})
-  const reading = initialReading('workspace-a', 's1', map)
+test('按组块宽度适配：不按高度压扁、超高顶部对齐、田字型单组清晰且全貌可用、胶囊延续适配加 10%', () => {
+  const map = emptyMap()
+  map.nodes = ['n1', 'n2', 'n3', 'n4', 'n5', 'n6'].map(id => ({
+    id, title: id, summary: '', category: 'blue', icon: 'book',
+  }))
+  map.views[0].groups = [
+    { id: 'g1', title: '组一', number: '1', category: 'blue' },
+    { id: 'g2', title: '组二', number: '2', category: 'sage' },
+  ]
+  map.views[0].occurrences = [
+    { nodeId: 'n1', groupId: 'g1' }, { nodeId: 'n2', groupId: 'g1' }, { nodeId: 'n3', groupId: 'g1' },
+    { nodeId: 'n4', groupId: 'g2' }, { nodeId: 'n5', groupId: 'g2' }, { nodeId: 'n6', groupId: 'g2' },
+  ]
+  const vertical = relayoutView(map, 'root', 'vertical', {})
+  const grid = relayoutView(map, 'root', 'grid', {})
   const viewport = { width: 800, height: 600 }
-  const fit = fitCameraForView(layout.views[0], {}, viewport)
-  const neighborZoom = neighborFocusZoom(layout.views[0], {}, viewport)
-  assert.ok(Math.abs(neighborZoom - Math.min(2.5, fit.zoom + 0.1)) < 1e-9)
-  const focused = targetReading(reading, 'root', 'b', layout, {}, { width: 480, height: 600 }, neighborZoom)
+  const tallViewport = { width: 800, height: 220 }
+
+  // 纵向图按组块宽度适配，不被极矮视口高度压扁，且高度溢出时顶部对齐（y = 24 - bounds.y * zoom）
+  const fitNormal = fitCameraForView(vertical, {}, viewport, 'group')
+  const fitShortWindow = fitCameraForView(vertical, {}, tallViewport, 'group')
+  assert.ok(Math.abs(fitNormal.zoom - fitShortWindow.zoom) < 1e-9, '高度变化不应压扁按组块宽计算的缩放比')
+  assert.ok(Math.abs(fitShortWindow.y - (24 - vertical.groups[0].y * fitShortWindow.zoom)) < 1e-9, '超高视图应顶部对齐')
+
+  // 田字型两列：自动首屏（group）按单组块宽保证可读，手动适配（all）按总宽看全貌
+  const gridGroupFit = fitCameraForView(grid, {}, viewport, 'group')
+  const gridAllFit = fitCameraForView(grid, {}, viewport, 'all')
+  assert.ok(gridGroupFit.zoom > gridAllFit.zoom * 1.5, '田字型首屏按单组块宽适配应明显大于全貌总宽缩放')
+
+  // 点击关系胶囊采用适配缩放加 10%，且不改变搜索和引用定位默认缩放
+  const layout = { schemaVersion: 2 as const, mapId: map.id, views: [vertical] }
+  const reading = initialReading('workspace-a', 's1', map)
+  const neighborZoom = neighborFocusZoom(vertical, {}, viewport)
+  assert.ok(Math.abs(neighborZoom - Math.min(2.5, fitNormal.zoom + 0.1)) < 1e-9)
+  const focused = targetReading(reading, 'root', 'n2', layout, {}, { width: 480, height: 600 }, neighborZoom)
   assert.ok(Math.abs(focused.cameras.root.zoom - neighborZoom) < 1e-9)
-  assert.ok(focused.cameras.root.zoom < 1.05)
-  assert.equal(neighborFocusZoom(layout.views[0], {}, { width: 5000, height: 4000 }), 1.25)
-  assert.equal(targetReading(reading, 'root', 'b', layout, {}, viewport, 3).cameras.root.zoom, 2.5)
+  assert.equal(neighborFocusZoom(vertical, {}, { width: 5000, height: 4000 }), 1.25)
+  assert.equal(targetReading(reading, 'root', 'n2', layout, {}, viewport, 3).cameras.root.zoom, 2.5)
 })
 
 test('跨分组距离协同对齐、弹性分叉汇合居中与直线吸附（SC-001/SC-002）', () => {

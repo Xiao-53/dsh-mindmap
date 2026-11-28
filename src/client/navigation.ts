@@ -56,30 +56,40 @@ export function historyReading(
     },
   }
 }
+export type FitScope = 'group' | 'all'
+
 export function fitCameraForView(
   layout: ViewLayout,
   heights: Heights,
   viewport: { width: number; height: number },
+  scope: FitScope = 'group',
 ): Camera {
   const bounds = viewBounds(layout, heights)
-  const width = Math.max(1140, bounds.x + bounds.width + 40)
-  const height = Math.max(800, bounds.y + bounds.height + 40)
+  const firstGroup = layout.groups[0]
+  const maxGroupWidth = layout.groups.reduce((max, group) => Math.max(max, group.width), 0)
+  const useGroup = scope === 'group' && !!firstGroup && maxGroupWidth > 0
+  const targetWidth = useGroup ? maxGroupWidth : Math.max(1, bounds.width)
+  const alignWidth = useGroup ? firstGroup.width : targetWidth
+  const originX = useGroup ? firstGroup.x : bounds.x
+  const padX = Math.min(56, Math.max(24, viewport.width * 0.06))
   const zoom = Math.max(
     0.02,
-    Math.min(1.15, (viewport.width - 70) / width, (viewport.height - 75) / height),
+    Math.min(1.15, Math.max(1, viewport.width - padX) / targetWidth),
   )
-  return {
-    zoom,
-    x: (viewport.width - width * zoom) / 2,
-    y: (viewport.height - height * zoom) / 2,
-  }
+  const usableHeight = Math.max(120, viewport.height - 64)
+  const scaledHeight = bounds.height * zoom
+  const x = (viewport.width - alignWidth * zoom) / 2 - originX * zoom
+  const y = scaledHeight <= usableHeight
+    ? (usableHeight - scaledHeight) / 2 - bounds.y * zoom
+    : 24 - bounds.y * zoom
+  return { zoom, x, y }
 }
 export function neighborFocusZoom(
   viewLayout: ViewLayout | undefined,
   heights: Heights,
   viewport: { width: number; height: number },
 ): number {
-  const fitZoom = viewLayout ? fitCameraForView(viewLayout, heights, viewport).zoom : 1
+  const fitZoom = viewLayout ? fitCameraForView(viewLayout, heights, viewport, 'group').zoom : 1
   return Math.min(2.5, fitZoom + 0.1)
 }
 export function targetReading(

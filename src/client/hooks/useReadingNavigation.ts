@@ -21,7 +21,7 @@ import {
   viewPath,
   type HistoryDirection,
 } from '../navigation.ts'
-import { readingKey } from '../reading-state.ts'
+import { readingKey, type Camera } from '../reading-state.ts'
 import { resolveReference } from '../reference-navigation.ts'
 import { referenceContentDigest, type ReferenceSnapshot } from '../reference-source.ts'
 import type { AtlasNavigation, createReadingStore } from '../register-sidebar.tsx'
@@ -104,6 +104,8 @@ export function useReadingNavigation({
 
   const focus = useRef<HTMLElement | null>(null)
   const navigation = useRef(new NavigationTransition())
+  const openTimer = useRef<ReturnType<typeof setTimeout>>()
+  const preOpenCamera = useRef<{ viewId: string; nodeId: string; camera?: Camera; at: number }>()
   const processedReference = useRef('')
   const skipInitialReference = useRef(restoreReading)
   const appliedNavRevision = useRef<number>()
@@ -113,6 +115,16 @@ export function useReadingNavigation({
     historyDirection?: HistoryDirection
   }>()
 
+  const prefersReducedMotion = () =>
+    typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+
+  const cancelPendingOpen = () => {
+    if (openTimer.current !== undefined) {
+      clearTimeout(openTimer.current)
+      openTimer.current = undefined
+    }
+  }
+
   const updatePhase = (next: 'idle' | 'out' | 'in') => {
     navigationBusy.current = next !== 'idle'
     setPhase(next)
@@ -120,10 +132,15 @@ export function useReadingNavigation({
 
   useEffect(() => {
     navigation.current = new NavigationTransition()
-    return () => navigation.current.dispose()
+    return () => {
+      cancelPendingOpen()
+      navigation.current.dispose()
+    }
   }, [])
 
   const resetNavigation = () => {
+    cancelPendingOpen()
+    preOpenCamera.current = undefined
     setSearchOpen(false)
     setNodeMenu(undefined)
     updatePhase('idle')
@@ -133,6 +150,7 @@ export function useReadingNavigation({
   }
 
   const navigate = (viewId: string, nodeId?: string, historyDirection?: HistoryDirection) => {
+    cancelPendingOpen()
     const current = latestRef.current
     if (
       navigationBusy.current || !current.visible ||
@@ -229,6 +247,7 @@ export function useReadingNavigation({
   }, [snapshot, reference, tab.navigation.revision])
 
   const selectNode = (id: string) => {
+    cancelPendingOpen()
     const reading = latestRef.current.reading
     if (!reading || navigationBusy.current) return
     if (!(document.activeElement as HTMLElement | null)?.closest('.node-menu')) {
@@ -245,6 +264,7 @@ export function useReadingNavigation({
   }
 
   const openNote = (id: string) => {
+    cancelPendingOpen()
     const reading = latestRef.current.reading
     if (!reading || navigationBusy.current) return
     if (!(document.activeElement as HTMLElement | null)?.closest('.node-menu')) {
@@ -262,6 +282,8 @@ export function useReadingNavigation({
   }
 
   const closeNote = () => {
+    cancelPendingOpen()
+    preOpenCamera.current = undefined
     const reading = latestRef.current.reading
     if (navigationBusy.current) return
     if (reading?.selectedNodeId) {
@@ -278,6 +300,8 @@ export function useReadingNavigation({
   }
 
   const clearSelection = () => {
+    cancelPendingOpen()
+    preOpenCamera.current = undefined
     const reading = latestRef.current.reading
     if (!reading?.selectedNodeId || navigationBusy.current) return
     const next = { ...reading, selectedNodeId: undefined, detailHidden: undefined }
@@ -286,6 +310,7 @@ export function useReadingNavigation({
   }
 
   const focusNodeInView = (targetNodeId: string) => {
+    cancelPendingOpen()
     const { reading, snapshot, visible } = latestRef.current
     if (!visible || !reading || !snapshot || navigationBusy.current) return
     const view = snapshot.map.views.find(v => v.id === reading.viewId)
@@ -298,6 +323,69 @@ export function useReadingNavigation({
     setReference(undefined)
     latestRef.current.reading = next
     actions.setReading(readingKeyValue, next)
+  }
+
+  const openNodeDetail = (id: string) => {
+    const reading = latestRef.current.reading
+    if (!reading || navigationBusy.current) return
+    if (!(document.activeElement as HTMLElement | null)?.closest('.node-menu')) {
+      focus.current = document.activeElement as HTMLElement
+    }
+    if (reading.selectedNodeId === id && !reading.detailHidden) return
+    const panelWasClosed = !reading.selectedNodeId || !!reading.detailHidden
+    preOpenCamera.current = {
+      viewId: reading.viewId,
+      nodeId: id,
+      camera: reading.cameras[reading.viewId] ? { ...reading.cameras[reading.viewId] } : undefined,
+      at: Date.now(),
+    }
+    cancelPendingOpen()
+    if (prefersReducedMotion()) {
+      focusNodeInView(id)
+      return
+    }
+    const highlighted = {
+      ...reading,
+      selectedNodeId: id,
+      detailHidden: panelWasClosed ? true : false,
+      focusSource: id,
+    }
+    latestRef.current.reading = highlighted
+    actions.setReading(readingKeyValue, highlighted)
+    const expectedViewId = reading.viewId
+    openTimer.current = setTimeout(() => {
+      openTimer.current = undefined
+      const active = latestRef.current
+      if (!active.visible || !active.reading || active.reading.viewId !== expectedViewId || navigationBusy.current) return
+      if (active.reading.selectedNodeId !== id) return
+      focusNodeInView(id)
+    }, 100)
+  }
+
+  const drillFromNode = (nodeId: string, destViewId: string) => {
+    cancelPendingOpen()
+    const current = latestRef.current
+    if (!current.reading || navigationBusy.current) return
+    const saved = preOpenCamera.current
+    if (
+      saved &&
+      saved.viewId === current.reading.viewId &&
+      saved.nodeId === nodeId &&
+      Date.now() - saved.at < 650
+    ) {
+      const cameras = { ...current.reading.cameras }
+      if (saved.camera) cameras[saved.viewId] = saved.camera
+      else delete cameras[saved.viewId]
+      const restored = { ...current.reading, cameras, detailHidden: true }
+      latestRef.current.reading = restored
+      actions.setReading(readingKeyValue, restored)
+    } else if (!current.reading.detailHidden) {
+      const closed = { ...current.reading, detailHidden: true }
+      latestRef.current.reading = closed
+      actions.setReading(readingKeyValue, closed)
+    }
+    preOpenCamera.current = undefined
+    navigate(destViewId)
   }
 
   const openSearch = () => {
@@ -500,6 +588,9 @@ export function useReadingNavigation({
     traverseHistory,
     selectNode,
     openNote,
+    openNodeDetail,
+    drillFromNode,
+    cancelPendingOpen,
     closeNote,
     clearSelection,
     focusNodeInView,

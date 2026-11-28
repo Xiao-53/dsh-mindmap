@@ -32,14 +32,8 @@ export function MapViewport({
   const drag = useRef<{ x: number; y: number; camera: Camera; pointerId: number; button: number; moved: boolean }>()
   const [direct, setDirect] = useState(false)
   const wheelTimer = useRef<ReturnType<typeof setTimeout>>()
-  const initial = layout.nodes.find(n => n.nodeId === centerNodeId) ?? layout.nodes[0]
-  const fitCamera = () => fitCameraForView(layout, heights, size)
-  const initialZoom = size.width < 440 ? .77 : .88
-  const current = camera ?? (size.width >= 620 ? fitCamera() : {
-    x: size.width * .49 - ((initial?.x ?? 0)+(initial?.width ?? 236)/2)*initialZoom,
-    y: size.height * .46 - ((initial?.y ?? 0)+44)*initialZoom,
-    zoom: initialZoom,
-  })
+  const fitCamera = (scope: 'group' | 'all' = 'all') => fitCameraForView(layout, heights, size, scope)
+  const current = camera ?? fitCamera('group')
   useLayoutEffect(() => {
     const el = root.current
     if (!el) return

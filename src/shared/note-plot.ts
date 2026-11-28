@@ -12,18 +12,42 @@ const functionSchema = z.strictObject({
   series: z.array(z.strictObject({ expression: z.string().min(1).max(256), label: shortText.optional() })).min(1).max(3),
 })
 const statisticsSchema = z.strictObject({
-  ...base, kind: z.enum(['bar', 'line']),
+  ...base, kind: z.enum(['bar', 'line', 'area']),
   categories: z.array(shortText).min(1).max(100).optional(),
   series: z.array(z.strictObject({
     label: shortText, values: z.array(z.number().nullable()).min(1).max(100), unit: shortText.optional(),
   })).min(1).max(3),
 })
+const scatterSchema = z.strictObject({
+  ...base, kind: z.literal('scatter'),
+  xLabel: shortText.optional(), yLabel: shortText.optional(),
+  xRange: range.optional(), yRange: range.optional(),
+  series: z.array(z.strictObject({
+    label: shortText,
+    unit: shortText.optional(),
+    points: z.array(z.tuple([z.number(), z.number()])).min(1).max(200),
+  })).min(1).max(3),
+})
+const pieSchema = z.strictObject({
+  ...base, kind: z.enum(['pie', 'donut']),
+  unit: shortText.optional(),
+  items: z.array(z.strictObject({
+    label: shortText,
+    value: z.number().min(0),
+  })).min(1).max(12),
+})
 
-type FunctionPlot = Omit<z.infer<typeof functionSchema>, 'xRange' | 'yRange'> & {
+export type FunctionPlot = Omit<z.infer<typeof functionSchema>, 'xRange' | 'yRange'> & {
   xRange: PlotRange; yRange: PlotRange
 }
-type StatisticsPlot = Omit<z.infer<typeof statisticsSchema>, 'categories'> & { categories: string[] }
-export type PlotData = FunctionPlot | StatisticsPlot
+export type StatisticsPlot = Omit<z.infer<typeof statisticsSchema>, 'categories' | 'kind'> & {
+  kind: 'bar' | 'line' | 'area'
+  categories: string[]
+}
+export type ScatterPlot = z.infer<typeof scatterSchema>
+type PiePlotBase = Omit<z.infer<typeof pieSchema>, 'kind'>
+export type PiePlot = (PiePlotBase & { kind: 'pie' }) | (PiePlotBase & { kind: 'donut' })
+export type PlotData = FunctionPlot | StatisticsPlot | ScatterPlot | PiePlot
 
 export type PlotToken = {
   type: 'notePlot'
@@ -35,6 +59,16 @@ export type PlotToken = {
   data?: PlotData
   expressions?: Expression[]
   error?: string
+}
+
+export const plotKindTitle: Record<PlotData['kind'], string> = {
+  function: '函数图',
+  bar: '柱状图',
+  line: '折线图',
+  area: '面积图',
+  scatter: '散点图',
+  pie: '饼图',
+  donut: '环形图',
 }
 
 const parseSizeLimit = 128 * 1024
@@ -50,10 +84,25 @@ export function parsePlotData(json: string): Pick<PlotToken, 'data' | 'expressio
   if (fields.kind === 'function') {
     const result = functionSchema.safeParse(value)
     if (!result.success) return { id, error: '函数图字段、系列或范围无效' }
-    const data: FunctionPlot = { ...result.data,
-      xRange: result.data.xRange ?? [-5, 5], yRange: result.data.yRange ?? [-5, 5] }
+    const data: FunctionPlot = {
+      ...result.data,
+      xRange: result.data.xRange ?? [-5, 5],
+      yRange: result.data.yRange ?? [-5, 5],
+    }
     try { return { id, data, expressions: data.series.map(item => parsePlotExpression(item.expression)) } }
     catch (error) { return { id, error: (error as Error).message } }
+  }
+  if (fields.kind === 'scatter') {
+    const result = scatterSchema.safeParse(value)
+    if (!result.success) return { id, error: '散点图字段、点集或范围无效' }
+    return { id, data: result.data }
+  }
+  if (fields.kind === 'pie' || fields.kind === 'donut') {
+    const result = pieSchema.safeParse(value)
+    if (!result.success) return { id, error: '饼图/环形图字段或数值无效' }
+    if (!result.data.items.some(item => item.value > 0))
+      return { id, error: '饼图/环形图至少须有一项大于 0 的数值' }
+    return { id, data: result.data as PiePlot }
   }
   const result = statisticsSchema.safeParse(value)
   if (!result.success) return { id, error: '统计图字段或类型无效' }
@@ -69,11 +118,29 @@ export const isPlot = (token: { type: string }): token is PlotToken => token.typ
 export const plotContent = (plot: PlotData) => canonicalJson(plot)
 
 export function plotText(plot: PlotData): string {
-  const title = plot.title ?? ({ function: '函数图', bar: '柱状图', line: '折线图' })[plot.kind]
+  const title = plot.title ?? plotKindTitle[plot.kind]
   if (plot.kind === 'function') return [
     title, `x ∈ [${plot.xRange.join(', ')}]，y ∈ [${plot.yRange.join(', ')}]`,
     ...plot.series.map(item => (item.label ? item.label + '：' : '') + 'y = ' + item.expression),
   ].join('\n')
+  if (plot.kind === 'scatter') return [
+    title,
+    ...plot.series.map(item => {
+      const label = item.label + (item.unit ? `（${item.unit}）` : '')
+      return label + '：' + item.points.map(([x, y]) => `(${x}, ${y})`).join('、')
+    }),
+  ].join('\n')
+  if (plot.kind === 'pie' || plot.kind === 'donut') {
+    const total = plot.items.reduce((sum, item) => sum + item.value, 0)
+    const unit = plot.unit ? `（${plot.unit}）` : ''
+    return [
+      title + unit,
+      ...plot.items.map(item => {
+        const pct = total > 0 ? ((item.value / total) * 100).toFixed(1) : '0.0'
+        return `${item.label}：${item.value}${plot.unit ? ' ' + plot.unit : ''}（${pct}%）`
+      }),
+    ].join('\n')
+  }
   return [
     title,
     ...plot.series.map(item => {
