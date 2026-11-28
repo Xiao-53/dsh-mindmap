@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { canonicalJson } from './fingerprint.ts'
+import { normalizeLegacyPlotJson } from './legacy-migrate.ts'
 import { parsePlotExpression, type Expression, type PlotRange } from './plot-expression.ts'
 import { idSchema } from './validate-map.ts'
 
@@ -75,9 +76,9 @@ const parseSizeLimit = 128 * 1024
 export function parsePlotData(json: string): Pick<PlotToken, 'data' | 'expressions' | 'error' | 'id'> {
   if (json.length > parseSizeLimit || new TextEncoder().encode(json).length > parseSizeLimit)
     return { error: '图块 JSON 超过 128 KiB' }
-  let value: unknown
-  try { value = JSON.parse(json) }
-  catch { return { error: '图块 JSON 无法读取' } }
+  const normalized = normalizeLegacyPlotJson(json)
+  if (!normalized) return { error: '图块 JSON 无法读取' }
+  const value: unknown = normalized.value
   const fields = value as { version?: unknown; kind?: unknown; id?: unknown } | null
   const id = idSchema.safeParse(fields?.id).data
   if (fields?.version !== 1) return { id, error: '图块缺少版本或版本不受支持' }
@@ -116,6 +117,7 @@ export function parsePlotData(json: string): Pick<PlotToken, 'data' | 'expressio
 
 export const isPlot = (token: { type: string }): token is PlotToken => token.type === 'notePlot'
 export const plotContent = (plot: PlotData) => canonicalJson(plot)
+export const isValidNormalizedPlot = (json: string) => !parsePlotData(json).error
 
 export function plotText(plot: PlotData): string {
   const title = plot.title ?? plotKindTitle[plot.kind]

@@ -1,4 +1,4 @@
-import { commitEdit, commitEditSchema, editStatus, editStatusSchema, evictEditMemory } from './edit-service.ts'
+import { commitEdit, commitEditSchema, editStatus, editStatusSchema, evictEditMemory, migrateLegacyMap, migrateLegacySchema } from './edit-service.ts'
 import { purgeMap } from './purge-map.ts'
 import { cleanupCreate } from './cleanup-create.ts'
 import { serializeMap } from './map-queue.ts'
@@ -34,6 +34,7 @@ import type {} from '@deepseek-ai/dsh-session'
 const requestSchema = z.discriminatedUnion('op', [
   commitEditSchema,
   editStatusSchema,
+  migrateLegacySchema,
   z.strictObject({ op: z.literal('list') }),
   z.strictObject({ op: z.literal('cleanupCreate'), mapId: idSchema, operationId: idSchema, expectedWorkspaceKey: z.string().min(1) }),
   z.strictObject({ op: z.literal('cleanupOrphanAssets'), mapId: idSchema, expectedFingerprint: z.string().min(1), expectedWorkspaceKey: z.string().min(1), assetIds: z.array(idSchema).optional() }),
@@ -121,7 +122,7 @@ export class MapService extends TypertRemoteService {
             : `${wsKey}\0${'mapId' in req ? req.mapId : ''}`
       const run = async () => {
         signal.throwIfAborted()
-        const writes = req.op === 'commitEdit' || req.op === 'cleanupCreate' || req.op === 'cleanupOrphanAssets' || req.op === 'compactRetired' || req.op === 'purge' || req.op === 'rename' || req.op === 'create' || req.op === 'saveLibrary' || req.op === 'saveLayout'
+        const writes = req.op === 'commitEdit' || req.op === 'migrateLegacy' || req.op === 'cleanupCreate' || req.op === 'cleanupOrphanAssets' || req.op === 'compactRetired' || req.op === 'purge' || req.op === 'rename' || req.op === 'create' || req.op === 'saveLibrary' || req.op === 'saveLayout'
         const session = writes ? this.ctx.sessions.get(workspaceFileScope.sessionId) : undefined
         if (writes && !session) throw new AtlasError('session_unavailable', '来源会话未加载，无法保存')
         const policy = writes ? this.ctx.sandboxPolicy.resolve({ session }) : undefined
@@ -331,6 +332,7 @@ export class MapService extends TypertRemoteService {
         }
         if (req.op === 'editStatus') return editStatus(this.ctx,workspaceFileScope,req,signal)
         if (req.op === 'commitEdit') return commitEdit(this.ctx,workspaceFileScope,req,policy!,signal)
+        if (req.op === 'migrateLegacy') return migrateLegacyMap(this.ctx, workspaceFileScope, req, policy!, signal)
         if (req.op === 'rename') {
           const snapshot = await readSnapshot(port, req.mapId, false, { omitResources: true })
           if (snapshot.map.title !== req.previousTitle) throw new AtlasError('version_conflict', '导图名称已变化，请刷新后重试')

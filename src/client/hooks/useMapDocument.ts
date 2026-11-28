@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import type { PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
 import { fillLayout } from '../../shared/layout.ts'
+import { planLegacyMapMigration } from '../../shared/legacy-migrate.ts'
 import type { MapListing, MapSnapshot } from '../../shared/map-types.ts'
 import { collectLocalImageHrefs } from '../../shared/note-markdown.ts'
+import { isValidNormalizedPlot } from '../../shared/note-plot.ts'
 import { sameWorkspaceKey } from '../../shared/workspace-path.ts'
 import { editSession, type EditSession } from '../edit-session.ts'
 import { downloadHtml } from '../export-html.ts'
@@ -34,7 +36,7 @@ export function useMapDocument({
 }: {
   sessionId: string
   offline?: boolean
-  host: Pick<HostAdapter, 'read' | 'list'> & Partial<Pick<HostAdapter, 'watch' | 'cleanupOrphanAssets' | 'readResources'>>
+  host: Pick<HostAdapter, 'read' | 'list'> & Partial<Pick<HostAdapter, 'watch' | 'cleanupOrphanAssets' | 'readResources' | 'migrateLegacy'>>
   mapId?: string
   actions: PropsStore<ReturnType<typeof createReadingStore>>['actions']
   latestRef: MutableRefObject<ReadingLatestSnapshot>
@@ -60,6 +62,7 @@ export function useMapDocument({
   const loader = useRef(new SnapshotLoader())
   const refreshRef = useRef<() => Promise<void>>(async () => {})
   const attemptedResources = useRef<Set<string>>(new Set())
+  const attemptedMigrations = useRef<Set<string>>(new Set())
   const exporting = useRef(false)
 
   useEffect(() => {
@@ -130,6 +133,35 @@ export function useMapDocument({
         const blocked = ['failed', 'conflict', 'recovery_required', 'readonly'].includes(active.status)
         setSaveError(blocked ? active.message : '')
         if (active.message && !blocked) notify(active.message)
+        if (
+          !blocked &&
+          !active.dirty &&
+          result.snapshot.writable !== false &&
+          host.migrateLegacy
+        ) {
+          const migrationKey = `${result.snapshot.workspaceKey}\0${result.snapshot.map.id}\0${result.snapshot.fingerprint}`
+          if (!attemptedMigrations.current.has(migrationKey)) {
+            const plan = planLegacyMapMigration(result.snapshot, isValidNormalizedPlot)
+            if (plan.needsMigration) {
+              attemptedMigrations.current.add(migrationKey)
+              const targetMapId = result.snapshot.map.id
+              const signal = lifetime.current.signal
+              void host.migrateLegacy(result.snapshot, signal)
+                .then(res => {
+                  if (signal.aborted || latestRef.current.mapId !== targetMapId || !res.migrated) return
+                  if (editor.current && !editor.current.dirty) {
+                    const refreshed = editSession(sessionId, host as HostAdapter, res.snapshot)
+                    setSnapshot(refreshed.working)
+                  } else if (!editor.current) {
+                    setSnapshot(res.snapshot)
+                  }
+                  const brief = res.changes.slice(0, 2).join('、')
+                  notify(brief ? `已自动转化旧格式：${brief}` : '已自动转化旧格式数据')
+                })
+                .catch(() => { /* 只读会话或并发冲突时静默保持内存无损兼容 */ })
+            }
+          }
+        }
       } else {
         setSnapshot(result.snapshot)
       }

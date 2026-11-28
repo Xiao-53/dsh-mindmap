@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { MapLibrary } from '../../shared/library.ts'
+import { migrateLegacyLibrary } from '../../shared/legacy-migrate.ts'
 import type { MapListing } from '../../shared/map-types.ts'
 import { sameWorkspaceKey } from '../../shared/workspace-path.ts'
 import { dropEditSession } from '../edit-session.ts'
@@ -38,6 +39,7 @@ export function useLibraryCatalog({
   const refreshing = useRef<Promise<void>>()
   const reloadNeeded = useRef(false)
   const catalogReady = useRef(false)
+  const migratedLibraryVersions = useRef<Set<string>>(new Set())
   const catalog = useRef(listing)
   catalog.current = listing
 
@@ -57,7 +59,27 @@ export function useLibraryCatalog({
           const list = await host.list(signal)
           if (!signal.aborted && revision === listingRevision.current) {
             catalogReady.current = true
-            setListing(list)
+            const lib = list.library
+            const migrated = lib ? migrateLegacyLibrary(lib.data) : undefined
+            const needsSave = Boolean(lib && (lib.legacyMigrated || migrated?.changed))
+            const nextList = lib && migrated?.changed
+              ? { ...list, library: { ...lib, data: migrated.data, legacyMigrated: true } }
+              : list
+            setListing(nextList)
+            if (needsSave && lib && typeof host.saveLibrary === 'function') {
+              const targetData = migrated?.data ?? lib.data
+              const tag = `${lib.workspaceKey}\0${lib.version ?? ''}`
+              if (!migratedLibraryVersions.current.has(tag)) {
+                migratedLibraryVersions.current.add(tag)
+                void host.saveLibrary(targetData, lib, signal)
+                  .then(saved => {
+                    if (!signal.aborted && revision === listingRevision.current) {
+                      setListing(prev => (prev.library?.version === lib.version ? { ...prev, library: saved } : prev))
+                    }
+                  })
+                  .catch(() => { /* 只读或并发冲突时静默保持内存兼容展示 */ })
+              }
+            }
           }
         } catch (e) {
           if (!signal.aborted && revision === listingRevision.current) setError(String(e))

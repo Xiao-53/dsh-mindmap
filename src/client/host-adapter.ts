@@ -10,6 +10,7 @@ import type { LibraryState, MapLibrary } from '../shared/library.ts'
 export interface HostAdapter {
   editStatus?(request: EditStatusRequest, signal: AbortSignal): Promise<EditStatusResult>
   commitEdit?(request: EditRequest, signal: AbortSignal): Promise<{snapshot:MapSnapshot; committedFingerprint:string; noChange:boolean}>
+  migrateLegacy?(snapshot: MapSnapshot, signal: AbortSignal): Promise<{ migrated: boolean; changes: string[]; snapshot: MapSnapshot }>
   cleanupCreate?(mapId: string, operationId: string, workspaceKey: string, signal: AbortSignal): Promise<void>
   cleanupOrphanAssets?(mapId: string, expectedFingerprint: string, expectedWorkspaceKey: string, signal: AbortSignal, assetIds?: string[]): Promise<{ deletedAssetIds: string[]; skipped: { id: string; reason: string }[] }>
   compactRetired?(expectedWorkspaceKey: string, signal: AbortSignal, keepRecent?: number): Promise<{ compactedIds: string[]; library: LibraryState }>
@@ -70,6 +71,14 @@ export function createHostAdapter(
   return {
     editStatus: (request, signal) => call({ ...request, omitResources: request.omitResources ?? true }, signal),
     commitEdit: (request, signal) => call({ ...request, omitResources: request.omitResources ?? true }, signal),
+    migrateLegacy: (snapshot, signal) => call({
+      op: 'migrateLegacy',
+      mapId: snapshot.map.id,
+      expectedFingerprint: snapshot.fingerprint,
+      expectedWorkspaceKey: snapshot.workspaceKey,
+      operationId: `migrate-${crypto.randomUUID()}`,
+      omitResources: true,
+    }, signal),
     cleanupCreate: async (mapId, operationId, expectedWorkspaceKey, signal) => { await call({op:'cleanupCreate',mapId,operationId,expectedWorkspaceKey},signal) },
     cleanupOrphanAssets: (mapId, expectedFingerprint, expectedWorkspaceKey, signal, assetIds) =>
       call({ op: 'cleanupOrphanAssets', mapId, expectedFingerprint, expectedWorkspaceKey, ...(assetIds ? { assetIds } : {}) }, signal),

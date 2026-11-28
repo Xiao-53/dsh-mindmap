@@ -169,6 +169,6 @@ library.json在原schemaVersion:1下增加可选字段：deletedMapTitles为mapI
 
 本地附件收敛为仅支持图片资源（`png`、`jpg`、`jpeg`、`gif`、`webp` 与 `.image.json`），`readSnapshot` 不再读取或内联 `.pdf` / `.txt` 等非图片本地附件；笔记渲染器将非 `safeHref`（非网络或锚点）的本地链接渲染为只读提示“（仅支持网络链接与本地图片）”。单图已内联图片资源总字节上限为 `20 MiB`，超出时只读阅读路径通过 `resource_too_large` 诊断安全降级（`writable: false`、空 `fingerprint`），提交校验路径拒绝超出预算的候选。
 
-### 排列模式兼容性
+### 排列模式兼容性与旧格式自动转化
 
-`layout.json` 的 `views[].mode` 在新建与排列切换时仅使用 `vertical`（纵向）或 `grid`（田字型，至少两个分组区域）。历史 `columns` 值仍可读取和校验，打开时保留已存节点坐标与分组外框；主动重排时按区域数量归入 `grid` 或 `vertical`。
+`layout.json` 的 `views[].mode` 在新建与排列切换时仅使用 `vertical`（纵向）或 `grid`（田字型，至少两个分组区域）。历史 `columns` 值与 `schemaVersion: 1` 布局、`library.json` 历史嵌套文件夹/孤儿排序引用、旧版漏 `!` 的插件图片链接以及旧版/别名写法的 `dsh-plot` 图块，均支持读取时内存无损自动转化展示；在在线可写会话打开且无冲突时，由插件通过条件版本校验的原子事务（`migrateLegacy` / `saveLibrary`）自动升级落盘，只读、冲突或离线模式自动降级为纯内存兼容而不修改原文件。

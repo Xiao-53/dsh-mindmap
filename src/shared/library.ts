@@ -56,5 +56,6 @@ export interface LibraryState {
   data: MapLibrary
   version: string | null
   workspaceKey: string
+  legacyMigrated?: boolean
 }
 export const emptyLibrary = (): MapLibrary => ({ schemaVersion: 1, folders: [], mapFolders: {} })

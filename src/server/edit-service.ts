@@ -3,7 +3,9 @@ import { idSchema } from '../shared/validate-map.ts'
 import { layoutSchema } from '../shared/validate-layout.ts'
 import { imageAssetSchema, validateImage } from '../shared/image-resource.ts'
 import { digest, canonicalJson } from '../shared/fingerprint.ts'
+import { migrateLegacyLayout, planLegacyMapMigration } from '../shared/legacy-migrate.ts'
 import { manualPlotDelta } from '../shared/note-markdown.ts'
+import { isValidNormalizedPlot } from '../shared/note-plot.ts'
 import { workspaceComparisonKey, normalizeNotePathKey } from '../shared/workspace-path.ts'
 import type { MapSnapshot } from '../shared/map-types.ts'
 import { candidate } from './tools/candidate.ts'
@@ -23,6 +25,15 @@ export const commitEditSchema = z.strictObject({op:z.literal('commitEdit'),mapId
 export type EditRequest = z.infer<typeof commitEditSchema>
 export const editStatusSchema = z.strictObject({op:z.literal('editStatus'),mapId:idSchema,expectedWorkspaceKey:z.string().min(1),operationId:idSchema,requestDigest:z.string().regex(/^[a-f0-9]{64}$/),omitResources:z.boolean().optional()})
 export type EditStatusRequest = z.infer<typeof editStatusSchema>
+export const migrateLegacySchema = z.strictObject({
+  op: z.literal('migrateLegacy'),
+  mapId: idSchema,
+  expectedWorkspaceKey: z.string().min(1),
+  expectedFingerprint: z.string().min(1),
+  operationId: idSchema,
+  omitResources: z.boolean().optional(),
+})
+export type MigrateLegacyRequest = z.infer<typeof migrateLegacySchema>
 export type EditStatusResult = {state:'committed'|'absent';snapshot:MapSnapshot;committedFingerprint?:string}
 // 仅本宿主会话中保留从完整快照读出的原路径，UI 不接收任意写入路径。
 type PlotChanges = { operationId: string; request: string; removed: [string, string][]; restored: string[] }
@@ -157,8 +168,9 @@ export async function commitEdit(ctx:Context,scope:WorkspaceFileScope,req:EditRe
     const e=req.edit,view=snapshot.map.views.find(v=>v.id===e.viewId)
     if(!view || e.layout.viewId!==e.viewId || e.layout.nodes.some(n=>!view.occurrences.some(o=>o.nodeId===n.nodeId)) || e.layout.groups.some(g=>!view.groups.some(x=>x.id===g.groupId)))throw new AtlasError('invalid_data','布局目标越界')
     if(!e.layout.mode || e.layout.nodes.length!==view.occurrences.length || e.layout.groups.length!==view.groups.length)throw new AtlasError('invalid_data','布局必须包含完整目标视图')
-    const others=(snapshot.layout?.views??[]).filter(v=>v.viewId!==e.viewId).map(v=>({...v,mode:v.mode??'vertical'}))
-    files.set('layout.json',json({schemaVersion:2,mapId:snapshot.map.id,views:[...others,e.layout]}))
+    const normalizedExisting = migrateLegacyLayout(snapshot.layout, snapshot.map).layout
+    const others = (normalizedExisting?.views ?? []).filter(v => v.viewId !== e.viewId).map(v => ({ ...v, mode: v.mode ?? 'vertical' }))
+    files.set('layout.json', json({ schemaVersion: 2, mapId: snapshot.map.id, views: [...others, e.layout] }))
   }
   const proposal=await readSnapshot(overlayFiles(port,req.mapId,files),req.mapId,false,{omitResources:true})
   for(const relative of files.keys()) {
@@ -192,4 +204,81 @@ export async function commitEdit(ctx:Context,scope:WorkspaceFileScope,req:EditRe
   const saved=await readSnapshot(port,req.mapId,false,{omitResources})
   if(saved.fingerprint!==result.committedFingerprint)throw new AtlasError('version_conflict','保存后出现外部修改')
   return {...result,snapshot:saved}
+}
+
+export async function migrateLegacyMap(
+  ctx: Context,
+  scope: WorkspaceFileScope,
+  req: MigrateLegacyRequest,
+  policy: SandboxExecutionPolicy,
+  signal: AbortSignal,
+): Promise<{ migrated: boolean; changes: string[]; snapshot: MapSnapshot }> {
+  const { omitResources, ...canonicalReq } = req
+  const port = createHostFiles(ctx, scope, signal, policy)
+  const txPort = transactionPort(ctx, scope, req.mapId, policy)
+  const tx = new Transactions(txPort, crypto.randomUUID())
+  const request = await digest(canonicalJson(canonicalReq))
+  const replay = await tx.replay(req.operationId, request) as { committedFingerprint: string; changes?: string[] } | undefined
+  if (replay) {
+    const snapshot = await readSnapshot(port, req.mapId, false, { omitResources })
+    if (snapshot.fingerprint !== replay.committedFingerprint)
+      throw new AtlasError('version_conflict', '旧格式迁移已完成，但磁盘已有后续版本')
+    return { migrated: true, changes: replay.changes ?? [], snapshot }
+  }
+
+  const snapshot = await readSnapshot(port, req.mapId, false, { omitResources: true })
+  if (snapshot.fingerprint !== req.expectedFingerprint)
+    throw new AtlasError('version_conflict', '地图已变化，取消旧格式自动迁移')
+
+  const plan = planLegacyMapMigration(snapshot, isValidNormalizedPlot)
+  if (!plan.needsMigration) {
+    const clean = omitResources ? snapshot : await readSnapshot(port, req.mapId)
+    return { migrated: false, changes: [], snapshot: clean }
+  }
+
+  const files = new Map<string, string | null>()
+  const json = (v: unknown) => JSON.stringify(v, null, 2) + '\n'
+  if (plan.layout) {
+    files.set('layout.json', json(plan.layout))
+  }
+  for (const [nodeId, markdown] of Object.entries(plan.notes)) {
+    const node = snapshot.map.nodes.find(n => n.id === nodeId)
+    if (node?.notePath) files.set(node.notePath, markdown)
+  }
+
+  const proposal = await readSnapshot(overlayFiles(port, req.mapId, files), req.mapId, false, { omitResources: true })
+  const mutations = await fileMutations(txPort, files)
+  if (!mutations.length) {
+    const clean = omitResources ? snapshot : await readSnapshot(port, req.mapId)
+    return { migrated: false, changes: [], snapshot: clean }
+  }
+
+  const livePort = overlayFiles(port, req.mapId, new Map())
+  const result = await tx.commit(
+    req.operationId,
+    request,
+    mutations,
+    { operationId: req.operationId, changes: plan.changes },
+    async () => {
+      signal.throwIfAborted()
+      if ((await readSnapshot(livePort, req.mapId, false, { omitResources: true })).fingerprint !== req.expectedFingerprint)
+        throw new AtlasError('version_conflict', '提交前地图变化')
+    },
+    async () => {
+      signal.throwIfAborted()
+      const after = await readSnapshot(livePort, req.mapId, false, { omitResources: true })
+      const changedPaths = new Set(mutations.map(change => mapPath(req.mapId, change.path)))
+      if (after.files.length !== proposal.files.length || proposal.files.some(expected => {
+        const actual = after.files.find(f => f.path === expected.path)
+        return !actual || actual.digest !== expected.digest || (!changedPaths.has(expected.path) && actual.version !== expected.version && expected.version !== 'candidate')
+      }))
+        throw new AtlasError('version_conflict', '迁移期间存在并发修改')
+      return { operationId: req.operationId, changes: plan.changes, committedFingerprint: after.fingerprint }
+    },
+  ) as { committedFingerprint: string; changes?: string[] }
+
+  const saved = await readSnapshot(port, req.mapId, false, { omitResources })
+  if (saved.fingerprint !== result.committedFingerprint)
+    throw new AtlasError('version_conflict', '迁移后出现外部修改')
+  return { migrated: true, changes: result.changes ?? plan.changes, snapshot: saved }
 }
