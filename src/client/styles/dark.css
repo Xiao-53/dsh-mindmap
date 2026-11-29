@@ -996,10 +996,37 @@
   outline-color: #789ca6;
 }
 
-.dsh-atlas[data-atlas-theme="dark"] .neighbor-pills { border-color: #454842; }
+.dsh-atlas[data-atlas-theme="dark"] .neighbor-pills { border-color: #3d3a34; }
+.dsh-atlas[data-atlas-theme="dark"] .neighbor-pills.is-stackable.has-multi-groups::after { background: #3b3730; }
+.dsh-atlas[data-atlas-theme="dark"] .neighbor-pills.is-stackable:is(:hover, :focus-within, .is-expanded) .neighbor-pills-surface {
+  background: #282520;
+  border-color: #464038;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .3);
+  scrollbar-color: #4a443b transparent;
+}
+.dsh-atlas[data-atlas-theme="dark"] .neighbor-pills-toggle {
+  background: #302d27;
+  border-color: #464139;
+  color: #b4b0a6;
+}
+.dsh-atlas[data-atlas-theme="dark"] .neighbor-pills-toggle:hover,
+.dsh-atlas[data-atlas-theme="dark"] .neighbor-pills.is-expanded .neighbor-pills-toggle {
+  background: #354139;
+  border-color: #536457;
+  color: #d1dfd3;
+}
 .dsh-atlas[data-atlas-theme="dark"] .neighbor-pill-group h4 { color: #b4b9af; }
+.dsh-atlas[data-atlas-theme="dark"] .neighbor-pill-group h4::before { background: #9ab6ca; }
+.dsh-atlas[data-atlas-theme="dark"] .neighbor-pill-group[data-role="dependents"] h4::before { background: #9ac4a3; }
+.dsh-atlas[data-atlas-theme="dark"] .neighbor-pill-group[data-role="supplements"] h4::before { background: #d3ad86; }
 .dsh-atlas[data-atlas-theme="dark"] .neighbor-pill { background: #303b34; border-color: #536457; color: #d1dfd3; }
-.dsh-atlas[data-atlas-theme="dark"] .neighbor-pill:hover { background: #3d4b40; }
+.dsh-atlas[data-atlas-theme="dark"] .neighbor-pills.is-stackable .neighbor-pill + .neighbor-pill {
+  box-shadow: -2px 0 0 #25231f, 0 1px 2px rgba(0, 0, 0, .35);
+}
+.dsh-atlas[data-atlas-theme="dark"] .neighbor-pills.is-stackable:is(:hover, :focus-within, .is-expanded) .neighbor-pill {
+  box-shadow: none;
+}
+.dsh-atlas[data-atlas-theme="dark"] .neighbor-pill:hover { background: #3d4b40; border-color: #667c6b; }
 .dsh-atlas[data-atlas-theme="dark"] .edge-focus-in { --edge-primary: #9ab6ca; }
 .dsh-atlas[data-atlas-theme="dark"] .edge-focus-out { --edge-primary: #9ac4a3; }
 .dsh-atlas[data-atlas-theme="dark"] .edge-focus-supplement { --edge-secondary: #d3ad86; }
