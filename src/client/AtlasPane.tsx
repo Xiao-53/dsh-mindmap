@@ -521,6 +521,7 @@ export function ReadingPane(props: ReadingPaneProps) {
               key={view.id}
               onClearSelection={() => { if (reading.selectedNodeId) void doc.guard(nav.clearSelection) }}
               centerNodeId={view.centerNodeId}
+              inspectorInset={wantsInspector ? nav.inspectorWidth + 16 : 0}
               camera={reading.cameras[view.id]}
               onCamera={camera => {
                 const current = latest.current.reading

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import type { Camera } from '../reading-state.ts'
 import type { ViewLayout } from '../../shared/map-types.ts'
 import type { Heights } from '../../shared/layout.ts'
-import { fitCameraForView } from '../navigation.ts'
+import { fitCameraForView, visibleViewportWidth } from '../navigation.ts'
 export function MapViewport({
   children,
   camera,
@@ -13,6 +13,7 @@ export function MapViewport({
   phase,
   exitMotion,
   centerNodeId,
+  inspectorInset = 0,
   onClearSelection,
 }: {
   children: ReactNode
@@ -23,6 +24,7 @@ export function MapViewport({
   phase: string
   exitMotion?: { ratio: number; x: number; y: number }
   centerNodeId?: string
+  inspectorInset?: number
   onClearSelection?: () => void
 }) {
   const root = useRef<HTMLDivElement>(null)
@@ -32,7 +34,8 @@ export function MapViewport({
   const drag = useRef<{ x: number; y: number; camera: Camera; pointerId: number; button: number; moved: boolean }>()
   const [direct, setDirect] = useState(false)
   const wheelTimer = useRef<ReturnType<typeof setTimeout>>()
-  const fitCamera = (scope: 'group' | 'all' = 'all') => fitCameraForView(layout, heights, size, scope)
+  const visibleWidth = visibleViewportWidth(size.width, inspectorInset)
+  const fitCamera = (scope: 'group' | 'all' = 'all') => fitCameraForView(layout, heights, size, scope, inspectorInset)
   const current = camera ?? fitCamera('group')
   useLayoutEffect(() => {
     const el = root.current
@@ -49,7 +52,7 @@ export function MapViewport({
     if (!camera && sizeMeasured.current && size.width > 0 && size.height > 0)
       onCamera(current)
   }, [camera, size.width, size.height, layout.viewId])
-  const zoom = (factor: number, x = size.width / 2, y = size.height / 2) => {
+  const zoom = (factor: number, x = visibleWidth / 2, y = Math.max(120, size.height - 64) / 2) => {
     const next = Math.max(0.02, Math.min(2.5, current.zoom * factor))
     onCamera({
       zoom: next,
@@ -148,14 +151,14 @@ export function MapViewport({
         if (
           position &&
           (rect.left < clip.left ||
-            rect.right > clip.right ||
+            rect.right > clip.left + visibleWidth ||
             rect.top < clip.top ||
             rect.bottom > clip.bottom - 64)
         )
           onCamera({
             ...current,
             x:
-              size.width / 2 - (position.x + position.width / 2) * current.zoom,
+              visibleWidth / 2 - (position.x + position.width / 2) * current.zoom,
             y:
               (size.height - 64) / 2 -
               (position.y +

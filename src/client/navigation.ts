@@ -58,11 +58,19 @@ export function historyReading(
 }
 export type FitScope = 'group' | 'all'
 
+export function visibleViewportWidth(viewportWidth: number, inspectorWidth = 0): number {
+  const inset = Math.max(0, inspectorWidth)
+  return inset > 0 && viewportWidth - inset >= 180
+    ? viewportWidth - inset
+    : viewportWidth
+}
+
 export function fitCameraForView(
   layout: ViewLayout,
   heights: Heights,
   viewport: { width: number; height: number },
   scope: FitScope = 'group',
+  inspectorWidth = 0,
 ): Camera {
   const bounds = viewBounds(layout, heights)
   const firstGroup = layout.groups[0]
@@ -71,14 +79,15 @@ export function fitCameraForView(
   const targetWidth = useGroup ? maxGroupWidth : Math.max(1, bounds.width)
   const alignWidth = useGroup ? firstGroup.width : targetWidth
   const originX = useGroup ? firstGroup.x : bounds.x
-  const padX = Math.min(112, Math.max(56, viewport.width * 0.16))
+  const visibleWidth = visibleViewportWidth(viewport.width, inspectorWidth)
+  const padX = Math.min(112, Math.max(32, visibleWidth * 0.16))
   const zoom = Math.max(
     0.02,
-    Math.min(0.9, Math.max(1, viewport.width - padX) / targetWidth),
+    Math.min(0.9, Math.max(1, visibleWidth - padX) / targetWidth),
   )
   const usableHeight = Math.max(120, viewport.height - 64)
   const scaledHeight = bounds.height * zoom
-  const x = (viewport.width - alignWidth * zoom) / 2 - originX * zoom
+  const x = (visibleWidth - alignWidth * zoom) / 2 - originX * zoom
   const y = scaledHeight <= usableHeight
     ? (usableHeight - scaledHeight) / 2 - bounds.y * zoom
     : 24 - bounds.y * zoom
@@ -216,12 +225,9 @@ export function focusNodeCamera(
 ): Camera | undefined {
   const position = viewLayout?.nodes.find((n) => n.nodeId === nodeId)
   if (!position || !viewLayout) return current
-  const visibleWidth =
-    viewport.width - inspectorWidth >= 180
-      ? viewport.width - inspectorWidth
-      : viewport.width
+  const visibleWidth = visibleViewportWidth(viewport.width, inspectorWidth)
   const usableHeight = Math.max(120, viewport.height - 64)
-  const base = current ?? fitCameraForView(viewLayout, heights, viewport, 'group')
+  const base = current ?? fitCameraForView(viewLayout, heights, viewport, 'group', inspectorWidth)
   const zoom = Math.max(0.02, Math.min(2.5, base.zoom))
 
   const boxes = viewLayout.nodes.map((node) => {

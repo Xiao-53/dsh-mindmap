@@ -1046,3 +1046,48 @@ test('点击节点与关系胶囊：双层舒适区、相连节点出屏必拉�
   assert.ok(aCenter >= 170 - 1e-6 && aCenter <= 510 + 1e-6, '主节点 a 必须留在水平舒适区内')
   assert.ok(aLeft >= 16 - 1e-6 && bRight <= 680 - 16 + 1e-6, '主节点与直接相连节点 b 均不应被远处无关节点挤出画布')
 })
+
+test('左下角适配（fitCameraForView）在右侧详情面板展开与拉宽时居中于左侧可视画布', () => {
+  const map = emptyMap()
+  map.nodes = ['a', 'b', 'c', 'd'].map((id) => ({
+    id, title: id, summary: '', category: 'blue', icon: 'book',
+  }))
+  map.views[0].occurrences = map.nodes.map((n) => ({ nodeId: n.id }))
+  const viewLayout = {
+    viewId: 'root',
+    mode: 'grid' as const,
+    nodes: [
+      { nodeId: 'a', x: 0, y: 0, width: 236, manual: false },
+      { nodeId: 'b', x: 320, y: 0, width: 236, manual: false },
+      { nodeId: 'c', x: 640, y: 0, width: 236, manual: false },
+      { nodeId: 'd', x: 960, y: 0, width: 236, manual: false },
+    ],
+    groups: [],
+  }
+  const viewport = { width: 1000, height: 600 }
+  const bounds = viewBounds(viewLayout, {})
+
+  const fitFull = fitCameraForView(viewLayout, {}, viewport, 'all', 0)
+  const fitOpen = fitCameraForView(viewLayout, {}, viewport, 'all', 336) // 320px 面板 + 16px 右边距 -> 可视宽 664
+  const fitWide = fitCameraForView(viewLayout, {}, viewport, 'all', 516) // 500px 面板 + 16px 右边距 -> 可视宽 484
+
+  assert.ok(fitOpen.zoom < fitFull.zoom, '详情面板展开时适配缩放应同步收窄避免遮挡')
+  assert.ok(fitWide.zoom < fitOpen.zoom, '详情面板拉宽时适配缩放应进一步收敛')
+
+  const openLeft = fitOpen.x + bounds.x * fitOpen.zoom
+  const openRight = fitOpen.x + (bounds.x + bounds.width) * fitOpen.zoom
+  assert.ok(openLeft >= 16 - 1e-6 && openRight <= 664 - 16 + 1e-6, '展开面板时全图应完整落在面板左侧可视区内')
+  assert.ok(Math.abs((openLeft + openRight) / 2 - 332) < 1e-6, '展开面板时全图应水平居中于面板左侧可视区中心')
+
+  const wideLeft = fitWide.x + bounds.x * fitWide.zoom
+  const wideRight = fitWide.x + (bounds.x + bounds.width) * fitWide.zoom
+  assert.ok(wideLeft >= 16 - 1e-6 && wideRight <= 484 - 16 + 1e-6, '拉宽面板时全图仍应完整落在左侧可视区内')
+  assert.ok(Math.abs((wideLeft + wideRight) / 2 - 242) < 1e-6, '拉宽面板时应居中于新的左侧可视区中心')
+
+  // 极窄视口扣除面板后不足 180px 时回退按全宽适配
+  const narrow = { width: 420, height: 600 }
+  assert.deepEqual(
+    fitCameraForView(viewLayout, {}, narrow, 'all', 336),
+    fitCameraForView(viewLayout, {}, narrow, 'all', 0),
+  )
+})
