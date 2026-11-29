@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ReactNode, DragEvent } from 'react'
+import type { ReactNode, DragEvent, MouseEvent } from 'react'
 import type { MapListing } from '../../shared/map-types.ts'
 import type { MapLibrary as Library } from '../../shared/library.ts'
 import { emptyLibrary } from '../../shared/library.ts'
@@ -57,6 +57,8 @@ export function MapLibrary({ listing, loading, error, refresh, open, rename, sav
   const [draggingKeys, setDraggingKeys] = useState<Set<string>>(new Set())
   const [dropIndicator, setDropIndicator] = useState<DropIndicator>()
   const dragEntriesRef = useRef<Entry[]>([])
+  const renameTimerRef = useRef<ReturnType<typeof setTimeout>>()
+  const lastClickRef = useRef<{ key: string; time: number }>()
   const page = useRef<HTMLDivElement>(null)
   const menuTrigger = useRef<HTMLButtonElement | null>(null)
   const theme = useAtlasThemeContext()
@@ -107,15 +109,22 @@ export function MapLibrary({ listing, loading, error, refresh, open, rename, sav
   const allSelected = available.length > 0 && chosen.length === available.length
   const selection = useRef<HTMLInputElement>(null)
 
+  const cancelRenameTimer = () => {
+    if (renameTimerRef.current !== undefined) {
+      clearTimeout(renameTimerRef.current)
+      renameTimerRef.current = undefined
+    }
+  }
   const clearDrag = () => {
     dragEntriesRef.current = []
     setDraggingKeys(new Set())
     setDropIndicator(undefined)
   }
 
-  useEffect(() => { setSelected(new Set()); setMenu(undefined); setForm(undefined); clearDrag() }, [query])
+  useEffect(() => cancelRenameTimer, [])
+  useEffect(() => { cancelRenameTimer(); setSelected(new Set()); setMenu(undefined); setForm(undefined); clearDrag() }, [query])
   useEffect(() => { if (selection.current) selection.current.indeterminate = chosen.length > 0 && !allSelected }, [chosen.length, allSelected])
-  useEffect(() => { setSelected(new Set()); setSelecting(false); setMenu(undefined); setForm(undefined); setFailure(''); setNotice(''); setShowIncomplete(false); clearDrag() }, [listing.library?.workspaceKey, trash])
+  useEffect(() => { cancelRenameTimer(); setSelected(new Set()); setSelecting(false); setMenu(undefined); setForm(undefined); setFailure(''); setNotice(''); setShowIncomplete(false); clearDrag() }, [listing.library?.workspaceKey, trash])
   useEffect(() => { if (!canDrag) clearDrag() }, [canDrag])
   useEffect(() => {
     const dismiss = (event: PointerEvent) => {
@@ -141,7 +150,7 @@ export function MapLibrary({ listing, loading, error, refresh, open, rename, sav
   }
   const toggle = (entry: Entry) => setSelected(old => { const next = new Set(old); const key = entryKey(entry); if (next.has(key)) next.delete(key); else next.add(key); return next })
   const checkbox = (entry: Entry, name: string) => selecting ? <input className="library-checkbox" type="checkbox" aria-label={`选择${name}`} checked={selected.has(entryKey(entry))} disabled={disabled} onChange={() => toggle(entry)} /> : null
-  const begin = (next: Form) => { setForm(next); setTitle(next.title); setMenu(undefined) }
+  const begin = (next: Form) => { cancelRenameTimer(); setForm(next); setTitle(next.title); setMenu(undefined) }
 
   const remove = (entries: Entry[]) => {
     const titlesById = new Map(listing.maps.map(m => [m.id, m.title]))
@@ -177,6 +186,7 @@ export function MapLibrary({ listing, loading, error, refresh, open, rename, sav
     dragEntriesRef.current.length > 0 || event.dataTransfer.types.includes(DRAG_TYPE)
 
   const startDrag = (event: DragEvent, entry: Entry) => {
+    cancelRenameTimer()
     if (!canDrag || (event.target instanceof Element && event.target.closest('input, .library-menu-anchor, .library-inline-form'))) {
       event.preventDefault()
       return
@@ -334,12 +344,12 @@ export function MapLibrary({ listing, loading, error, refresh, open, rename, sav
     setForm(undefined)
   })
   const nameForm = (inline = false) => <form className={inline ? 'library-inline-form' : 'library-form'} onSubmit={e => { e.preventDefault(); void submit() }}>
-    <input autoFocus aria-label={form?.kind === 'folder' ? '新文件夹名称' : '新名称'} placeholder="文件夹名称" required maxLength={120} disabled={busy} value={title} onChange={e => setTitle(e.target.value)} />
+    <input autoFocus onFocus={e => e.currentTarget.select()} aria-label={form?.kind === 'folder' ? '新文件夹名称' : '新名称'} placeholder={form?.kind === 'rename-map' ? '导图名称' : '文件夹名称'} required maxLength={120} disabled={busy} value={title} onChange={e => setTitle(e.target.value)} />
     <button className="library-text-button" disabled={busy || !title.trim()}>保存</button><button type="button" className="library-text-button" disabled={busy} onClick={() => { setForm(undefined); menuTrigger.current?.focus() }}>取消</button>
   </form>
   const more = (entry: Entry, name: string) => {
     const key = entryKey(entry)
-    return <div className="library-menu-anchor"><button className="library-more" aria-label={`管理${name}`} aria-haspopup="menu" aria-expanded={menu === key} disabled={disabled} onClick={e => { menuTrigger.current = e.currentTarget; const bounds = page.current?.querySelector('.library-scroll')?.getBoundingClientRect(); setMenuAbove(!!bounds && bounds.bottom - e.currentTarget.getBoundingClientRect().bottom < 100); setMenu(menu === key ? undefined : key) }}>···</button>
+    return <div className="library-menu-anchor"><button className="library-more" aria-label={`管理${name}`} aria-haspopup="menu" aria-expanded={menu === key} disabled={disabled} onClick={e => { cancelRenameTimer(); menuTrigger.current = e.currentTarget; const bounds = page.current?.querySelector('.library-scroll')?.getBoundingClientRect(); setMenuAbove(!!bounds && bounds.bottom - e.currentTarget.getBoundingClientRect().bottom < 100); setMenu(menu === key ? undefined : key) }}>···</button>
       {menu === key && <div className={`library-entry-menu ${menuAbove ? 'above' : ''}`} role="menu" onKeyDown={e => {
         const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button'))
         const index = items.indexOf(document.activeElement as HTMLButtonElement)
@@ -347,6 +357,31 @@ export function MapLibrary({ listing, loading, error, refresh, open, rename, sav
         if (next >= 0) { e.preventDefault(); items[next]?.focus() }
       }}>{trash ? <>{!purging.has(entry.id) && <button autoFocus role="menuitem" onClick={() => { void restore([entry.id]) }}>还原</button>}<button autoFocus={purging.has(entry.id)} role="menuitem" className="danger" onClick={() => { void permanentlyRemove([entry.id]) }}>{purging.has(entry.id) ? '继续删除' : '永久删除'}</button></> : <><button autoFocus role="menuitem" onClick={() => begin({ kind: entry.kind === 'map' ? 'rename-map' : 'rename-folder', id: entry.id, title: name })}>重命名</button><button role="menuitem" className="danger" title={entry.kind === 'folder' ? '删除文件夹，内容移至根目录' : '移入回收站'} onClick={() => { void remove([entry]) }}>删除</button></>}</div>}
     </div>
+  }
+
+  const handleMapClick = (event: MouseEvent<HTMLButtonElement>, map: MapListing['maps'][number], entry: Entry, key: string) => {
+    if (selecting) {
+      cancelRenameTimer()
+      toggle(entry)
+      return
+    }
+    if (event.detail === 0) return
+    const now = Date.now()
+    const isDouble = event.detail >= 2 || (lastClickRef.current?.key === key && now - lastClickRef.current.time < 350)
+    lastClickRef.current = { key, time: now }
+    cancelRenameTimer()
+    if (isDouble) return
+    const isOnlySelected = selected.size === 1 && selected.has(key)
+    if (isOnlySelected) {
+      renameTimerRef.current = setTimeout(() => {
+        renameTimerRef.current = undefined
+        begin({ kind: 'rename-map', id: map.id, title: map.title })
+      }, 380)
+    } else {
+      setForm(undefined)
+      setMenu(undefined)
+      setSelected(new Set([key]))
+    }
   }
 
   const mapRow = (map: MapListing['maps'][number], folderId: string | null) => {
@@ -360,7 +395,11 @@ export function MapLibrary({ listing, loading, error, refresh, open, rename, sav
       draggable={canDrag} onDragStart={e => startDrag(e, entry)} onDragEnd={clearDrag}
       {...(canDrag ? mapDropProps(map.id, folderId) : {})}>
       <div className={`library-entry-line ${insertClass}`}>{checkbox(entry, map.title)}
-        {form?.kind === 'rename-map' && form.id === map.id ? nameForm(true) : trash ? <div className="library-row library-trash-row" title={data.mapFolders[map.id] ? folderName(data.mapFolders[map.id]) : '全部导图'}><LibraryGlyph file /><span>{map.title}{purging.has(map.id) && <small>删除未完成 · 可重试</small>}</span></div> : <button className="library-row" disabled={busy} onClick={() => open(map.id)} title={map.title}><LibraryGlyph file /><span>{map.title}</span></button>}
+        {form?.kind === 'rename-map' && form.id === map.id ? nameForm(true) : trash ? <div className="library-row library-trash-row" title={data.mapFolders[map.id] ? folderName(data.mapFolders[map.id]) : '全部导图'}><LibraryGlyph file /><span>{map.title}{purging.has(map.id) && <small>删除未完成 · 可重试</small>}</span></div> : <button className="library-row" disabled={busy} aria-selected={selected.has(key)} onClick={e => handleMapClick(e, map, entry, key)} onDoubleClick={() => { cancelRenameTimer(); if (!busy) open(map.id) }} onKeyDown={e => {
+          if (e.key === 'Enter') { e.preventDefault(); cancelRenameTimer(); if (!busy) open(map.id) }
+          else if (e.key === 'F2' && !selecting) { e.preventDefault(); begin({ kind: 'rename-map', id: map.id, title: map.title }) }
+          else if (e.key === ' ') { e.preventDefault(); cancelRenameTimer(); if (selecting) toggle(entry); else { setForm(undefined); setMenu(undefined); setSelected(new Set([key])) } }
+        }} title={map.title}><LibraryGlyph file /><span>{map.title}</span></button>}
         {more(entry, map.title)}
       </div>
     </li>
@@ -402,9 +441,15 @@ export function MapLibrary({ listing, loading, error, refresh, open, rename, sav
     </ul>
   }
 
-  return <div ref={page} className="dsh-atlas library-page" data-atlas-theme={theme.theme} aria-busy={loading || busy} onKeyDown={e => { if (e.key === 'Escape') { clearDrag(); if (menu || form) { setMenu(undefined); menuTrigger.current?.focus(); if (!busy) setForm(undefined) } else if (query) { e.preventDefault(); setQuery('') } } }}>
+  return <div ref={page} className="dsh-atlas library-page" data-atlas-theme={theme.theme} aria-busy={loading || busy} onKeyDown={e => { if (e.key === 'Escape') { cancelRenameTimer(); clearDrag(); if (menu || form) { setMenu(undefined); menuTrigger.current?.focus(); if (!busy) setForm(undefined) } else if (query) { e.preventDefault(); setQuery('') } else if (!selecting && selected.size) { setSelected(new Set()) } } }}>
     <header className="library-header"><div className="library-brand"><LibraryGlyph /><h1>思维导图</h1></div><div className="library-header-actions"><button type="button" className="library-trash-toggle" title={theme.dark ? '切换浅色模式' : '切换深色模式'} aria-label={theme.dark ? '切换浅色模式' : '切换深色模式'} onClick={theme.toggle}><ToolIcon name={theme.dark ? 'sun' : 'moon'} /></button><button className="library-trash-toggle" title={trash ? '返回全部导图' : `回收站（${trashMaps.length}）`} aria-label={trash ? '返回全部导图' : '回收站'} aria-pressed={trash} disabled={busy} onClick={() => setTrash(!trash)}><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7M14 10v7" /></svg></button></div></header>
-    <div className="library-scroll">
+    <div className="library-scroll" onClick={e => {
+      if (selecting || trash) return
+      if (e.target instanceof Element && e.target.closest('.library-entry-line, button, input, form, a, .library-menu-anchor')) return
+      cancelRenameTimer()
+      setSelected(new Set())
+      setForm(undefined)
+    }}>
       <label className="library-search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg><input type="search" aria-label={trash && showIncomplete ? '搜索未完成创建' : trash ? '搜索回收站' : '搜索导图或文件夹'} placeholder={trash && showIncomplete ? '搜索未完成创建…' : trash ? '搜索回收站…' : '搜索导图或文件夹…'} value={query} disabled={busy} onChange={e => setQuery(e.target.value)} /></label>
       {(error || failure) && <div className="status-region" role="alert">{error || failure}<br /><button className="library-text-button" disabled={busy} onClick={refresh}>重新载入</button></div>}
       {listing.capacity && listing.capacity.directoryCount >= listing.capacity.warningThreshold && (

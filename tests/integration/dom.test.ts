@@ -256,7 +256,12 @@ test('首期面板实际挂载、加载、搜索、打开/关闭笔记和复制�
     assert.equal(container.querySelectorAll('.map-scene').length, 0)
     assert.ok(container.textContent?.includes('思维导图'))
     await act(async () => {
-      container.querySelector<HTMLButtonElement>('.library-map button')!.click()
+      container.querySelector<HTMLButtonElement>('.library-map button')!.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, detail: 1 }))
+    })
+    assert.ok(container.querySelector('.library-map.is-selected'))
+    assert.equal(container.querySelectorAll('.map-scene').length, 0)
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.library-map button')!.dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true }))
     })
     assert.equal(container.querySelectorAll('.map-scene').length, 1)
     assert.equal(
@@ -1067,6 +1072,96 @@ test('详情面板 100ms 防抖、滑入滑出动效、100ms 内双击取消打�
     await act(async () => { await wait(560) })
     assert.equal(readingState().viewId, 'child')
     assert.deepEqual(readingState().cameras.root, beforeDrillCamera)
+  } finally {
+    await act(async () => root.unmount())
+    for (const [key, original] of originals) {
+      if (original) Object.defineProperty(globalThis, key, original)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+    dom.window.close()
+  }
+})
+
+test('全部导图管理页采用类文件管理器交互：单击选中、再单击重命名、双击打开', async () => {
+  const { MapLibrary } = await import('../../src/client/components/MapLibrary.tsx')
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/' })
+  const originals = new Map<string, PropertyDescriptor | undefined>()
+  for (const [key, value] of [
+    ['window', dom.window],
+    ['document', dom.window.document],
+    ['Element', dom.window.Element],
+    ['HTMLElement', dom.window.HTMLElement],
+    ['Node', dom.window.Node],
+    ['IS_REACT_ACT_ENVIRONMENT', true],
+  ] as const) {
+    originals.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true })
+  }
+  const opened: string[] = []
+  const renamed: [string, string, string][] = []
+  const { createRoot } = await import('react-dom/client')
+  const container = dom.window.document.querySelector('#root')!
+  const root = createRoot(container)
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+  try {
+    await act(async () => {
+      root.render(createElement(MapLibrary, {
+        listing: {
+          maps: [{ id: 'm1', title: '导图一' }, { id: 'm2', title: '导图二' }],
+          diagnostics: [],
+          library: { version: 'v1', workspaceKey: 'ws-1', data: { schemaVersion: 1, folders: [], mapFolders: {} } },
+        },
+        loading: false,
+        error: '',
+        refresh: () => {},
+        open: id => opened.push(id),
+        rename: async (id, title, prev) => { renamed.push([id, title, prev]) },
+        save: async () => {},
+        purge: async () => {},
+        cleanupCreate: async () => {},
+        trash: false,
+        setTrash: () => {},
+      }))
+    })
+    const btn1 = () => Array.from(container.querySelectorAll<HTMLButtonElement>('.library-map button.library-row')).find(b => b.textContent?.includes('导图一'))!
+    const btn2 = () => Array.from(container.querySelectorAll<HTMLButtonElement>('.library-map button.library-row')).find(b => b.textContent?.includes('导图二'))!
+
+    // 1. 单击仅选中，不打开且不进入重命名
+    await act(async () => {
+      btn1().dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, detail: 1 }))
+    })
+    assert.equal(opened.length, 0)
+    assert.equal(container.querySelector('.library-inline-form'), null)
+    assert.equal(btn1().getAttribute('aria-selected'), 'true')
+
+    // 2. 间隔后再单击已选中项，进入行内重命名并提交
+    await wait(370)
+    await act(async () => {
+      btn1().dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, detail: 1 }))
+    })
+    await act(async () => { await wait(420) })
+    const input = container.querySelector<HTMLInputElement>('.library-inline-form input')
+    assert.ok(input, '慢速二次单击应进入重命名')
+    assert.equal(input!.value, '导图一')
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!
+      setter.call(input, '导图一改')
+      input!.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      container.querySelector<HTMLFormElement>('.library-inline-form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(renamed, [['m1', '导图一改', '导图一']])
+
+    // 3. 双击直接打开目标导图且不触发重命名
+    await act(async () => {
+      btn2().dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, detail: 1 }))
+      btn2().dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, detail: 2 }))
+      btn2().dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true }))
+    })
+    await act(async () => { await wait(420) })
+    assert.deepEqual(opened, ['m2'])
+    assert.equal(container.querySelector('.library-inline-form'), null)
   } finally {
     await act(async () => root.unmount())
     for (const [key, original] of originals) {
