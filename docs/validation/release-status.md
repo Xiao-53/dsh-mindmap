@@ -6,7 +6,7 @@
 - **原生 SVG `dsh-plot` 数据图表扩展**：脱离 `jsxgraph` 运行时依赖，改用插件原生 SVG 图表渲染，支持 `function`、`bar`、`line`、`area`、`scatter`、`pie`、`donut` 7 类图表与明暗主题/悬停读数适配。
 - **视口适配、语义重心聚焦与详情胶囊优化**：适配按组块宽度计算并同步扣除右侧详情面板宽度；点击节点与关系胶囊采用语义重心聚焦与双层舒适区最小平移拉回；详情关联胶囊升级为紧凑自动层叠与悬停浮层展开（支持点击固定），近距连线胶囊单行省略，管理页支持双击进入与再单击重命名。
 
-正式安装包已通过 Host 和 Client 类型检查（`npm run typecheck`）与本地构建打包（`npm run pack:plugin`）。`dist/releases/xiao-53-dsh-mindmap-0.4.7.tgz` SHA-256 为 `280A7683785ED94AAE9F36CC20F120408BB1E849BFEAC1AFCB996ECE664962CF`。DSH 真机与离线 HTML 人工验收待执行；本轮未运行自动化测试或浏览器验收。
+正式安装包已通过 Host 和 Client 类型检查（`npm run typecheck`）与本地构建打包（`npm run pack:plugin`）。`dist/releases/xiao-53-dsh-mindmap-0.4.7.tgz` SHA-256 为 `A25D41822FD0E20DB07349249C262EA1333C78E7892750DD77715652A95CE72A`。DSH 真机与离线 HTML 人工验收待执行；本轮未运行自动化测试或浏览器验收。
 
 # 正式版本 v0.4.6
 
