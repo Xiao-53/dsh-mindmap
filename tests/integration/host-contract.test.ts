@@ -139,6 +139,7 @@ test('构建后的插件通过真实 Cordis/Typert/Gateway 绑定会话并检查
 
 test('/mindmap 明确独立入口、跨主题可检验内容、子图详情、新 SVG 图型及覆盖边界', async () => {
   const { mindmapSkillName, mindmapDescription, mindmapWhenToUse, mindmapAuthoring } = await import('../../src/server/prompts/authoring.ts')
+  const { parseAtlasDsl } = await import('../../src/shared/dsl.ts')
   assert.equal(mindmapSkillName, 'mindmap')
   assert.ok(mindmapDescription.length > 0)
   assert.ok(mindmapWhenToUse && mindmapWhenToUse.includes('思维导图'))
@@ -148,6 +149,12 @@ test('/mindmap 明确独立入口、跨主题可检验内容、子图详情、�
     '覆盖范围', '默认阅读起点', '不代表待核实事实已确认',
     '进入子图', 'area', 'scatter', 'donut',
     '单页上限≠全图上限', '-> sub:', '.drafts/', 'notesDir', 'removeNoteIds', 'insertNote',
+    '必须主动使用 LaTeX', '仅限行内语法', '\\lVert',
   ])
     assert.ok(mindmapAuthoring.includes(rule), rule)
+  const exampleMatch = /```markdown\n([\s\S]*?)\n```/.exec(mindmapAuthoring)
+  assert.ok(exampleMatch, 'SKILL.md 应包含完整 DSL 示例')
+  const parsed = parseAtlasDsl(exampleMatch[1])
+  assert.equal(parsed.content.views.length, 2)
+  assert.ok(parsed.content.nodes.some(n => n.title.includes('$') && n.summary.includes('$')))
 })
