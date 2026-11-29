@@ -113,7 +113,7 @@ const FOCUS_GROUP_COMFORT_Y: Range = [0.08, 0.92]
 const FOCUS_INNER_DEADZONE_X = 0.12
 const FOCUS_INNER_DEADZONE_Y = 0.26
 const FOCUS_TARGET_WEIGHT = 0.45
-const FOCUS_OTHER_WEIGHT = 0.22
+const FOCUS_OTHER_WEIGHT = 0.34
 
 const clampValue = (value: number, [min, max]: Range) =>
   Math.max(min, Math.min(max, value))
@@ -327,13 +327,15 @@ export function focusNodeCamera(
   let otherCenterX = groupCenterX
   let otherCenterY = groupCenterY
   if (otherBoxes.length > 0) {
+    const otherDecayRadius = Math.max(320, (Math.max(visibleWidth, usableHeight) * 0.75) / zoom)
+    const otherDecaySq = otherDecayRadius * otherDecayRadius
     let sumW = 0
     let sumX = 0
     let sumY = 0
     for (const box of otherBoxes) {
       const dx = box.cx - target.cx
       const dy = box.cy - target.cy
-      const w = 1 / (1 + (dx * dx + dy * dy) / decaySq)
+      const w = 1 / (1 + (dx * dx + dy * dy) / otherDecaySq)
       sumW += w
       sumX += box.cx * w
       sumY += box.cy * w
@@ -341,8 +343,8 @@ export function focusNodeCamera(
     if (sumW > 0) {
       const rawOtherX = sumX / sumW
       const rawOtherY = sumY / sumW
-      const maxPullX = (visibleWidth * 0.5) / zoom
-      const maxPullY = (usableHeight * 0.5) / zoom
+      const maxPullX = (visibleWidth * 0.65) / zoom
+      const maxPullY = (usableHeight * 0.65) / zoom
       otherCenterX = groupCenterX + clampValue(rawOtherX - groupCenterX, [-maxPullX, maxPullX])
       otherCenterY = groupCenterY + clampValue(rawOtherY - groupCenterY, [-maxPullY, maxPullY])
     }
