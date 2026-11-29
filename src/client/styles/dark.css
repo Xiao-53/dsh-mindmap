@@ -432,11 +432,14 @@
 }
 
 .dsh-atlas[data-atlas-theme="dark"] .note-sheet textarea:not([readonly]):hover,
-.dsh-atlas[data-atlas-theme="dark"] .note-sheet textarea:focus {
+.dsh-atlas[data-atlas-theme="dark"] .note-sheet textarea:focus,
+.dsh-atlas[data-atlas-theme="dark"] .note-sheet .note-live-field:not(.note-live-readonly):hover,
+.dsh-atlas[data-atlas-theme="dark"] .note-sheet .note-live-field:not(.note-live-readonly):focus-within {
   background: #2e2b25;
 }
 
-.dsh-atlas[data-atlas-theme="dark"] .note-sheet textarea:focus {
+.dsh-atlas[data-atlas-theme="dark"] .note-sheet textarea:focus,
+.dsh-atlas[data-atlas-theme="dark"] .note-sheet .note-live-field:not(.note-live-readonly):focus-within {
   box-shadow: 0 1px #7e9ca0;
 }
 

@@ -50,7 +50,11 @@ const heading = Array.from({ length: 6 }, (_, i) => Decoration.line({ class: 'no
 const quoteLine = Decoration.line({ class: 'note-cm-quote' })
 const codeLine = Decoration.line({ class: 'note-cm-code' })
 
-export function noteFormatExtension(opaqueRanges: (state: EditorState) => readonly { from: number; to: number }[]) {
+export function noteFormatExtension(
+  opaqueRanges: (state: EditorState) => readonly { from: number; to: number }[],
+  options?: { inlineOnly?: boolean },
+) {
+  const inlineOnly = options?.inlineOnly ?? false
   function build(view: EditorView) {
     const { state } = view
     const tree = syntaxTree(state)
@@ -60,9 +64,11 @@ export function noteFormatExtension(opaqueRanges: (state: EditorState) => readon
     const add = (style: Decoration, from: number, to = from) => ranges.push(style.range(from, to))
     const covered = (from: number, to: number) => opaque.some(range => range.from < to && from < range.to)
     for (const visible of view.visibleRanges) {
-      for (let n = state.doc.lineAt(visible.from).number; n <= state.doc.lineAt(visible.to).number; n++) {
-        const line = state.doc.line(n)
-        if (!line.text && !noteRangeActive(state, line.from, line.to)) add(inertGap, line.from)
+      if (!inlineOnly) {
+        for (let n = state.doc.lineAt(visible.from).number; n <= state.doc.lineAt(visible.to).number; n++) {
+          const line = state.doc.line(n)
+          if (!line.text && !noteRangeActive(state, line.from, line.to)) add(inertGap, line.from)
+        }
       }
       tree.iterate({ from: visible.from, to: visible.to, enter(node) {
         const { name } = node.type
@@ -73,7 +79,7 @@ export function noteFormatExtension(opaqueRanges: (state: EditorState) => readon
         if (seen.has(key)) return
         seen.add(key)
         const active = noteRangeActive(state, from, to)
-        const title = /^(?:ATX|Setext)Heading([1-6])$/.exec(name)
+        const title = inlineOnly ? null : /^(?:ATX|Setext)Heading([1-6])$/.exec(name)
         if (title) {
           const line = state.doc.lineAt(from)
           add(heading[Number(title[1]) - 1], line.from)
@@ -96,7 +102,7 @@ export function noteFormatExtension(opaqueRanges: (state: EditorState) => readon
             if (child.name === 'EmphasisMark' || child.name === 'StrikethroughMark') {
               if (!covered(child.from, child.to)) add(active ? marker : hide, child.from, child.to)
             }
-        } else if (name === 'ListMark' || name === 'QuoteMark') {
+        } else if (!inlineOnly && (name === 'ListMark' || name === 'QuoteMark')) {
           if (covered(from, to)) return false
           const line = state.doc.lineAt(from)
           const rowActive = noteRangeActive(state, line.from, line.to)
@@ -114,7 +120,7 @@ export function noteFormatExtension(opaqueRanges: (state: EditorState) => readon
           if (!active) for (let child = node.node.firstChild; child; child = child.nextSibling)
             if (child.name === 'CodeMark') add(hide, child.from, child.to)
           return false
-        } else if (name === 'FencedCode' || name === 'CodeBlock') {
+        } else if (!inlineOnly && (name === 'FencedCode' || name === 'CodeBlock')) {
           for (let i = state.doc.lineAt(from).number; i <= state.doc.lineAt(to).number; i++) {
             const line = state.doc.line(i)
             if (line.to >= visible.from && line.from <= visible.to) add(codeLine, line.from)

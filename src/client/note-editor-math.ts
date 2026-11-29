@@ -38,6 +38,16 @@ class FormulaWidget extends WidgetType {
   }
 }
 
+export function revealFormulaInEditor(
+  view: EditorView,
+  span: { from: number; to: number; token: FormulaToken } | undefined,
+) {
+  if (!span) return
+  const from = span.from + span.token.source.indexOf(span.token.delimiter) + span.token.delimiter.length
+  view.dispatch({ selection: { anchor: Math.min(span.to, from) }, scrollIntoView: true })
+  view.focus()
+}
+
 export function decorateFormula(
   ranges: Range<Decoration>[], state: EditorState, token: FormulaToken, from: number, to: number,
   reveal: (view: EditorView, dom: HTMLElement) => void,

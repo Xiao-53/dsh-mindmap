@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode, PointerEvent } from 'react'
 import type { KnowledgeNode, NodeLayout } from '../../shared/map-types.ts'
 import { Icon } from './Icon.tsx'
+import { InlineRichText } from './InlineRichText.tsx'
 const requestFrame = (cb: FrameRequestCallback): number =>
   typeof requestAnimationFrame === 'function'
     ? requestAnimationFrame(cb)
@@ -166,8 +167,8 @@ export function NodeCard({
         <Icon name={node.icon} />
       </span>
       <span className="node-copy">
-        <span className="node-title">{node.title}</span>
-        {node.summary && <span className="node-desc">{node.summary}</span>}
+        <span className="node-title"><InlineRichText text={node.title} /></span>
+        {node.summary && <span className="node-desc"><InlineRichText text={node.summary} /></span>}
       </span>
       <span className={`node-hint ${drill ? 'has-subgraph' : 'has-detail'}`} title={drill ? '单击查看详情，双击进入子图' : '查看详情'} aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">{drill ? <path d="M3 12 12 3M5 3h7v7" /> : <><path d="M4 2.5h6l2.5 2.5v8.5H4zM10 2.5V5h2.5M6 8h4M6 10.5h3" /></>}</svg></span>
       {children}

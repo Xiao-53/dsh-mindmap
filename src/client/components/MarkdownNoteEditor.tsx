@@ -12,13 +12,14 @@ import { IMAGE_LIMIT, validateImage, type ImageAsset } from '../../shared/image-
 import type { EditSession } from '../edit-session.ts'
 import { captureSourceSelection, type SelectionSnapshot } from '../selection.ts'
 import { loadRichNote, noteImage } from '../note-rich-text.ts'
-import { copyEditorSelection, NoteEditorSource, replaceNoteDocument } from '../note-editor-source.ts'
+import { copyEditorSelection, exactNoteSource, noteSourceAfter, noteSourceField, NoteEditorSource, publishExactNoteSource } from '../note-editor-source.ts'
 import { NoteEditorHistory } from '../note-editor-history.ts'
 import { noteComposing, noteFormatExtension, notePresentation, notePresentationChanged, noteRangeActive, setNoteComposition } from '../note-editor-format.ts'
 import { continueNoteList, deleteNoteListPrefix } from '../note-editor-keys.ts'
-import { decorateFormula } from '../note-editor-math.ts'
+import { decorateFormula, revealFormulaInEditor } from '../note-editor-math.ts'
 import { pickNotePosition, savedNotePosition } from '../note-editor-position.ts'
 import { NotePlot } from './NotePlot.tsx'
+import { InlineMarkdownField } from './InlineMarkdownField.tsx'
 import type { NoteViewport } from './NodeEditor.tsx'
 
 export type MarkdownNoteEditorProps = {
@@ -35,28 +36,9 @@ export type MarkdownNoteEditorProps = {
   onSelectionReference?: (selection: SelectionSnapshot) => void
 }
 
-type ControlledChange = { source: NoteEditorSource; kind: 'sync' | 'history' | 'plot' | 'image' }
-const exactSource = Annotation.define<ControlledChange>()
 const assetEdit = Annotation.define<{ images: ImageAsset[] }>()
 const refreshWidgets = StateEffect.define<null>()
-const sourceCache = new WeakMap<Transaction, NoteEditorSource>()
 const plotWarning = '请用图表自带的移动或删除操作。图表数据可交给 DSH 修改。'
-
-function sourceAfter(transaction: Transaction): NoteEditorSource {
-  const controlled = transaction.annotation(exactSource)
-  if (controlled) return controlled.source
-  let source = sourceCache.get(transaction)
-  if (!source) {
-    source = new NoteEditorSource(transaction.startState.field(sourceField).apply(transaction.changes))
-    sourceCache.set(transaction, source)
-  }
-  return source
-}
-
-const sourceField: StateField<NoteEditorSource> = StateField.define({
-  create: state => new NoteEditorSource(state.doc.toString()),
-  update: (source, transaction) => transaction.docChanged || transaction.annotation(exactSource) ? sourceAfter(transaction) : source,
-})
 
 function indexSource(source: NoteEditorSource) {
   const tokens = lexNote(source.markdown)
@@ -139,7 +121,7 @@ function notePositionForElement(view: EditorView, element: HTMLElement) {
 function nearbySpan(view: EditorView, element: HTMLElement, match: (span: ReturnType<typeof indexSource>['spans'][number]) => boolean) {
   const at = notePositionForElement(view, element)
   if (at === undefined) return
-  const spans = indexedNote(view.state.field(sourceField)).spans
+  const spans = indexedNote(view.state.field(noteSourceField)).spans
   return spans.find(span => span.from === at && match(span)) ?? spans.find(span => span.from <= at && span.to >= at && match(span))
 }
 
@@ -149,7 +131,7 @@ function dragTarget(view: EditorView, clientX: number, clientY: number, moving: 
   const body = dom.getBoundingClientRect()
   if (clientX < Math.max(bounds.left, body.left) || clientX > Math.min(bounds.right, body.right) ||
       clientY < Math.max(bounds.top, body.top) || clientY > Math.min(bounds.bottom, body.bottom)) return
-  const source = view.state.field(sourceField)
+  const source = view.state.field(noteSourceField)
   const { blocks } = indexedNote(source)
   const choices = [{ at: 0, end: false }, ...blocks.flatMap(block => [
     { at: block.start, end: false }, { at: block.end, end: true },
@@ -213,17 +195,6 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
     if (pending.element.hasPointerCapture(pending.pointerId)) pending.element.releasePointerCapture(pending.pointerId)
   }
 
-  function publishExact(view: EditorView, source: NoteEditorSource, kind: ControlledChange['kind'], selection?: EditorState['selection']) {
-    const current = view.state.field(sourceField)
-    view.dispatch({
-      changes: replaceNoteDocument(current.text, source.text),
-      selection,
-      annotations: exactSource.of({ source, kind }),
-      userEvent: kind === 'history' ? 'input.history' : 'input.' + kind,
-      scrollIntoView: kind === 'history',
-    })
-  }
-
   useLayoutEffect(() => {
     if (!root.current) return
     let live = true
@@ -244,11 +215,11 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
     const history = new NoteEditorHistory()
     let compositionStart: { markdown: string; selection: EditorState['selection'] } | undefined
     let endCompositionTimer: ReturnType<typeof setTimeout> | undefined
-    const cursorState = (state: EditorState) => ({ markdown: state.field(sourceField).markdown, selection: state.selection })
+    const cursorState = (state: EditorState) => ({ markdown: state.field(noteSourceField).markdown, selection: state.selection })
     const traverse = (view: EditorView, redo: boolean) => {
       if (canAct(view)) {
-        const target = history.travel(view.state.field(sourceField).markdown, redo)
-        if (target) publishExact(view, new NoteEditorSource(target.markdown), 'history', target.selection)
+        const target = history.travel(view.state.field(noteSourceField).markdown, redo)
+        if (target) publishExactNoteSource(view, new NoteEditorSource(target.markdown), 'history', target.selection)
       }
       // An empty body history must not fall through to the host's undo stack.
       return true
@@ -257,10 +228,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
     const activate = (view: EditorView, element: HTMLElement) => {
       if (!canAct(view)) return
       const span = nearbySpan(view, element, spec => isFormula(spec.token) && spec.token.source === element.dataset.noteFormula)
-      if (!span || !isFormula(span.token)) return
-      const from = span.from + span.token.source.indexOf(span.token.delimiter) + span.token.delimiter.length
-      view.dispatch({ selection: { anchor: Math.min(span.to, from) }, scrollIntoView: true })
-      view.focus()
+      revealFormulaInEditor(view, span && isFormula(span.token) ? { from: span.from, to: span.to, token: span.token } : undefined)
     }
     const deleteImageRange = (view: EditorView, from: number, to: number) => {
       view.dispatch({ changes: { from, to }, selection: { anchor: from }, annotations: assetEdit.of({ images: [] }), userEvent: 'delete.image' })
@@ -275,7 +243,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
       const { selection } = view.state
       if (!canAct(view) || !selection.main.empty || selection.ranges.length !== 1) return false
       const { head } = selection.main
-      const span = indexedNote(view.state.field(sourceField)).spans.find(item =>
+      const span = indexedNote(view.state.field(noteSourceField)).spans.find(item =>
         item.token.type === 'image' && (forward ? item.from === head : item.to === head))
       if (!span) return false
       deleteImageRange(view, span.from, span.to)
@@ -294,7 +262,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
         element.setPointerCapture(event.pointerId)
         event.preventDefault()
         imageDrag.current = {
-          source: view.state.field(sourceField), element, pointerId: event.pointerId,
+          source: view.state.field(noteSourceField), element, pointerId: event.pointerId,
           start: span.start, end: span.end, x: event.clientX, y: event.clientY, moved: false,
         }
       })
@@ -303,7 +271,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
         if (pending?.element === element && pending.pointerId === event.pointerId) return pending
       }
       const targetFor = (event: PointerEvent, pending: ImageDrag) => {
-        if (pending.moved && canAct(view) && view.state.field(sourceField) === pending.source)
+        if (pending.moved && canAct(view) && view.state.field(noteSourceField) === pending.source)
           return dragTarget(view, event.clientX, event.clientY, pending)
       }
       element.addEventListener('pointermove', event => {
@@ -328,7 +296,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
         const source = new NoteEditorSource(moved.markdown)
         const cursor = source.editorAt(moved.start)
         if (cursor === undefined || !latest.current.session.finishInput()) return
-        publishExact(view, source, 'image', EditorSelection.single(cursor))
+        publishExactNoteSource(view, source, 'image', EditorSelection.single(cursor))
         view.focus()
       })
       const cancel = (event: PointerEvent) => {
@@ -354,7 +322,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
     type Widgets = { display: DecorationSet; atomic: DecorationSet }
     const decorationState = (state: EditorState): Widgets => {
       const ranges: Range<Decoration>[] = [], locked: Range<Decoration>[] = []
-      const { spans } = indexedNote(state.field(sourceField))
+      const { spans } = indexedNote(state.field(noteSourceField))
       for (const { from, to, token } of spans) {
         if (isFormula(token)) decorateFormula(ranges, state, token, from, to, activate)
         else if (isPlot(token)) {
@@ -375,7 +343,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
         if (noteComposing(tr.state)) return tr.docChanged
           ? { display: previous.display.map(tr.changes), atomic: previous.atomic.map(tr.changes) }
           : previous
-        if (tr.docChanged || tr.selection || tr.annotation(exactSource) ||
+        if (tr.docChanged || tr.selection || tr.annotation(exactNoteSource) ||
             notePresentationChanged(tr.startState, tr.state) || tr.effects.some(effect => effect.is(refreshWidgets)))
           return decorationState(tr.state)
         return previous
@@ -388,11 +356,11 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
 
     const rejectPlotChange = () => queueMicrotask(() => { if (live) setError(plotWarning) })
     const keepValidSource = EditorState.transactionFilter.of(tr => {
-      const controlled = tr.annotation(exactSource)
+      const controlled = tr.annotation(exactNoteSource)
       if (!tr.docChanged && !controlled) return tr
       if (controlled?.kind !== 'sync' && isEditingBlocked(latest.current)) return []
-      const before = tr.startState.field(sourceField)
-      const next = sourceAfter(tr)
+      const before = tr.startState.field(noteSourceField)
+      const next = noteSourceAfter(tr)
       if (next.text !== tr.newDoc.toString()) return []
       if ((controlled && controlled.kind !== 'image') || (!before.markdown.includes('dsh-plot') && !next.markdown.includes('dsh-plot'))) return tr
       if (sameNotePlots(before.markdown, next.markdown, indexedNote(before).plots, indexedNote(next).plots)) return tr
@@ -404,7 +372,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
       const panel = view.dom.closest<HTMLElement>('.inspector')
       const current = latest.current
       if (!panel || !canAct(view) || (!current.onPositionReference && !current.onSelectionReference)) return false
-      const source = view.state.field(sourceField)
+      const source = view.state.field(noteSourceField)
       const range = view.state.selection.main
       let selection: SelectionSnapshot | undefined
       if (current.onSelectionReference && !range.empty && (!pointer || range.from <= position && position <= range.to)) {
@@ -421,12 +389,12 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
       state: EditorState.create({
         doc: new NoteEditorSource(props.markdown).text,
         extensions: [
-          sourceField.init(() => new NoteEditorSource(props.markdown)), notePresentation, widgets, keepValidSource,
+          noteSourceField.init(() => new NoteEditorSource(props.markdown)), notePresentation, widgets, keepValidSource,
           markdown({ base: markdownLanguage, addKeymap: false, completeHTMLTags: false, pasteURLAsLink: false }),
-          noteFormatExtension(state => indexedNote(state.field(sourceField)).spans),
+          noteFormatExtension(state => indexedNote(state.field(noteSourceField)).spans),
           EditorView.lineWrapping, placeholder('写下内容…'), compartment.of(readOnlyExtensions(props.disabled)),
           EditorView.contentAttributes.of({ 'aria-label': '正文', 'aria-multiline': 'true' }),
-          EditorView.clipboardOutputFilter.of((_text, state) => copyEditorSelection(state.field(sourceField), state)),
+          EditorView.clipboardOutputFilter.of((_text, state) => copyEditorSelection(state.field(noteSourceField), state)),
           keymap.of([
             { key: 'Enter', run: continueNoteList },
             { key: 'Backspace', run: editor => deleteImageAtEdge(editor, false) || deleteNoteListPrefix(editor) },
@@ -479,7 +447,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
             for (const tr of update.transactions) {
               const before = cursorState(tr.startState), after = cursorState(tr.state)
               if (before.markdown === after.markdown) continue
-              const controlled = tr.annotation(exactSource)?.kind
+              const controlled = tr.annotation(exactNoteSource)?.kind
               if (controlled === 'sync') { history.clear(); continue }
               const inComposition = noteComposing(tr.state)
               const type = tr.annotation(Transaction.userEvent) ?? 'input'
@@ -500,10 +468,10 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
         const bounds = view.dom.getBoundingClientRect()
         if (top < bounds.top || top > bounds.bottom) return
         const block = view.lineBlockAtHeight((top - view.documentTop) / view.scaleY)
-        return { at: view.state.field(sourceField).originalAt(block.from), delta: (top - view.documentTop) / view.scaleY - block.top }
+        return { at: view.state.field(noteSourceField).originalAt(block.from), delta: (top - view.documentTop) / view.scaleY - block.top }
       },
       restore(scroller, anchor) {
-        const source = view.state.field(sourceField)
+        const source = view.state.field(noteSourceField)
         const at = source.editorAt(anchor.at)
         if (at === undefined) return
         view.requestMeasure({
@@ -546,8 +514,8 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
     const view = mountedView.current
     const draft = props.session.draft?.edit
     const current = draft?.nodeId === props.nodeId ? draft.markdown : props.session.working.notes[props.nodeId] ?? ''
-    if (view && view.state.field(sourceField).markdown !== current && !noteComposing(view.state))
-      publishExact(view, new NoteEditorSource(current), 'sync')
+    if (view && view.state.field(noteSourceField).markdown !== current && !noteComposing(view.state))
+      publishExactNoteSource(view, new NoteEditorSource(current), 'sync')
   }, [props.markdown, props.nodeId, props.session])
   useLayoutEffect(() => {
     mountedView.current?.dispatch({ effects: refreshWidgets.of(null) })
@@ -578,9 +546,9 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
   const commitPlot = (id: string, destination?: number) => {
     const view = mountedView.current
     if (!view || !canAct(view)) return
-    const markdown = changeNotePlot(view.state.field(sourceField).markdown, id, destination)
+    const markdown = changeNotePlot(view.state.field(noteSourceField).markdown, id, destination)
     if (markdown === undefined || !latest.current.session.finishInput()) return
-    publishExact(view, new NoteEditorSource(markdown), 'plot')
+    publishExactNoteSource(view, new NoteEditorSource(markdown), 'plot')
     view.focus()
   }
 
@@ -588,7 +556,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
     const view = mountedView.current
     if (!view || !canAct(view)) return
     const { from, to } = view.state.selection.main
-    storedPick.current = { view, source: view.state.field(sourceField), from, to }
+    storedPick.current = { view, source: view.state.field(noteSourceField), from, to }
     fileInput.current?.click()
   }
 
@@ -601,7 +569,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
       const image = await decodeImage(file)
       const { view, source, from, to } = picked
       if (mountedView.current !== view) return
-      if (!canAct(view) || view.state.field(sourceField) !== source) {
+      if (!canAct(view) || view.state.field(noteSourceField) !== source) {
         setError('正文已变化，请重新选择图片插入位置。')
         return
       }
@@ -627,7 +595,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
     if (!current.target) { setError('请在正文文字或块间空白重新选点。'); return }
     const result = await savedNotePosition(props.session, props.nodeId, current.source.markdown, current.target)
     if (!canAct(view)) return
-    if (!result || view.state.field(sourceField) !== current.source) {
+    if (!result || view.state.field(noteSourceField) !== current.source) {
       setError('已保存的正文无法确认该位置，请完成保存后重新选点。')
       return
     }
@@ -641,7 +609,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
     event.preventDefault()
     event.stopPropagation()
     const view = mountedView.current
-    const target = view && canAct(view) && view.state.field(sourceField) === pending.source
+    const target = view && canAct(view) && view.state.field(noteSourceField) === pending.source
       ? dragTarget(view, event.clientX, event.clientY, pending) : undefined
     if (final) {
       drag.current = undefined
@@ -666,7 +634,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
           const view = mountedView.current
           if (!view || !canAct(view) || imageDrag.current) { event.preventDefault(); return }
           const id = token.data!.id
-          const source = view.state.field(sourceField)
+          const source = view.state.field(noteSourceField)
           const plot = indexedNote(source).plots.find(item => item.data?.id === id)
           if (!plot) { event.preventDefault(); return }
           drag.current = { id, source, start: plot.start, end: plot.end }
@@ -703,12 +671,14 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
         setMenu(undefined)
         const view = mountedView.current
         view?.focus()
-        if (view?.state.field(sourceField) === menu.source) props.onSelectionReference?.(menu.selection!)
+        if (view?.state.field(noteSourceField) === menu.source) props.onSelectionReference?.(menu.selection!)
       }}>添加到正文</button>}
     </div>, menu.panel)}
     {error && <p className="note-inline-error" role="alert">{error}</p>}
   </>
 }
+
+MarkdownNoteEditor.Field = InlineMarkdownField
 
 function readOnlyExtensions(disabled: boolean) {
   return [EditorState.readOnly.of(disabled), EditorView.editable.of(!disabled)]

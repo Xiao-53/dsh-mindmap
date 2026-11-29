@@ -164,7 +164,7 @@ export function NoteInspector({
       }}
       onCopy={e => copyFormulaSelection(e.currentTarget, e.nativeEvent)}
       onContextMenu={e => {
-        if ((e.target as HTMLElement).closest('textarea,input,button,[contenteditable="true"]')) return
+        if ((e.target as HTMLElement).closest('textarea,input,button,[contenteditable="true"],.note-live-editor')) return
         if (updateSelectionMenu()) e.preventDefault()
       }}
       onKeyDown={(e) => {
@@ -211,7 +211,7 @@ export function NoteInspector({
           if (menu) updateSelectionMenu()
         }}
         onKeyDown={(e) => {
-          if (!canInsert || (e.target as HTMLElement).closest('textarea,input,button,[contenteditable="true"]')) return
+          if (!canInsert || (e.target as HTMLElement).closest('textarea,input,button,[contenteditable="true"],.note-live-editor')) return
           if (((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') && updateSelectionMenu()) e.preventDefault()
         }}
       >
