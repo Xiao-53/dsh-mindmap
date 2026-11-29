@@ -1,3 +1,13 @@
+# 正式版本 v0.4.7
+
+2026-11-29，按用户要求构建并打包正式版本 `v0.4.7`。该版本在 `v0.4.6` 基础上整合 `0.4.7-preview.1`–`0.4.7-preview.17` 的全部演进：
+- **统一轻量 Markdown DSL 与专用草稿区工作流（015）**：DSH 内置 `/mindmap` 工具与外部 Agent 本地 Stdio MCP Server（`scripts/mcp-server.mjs`）统一采用轻量 Markdown DSL 与 `dsh-knowledge-maps/.drafts/YYYYMMDD-<主题>/` 草稿工作流；支持实时 DSL 转译、最小差异提交、未改动正文与手动坐标保留、旧格式导图静默原子升级、空笔记误删保护及保留 DSH 侧栏右键定点插入（`insertNote`）。
+- **标题摘要行内 Markdown / LaTeX 与 `/mindmap` Skill 升级**：节点标题与摘要在画布卡片、详情顶栏、邻接胶囊与搜索结果中统一渲染行内 Markdown 与行内 LaTeX（KaTeX），支持原位编辑；`/mindmap` 整理为标准 `SKILL.md` 并引导数学/科学表达主动使用规范行内 LaTeX，明确单视图 20 节点上限不限制总节点数与多层子图下钻。
+- **原生 SVG `dsh-plot` 数据图表扩展**：脱离 `jsxgraph` 运行时依赖，改用插件原生 SVG 图表渲染，支持 `function`、`bar`、`line`、`area`、`scatter`、`pie`、`donut` 7 类图表与明暗主题/悬停读数适配。
+- **视口适配、语义重心聚焦与详情胶囊优化**：适配按组块宽度计算并同步扣除右侧详情面板宽度；点击节点与关系胶囊采用语义重心聚焦与双层舒适区最小平移拉回；详情关联胶囊升级为紧凑自动层叠与悬停浮层展开（支持点击固定），近距连线胶囊单行省略，管理页支持双击进入与再单击重命名。
+
+正式安装包已通过 Host 和 Client 类型检查（`npm run typecheck`）与本地构建打包（`npm run pack:plugin`）。`dist/releases/xiao-53-dsh-mindmap-0.4.7.tgz` SHA-256 为 `280A7683785ED94AAE9F36CC20F120408BB1E849BFEAC1AFCB996ECE664962CF`。DSH 真机与离线 HTML 人工验收待执行；本轮未运行自动化测试或浏览器验收。
+
 # 正式版本 v0.4.6
 
 2026-11-24，用户确认 `0.4.5-preview.6` 人工验收通过，同意发布 `v0.4.6`。该版本汇总自 `v0.4.4` 以来 010–014 多轮排版、连线路由与交互深度优化：
