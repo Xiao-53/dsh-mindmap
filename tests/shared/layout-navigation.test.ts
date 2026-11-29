@@ -912,7 +912,7 @@ test('014 SC-006/SC-007 20 节点满载重排瞬时完成且 10 次结果 100% �
   }
 })
 
-test('点击节点与关系胶囊：语义重心居中、三档区间保护及宽垂直舒适区防抖', () => {
+test('点击节点与关系胶囊：双层舒适区、相连节点出屏必拉回及超大跨度优先保近邻', () => {
   const map = emptyMap()
   map.nodes = ['left', 'mid', 'right', 'low', 'far'].map((id) => ({
     id, title: id, summary: '', category: 'blue', icon: 'book',
@@ -937,7 +937,7 @@ test('点击节点与关系胶囊：语义重心居中、三档区间保护及�
       { nodeId: 'left', x: 0, y: 200, width: 236, manual: false },
       { nodeId: 'mid', x: 320, y: 200, width: 236, manual: false },
       { nodeId: 'right', x: 620, y: 200, width: 236, manual: false },
-      { nodeId: 'low', x: 320, y: 425, width: 236, manual: false },
+      { nodeId: 'low', x: 320, y: 360, width: 236, manual: false },
       { nodeId: 'far', x: 1600, y: 200, width: 236, manual: false },
     ],
     groups: [],
@@ -948,14 +948,23 @@ test('点击节点与关系胶囊：语义重心居中、三档区间保护及�
   const current = { x: 100, y: 40, zoom: 0.8 }
   const reading = { ...initialReading('workspace-a', 's1', map), cameras: { root: current } }
 
-  // 1) low 节点无直连节点，水平中心 450.4 在 [170, 510]，垂直中心 40 + (425 + 60) * 0.8 = 428 在宽垂直舒适区 [64, 472] 内，应完全不动
-  const stayReading = focusNodeReading(reading, 'root', 'low', layout, heights, viewport, inspectorWidth, map)
-  assert.deepEqual(stayReading.cameras.root, current)
+  // 1) low 无直连节点，落在大舒适区且落在内层小舒适区容差内，应完全不动
+  const centeredLow = { x: 0, y: 40, zoom: 0.8 }
+  const stayReading = focusNodeReading(
+    { ...reading, cameras: { root: centeredLow } },
+    'root',
+    'low',
+    layout,
+    heights,
+    viewport,
+    inspectorWidth,
+    map,
+  )
+  assert.deepEqual(stayReading.cameras.root, centeredLow)
   assert.equal(stayReading.selectedNodeId, 'low')
   assert.equal(stayReading.detailHidden, false)
 
-  // 2) mid 本身在水平舒适区，但直接相连的 right 右边界 100 + 856 * 0.8 = 784.8 被右侧详情栏遮挡；
-  // 应平移把 mid + right 一并带入可见区，同时 Y 轴仍在舒适区内不上下跳动。
+  // 2) mid 在水平舒适区内，但直接相连的 right 被右侧详情栏遮挡；应拉入可见区且垂直不跳动
   const shiftedMid = focusNodeReading(reading, 'root', 'mid', layout, heights, viewport, inspectorWidth, map).cameras.root!
   assert.equal(shiftedMid.zoom, 0.8)
   assert.equal(shiftedMid.y, current.y)
@@ -963,8 +972,57 @@ test('点击节点与关系胶囊：语义重心居中、三档区间保护及�
   const rightEdgeX = shiftedMid.x + (620 + 236) * 0.8
   assert.ok(midCenterX >= 170 - 1e-6 && midCenterX <= 510 + 1e-6, '主节点 mid 必须位于水平舒适区内')
   assert.ok(rightEdgeX <= 680 - 16 + 1e-6, '直接相连节点 right 不应被右侧详情栏遮挡')
+  // 幂等性：再次点击 mid 不应二次移动
+  const secondMid = focusNodeReading(
+    { ...reading, cameras: { root: shiftedMid } },
+    'root',
+    'mid',
+    layout,
+    heights,
+    viewport,
+    inspectorWidth,
+    map,
+  ).cameras.root!
+  assert.deepEqual(secondMid, shiftedMid)
 
-  // 3) 远处堆叠大量无关节点时，不应把主节点与直接相连节点挤出可见安全区
+  // 3) 两节点总宽 756 * 0.8 = 604.8（放得进安全区 648，但要求主节点略靠左于 25% 线）；
+  // 主节点原在舒适区、右邻居在屏外，仍必须移动把右邻居完整拉进可见安全区。
+  const tightPairLayout = {
+    viewId: 'root',
+    mode: 'vertical' as const,
+    nodes: [
+      { nodeId: 'p', x: 0, y: 200, width: 236, manual: false },
+      { nodeId: 'n1', x: 520, y: 200, width: 236, manual: false },
+    ],
+    groups: [],
+  }
+  const shiftedTight = focusNodeCamera({ x: 180, y: 40, zoom: 0.8 }, tightPairLayout, {}, viewport, inspectorWidth, 'p', ['n1'])!
+  assert.ok(shiftedTight.x + 0 * 0.8 >= 16 - 1e-6, '主节点 p 应保持在安全可视区内')
+  assert.ok(shiftedTight.x + (520 + 236) * 0.8 <= 680 - 16 + 1e-6, '放得进画布的相连节点 n1 必须完整拉进安全可视区')
+
+  // 4) 超大跨度（主节点连着极远左侧节点，同时右侧有近邻被遮挡）：
+  // 即使主节点已经在舒适区，也必须向右侧近邻方向移动，同时硬保主节点在舒适区内且再次点击幂等。
+  const mixedSpanLayout = {
+    viewId: 'root',
+    mode: 'vertical' as const,
+    nodes: [
+      { nodeId: 'farLeft', x: -1200, y: 200, width: 236, manual: false },
+      { nodeId: 'p', x: 400, y: 200, width: 236, manual: false },
+      { nodeId: 'nearRight', x: 700, y: 200, width: 236, manual: false },
+    ],
+    groups: [],
+  }
+  const startMixed = { x: 60, y: 40, zoom: 0.8 } // p 中心在 60 + 518*0.8 = 474.4（在舒适区内），nearRight 右边 60 + 936*0.8 = 808.8（在屏外）
+  const shiftedMixed = focusNodeCamera(startMixed, mixedSpanLayout, {}, viewport, inspectorWidth, 'p', ['farLeft', 'nearRight'])!
+  const pCenterMixed = shiftedMixed.x + (400 + 118) * 0.8
+  assert.ok(shiftedMixed.x < startMixed.x, '主节点在舒适区但近邻在右侧屏外时应向左平移露出近邻')
+  assert.ok(pCenterMixed >= 170 - 1e-6 && pCenterMixed <= 510 + 1e-6, '邻域装不下时必须硬保点击节点在舒适区内')
+  assert.deepEqual(
+    focusNodeCamera(shiftedMixed, mixedSpanLayout, {}, viewport, inspectorWidth, 'p', ['farLeft', 'nearRight']),
+    shiftedMixed,
+  )
+
+  // 5) 远处堆叠大量无关节点时，不应把主节点与直接相连节点挤出可见安全区
   const crowdedLayout = {
     viewId: 'root',
     mode: 'vertical' as const,
@@ -987,9 +1045,4 @@ test('点击节点与关系胶囊：语义重心居中、三档区间保护及�
   const bRight = shiftedCrowded.x + (300 + 236) * 0.8
   assert.ok(aCenter >= 170 - 1e-6 && aCenter <= 510 + 1e-6, '主节点 a 必须留在水平舒适区内')
   assert.ok(aLeft >= 16 - 1e-6 && bRight <= 680 - 16 + 1e-6, '主节点与直接相连节点 b 均不应被远处无关节点挤出画布')
-
-  // 4) 当直接相连节点跨度超出整个可视宽度（left -> far）时，硬保点击节点 left 在舒适区内
-  const shiftedSpan = focusNodeCamera({ x: -900, y: 40, zoom: 0.8 }, viewLayout, heights, viewport, inspectorWidth, 'left', ['far'])!
-  const leftCenter = shiftedSpan.x + 118 * 0.8
-  assert.ok(leftCenter >= 170 - 1e-6 && leftCenter <= 510 + 1e-6, '邻域装不下时必须保底点击节点在舒适区内')
 })

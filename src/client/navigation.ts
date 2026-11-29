@@ -100,6 +100,9 @@ const FOCUS_COMFORT_X: Range = [0.25, 0.75]
 const FOCUS_COMFORT_Y: Range = [0.12, 0.88]
 const FOCUS_GROUP_COMFORT_X: Range = [0.12, 0.88]
 const FOCUS_GROUP_COMFORT_Y: Range = [0.08, 0.92]
+// 主节点与全部直连节点均已完整可见时的内层小舒适区容差（相对可视宽/高比例）。
+const FOCUS_INNER_DEADZONE_X = 0.12
+const FOCUS_INNER_DEADZONE_Y = 0.26
 const FOCUS_TARGET_WEIGHT = 0.45
 const FOCUS_OTHER_WEIGHT = 0.22
 
@@ -139,6 +142,46 @@ function nodeComfortCameraRange(
   const minCenter = Math.min(half, Math.max(viewportSize * comfortRatio[0], scaledSize / 2 + FOCUS_SAFE_PAD))
   const maxCenter = Math.max(half, Math.min(viewportSize * comfortRatio[1], viewportSize - scaledSize / 2 - FOCUS_SAFE_PAD))
   return [minCenter - worldCenter * zoom, maxCenter - worldCenter * zoom]
+}
+
+function resolveAxisCamera({
+  basePos,
+  groupBoxMin,
+  groupBoxMax,
+  safeMin,
+  safeMax,
+  staySafeRange,
+  moveRange,
+  idealPos,
+  innerDeadzone,
+  zoom,
+}: {
+  basePos: number
+  groupBoxMin: number
+  groupBoxMax: number
+  safeMin: number
+  safeMax: number
+  staySafeRange: Range
+  moveRange: Range
+  idealPos: number
+  innerDeadzone: number
+  zoom: number
+}): number {
+  const targetCam = clampValue(idealPos, moveRange)
+  const groupAllVisible =
+    basePos + groupBoxMin * zoom >= safeMin - 1e-6 &&
+    basePos + groupBoxMax * zoom <= safeMax + 1e-6
+
+  // 1) 主节点偏出有效保护区，或存在直接相连节点落在安全可视区外：直接移向最优落点 targetCam。
+  if (!inRange(basePos, staySafeRange) || !groupAllVisible) {
+    return Math.abs(targetCam - basePos) < 1e-6 ? basePos : targetCam
+  }
+
+  // 2) 主节点与全部相连节点均已完整可见：仅当语义落点超出内层小舒适区时，柔和拉回内边界。
+  const delta = targetCam - basePos
+  if (Math.abs(delta) <= innerDeadzone + 1e-6) return basePos
+  const nudged = delta > 0 ? targetCam - innerDeadzone : targetCam + innerDeadzone
+  return clampValue(nudged, moveRange)
 }
 
 function connectedNodesInView(
@@ -198,7 +241,8 @@ export function focusNodeCamera(
   const target = boxes.find((b) => b.nodeId === nodeId)!
   const connectedSet = new Set(connectedNodeIds ?? [])
   connectedSet.delete(nodeId)
-  const groupBoxes = boxes.filter((b) => b.nodeId === nodeId || connectedSet.has(b.nodeId))
+  const neighborBoxes = boxes.filter((b) => connectedSet.has(b.nodeId))
+  const groupBoxes = [target, ...neighborBoxes]
   const otherBoxes = boxes.filter((b) => b.nodeId !== nodeId && !connectedSet.has(b.nodeId))
 
   let groupMinX = target.x1
@@ -212,7 +256,8 @@ export function focusNodeCamera(
     groupMaxY = Math.max(groupMaxY, box.y2)
   }
 
-  // 1) 三档单轴相机可行区间：邻域舒适框 -> 邻域安全可视框 -> 主节点舒适区硬底线。
+  // 1) 四档单轴相机可行区间：
+  // 邻域舒适框∩主节点舒适区 -> 邻域安全框∩主节点舒适区 -> 邻域完整进安全可视区 -> 主节点舒适区硬底线。
   const targetRangeX = nodeComfortCameraRange(target.cx, target.w * zoom, visibleWidth, FOCUS_COMFORT_X, zoom)
   const targetRangeY = nodeComfortCameraRange(target.cy, target.h * zoom, usableHeight, FOCUS_COMFORT_Y, zoom)
 
@@ -226,43 +271,56 @@ export function focusNodeCamera(
   const groupComfortMinY = Math.max(safeMinY, usableHeight * FOCUS_GROUP_COMFORT_Y[0])
   const groupComfortMaxY = Math.min(safeMaxY, usableHeight * FOCUS_GROUP_COMFORT_Y[1])
 
+  const groupSafeRawX = boxCameraRange(groupMinX, groupMaxX, safeMinX, safeMaxX, zoom)
+  const groupSafeRawY = boxCameraRange(groupMinY, groupMaxY, safeMinY, safeMaxY, zoom)
+
   const groupComfortRangeX = intersectRange(
     boxCameraRange(groupMinX, groupMaxX, groupComfortMinX, groupComfortMaxX, zoom),
     targetRangeX,
   )
-  const groupSafeRangeX = intersectRange(
-    boxCameraRange(groupMinX, groupMaxX, safeMinX, safeMaxX, zoom),
-    targetRangeX,
-  )
+  const groupSafeRangeX = intersectRange(groupSafeRawX, targetRangeX)
   const groupComfortRangeY = intersectRange(
     boxCameraRange(groupMinY, groupMaxY, groupComfortMinY, groupComfortMaxY, zoom),
     targetRangeY,
   )
-  const groupSafeRangeY = intersectRange(
-    boxCameraRange(groupMinY, groupMaxY, safeMinY, safeMaxY, zoom),
-    targetRangeY,
-  )
+  const groupSafeRangeY = intersectRange(groupSafeRawY, targetRangeY)
 
-  // 滞回防抖：只要主节点在舒适区且可容纳的直接相连节点都在安全可视区内，该轴保持不动。
-  const stayRangeX = groupSafeRangeX ?? targetRangeX
-  const stayRangeY = groupSafeRangeY ?? targetRangeY
-  const moveRangeX = groupComfortRangeX ?? groupSafeRangeX ?? targetRangeX
-  const moveRangeY = groupComfortRangeY ?? groupSafeRangeY ?? targetRangeY
+  const staySafeRangeX = groupSafeRangeX ?? groupSafeRawX ?? targetRangeX
+  const staySafeRangeY = groupSafeRangeY ?? groupSafeRawY ?? targetRangeY
+  const moveRangeX = groupComfortRangeX ?? groupSafeRangeX ?? groupSafeRawX ?? targetRangeX
+  const moveRangeY = groupComfortRangeY ?? groupSafeRangeY ?? groupSafeRawY ?? targetRangeY
 
-  // 2) 语义重心：主节点与直接相连邻域包围盒中心混合，再按距离衰减融合周边无关节点。
-  const hasConnected = groupBoxes.length > 1
-  const groupCenterX = hasConnected
-    ? target.cx * FOCUS_TARGET_WEIGHT + ((groupMinX + groupMaxX) / 2) * (1 - FOCUS_TARGET_WEIGHT)
-    : target.cx
-  const groupCenterY = hasConnected
-    ? target.cy * FOCUS_TARGET_WEIGHT + ((groupMinY + groupMaxY) / 2) * (1 - FOCUS_TARGET_WEIGHT)
-    : target.cy
+  // 2) 语义重心：邻域装得下时取包围盒中点，装不下时按距离衰减优先照顾近距直连节点，再融合周边无关节点。
+  const decayRadius = Math.max(240, Math.max(visibleWidth, usableHeight) / (2 * zoom))
+  const decaySq = decayRadius * decayRadius
+  const weightedNeighborCenter = () => {
+    let sumW = 0
+    let sumX = 0
+    let sumY = 0
+    for (const box of neighborBoxes) {
+      const dx = box.cx - target.cx
+      const dy = box.cy - target.cy
+      const w = 1 / (1 + (dx * dx + dy * dy) / decaySq)
+      sumW += w
+      sumX += box.cx * w
+      sumY += box.cy * w
+    }
+    return sumW > 0 ? { x: sumX / sumW, y: sumY / sumW } : { x: target.cx, y: target.cy }
+  }
+  const hasConnected = neighborBoxes.length > 0
+  const nearNeighbor = hasConnected && (!groupSafeRawX || !groupSafeRawY) ? weightedNeighborCenter() : undefined
+  const groupCenterX = !hasConnected
+    ? target.cx
+    : target.cx * FOCUS_TARGET_WEIGHT +
+      (groupSafeRawX ? (groupMinX + groupMaxX) / 2 : nearNeighbor!.x) * (1 - FOCUS_TARGET_WEIGHT)
+  const groupCenterY = !hasConnected
+    ? target.cy
+    : target.cy * FOCUS_TARGET_WEIGHT +
+      (groupSafeRawY ? (groupMinY + groupMaxY) / 2 : nearNeighbor!.y) * (1 - FOCUS_TARGET_WEIGHT)
 
   let otherCenterX = groupCenterX
   let otherCenterY = groupCenterY
   if (otherBoxes.length > 0) {
-    const decayRadius = Math.max(240, Math.max(visibleWidth, usableHeight) / (2 * zoom))
-    const decaySq = decayRadius * decayRadius
     let sumW = 0
     let sumX = 0
     let sumY = 0
@@ -285,16 +343,38 @@ export function focusNodeCamera(
   }
 
   // 当邻域本身已超出安全可视区时，不再让无关节点抢占画布空间。
-  const alphaX = otherBoxes.length > 0 && groupSafeRangeX ? FOCUS_OTHER_WEIGHT : 0
-  const alphaY = otherBoxes.length > 0 && groupSafeRangeY ? FOCUS_OTHER_WEIGHT : 0
+  const alphaX = otherBoxes.length > 0 && groupSafeRawX ? FOCUS_OTHER_WEIGHT : 0
+  const alphaY = otherBoxes.length > 0 && groupSafeRawY ? FOCUS_OTHER_WEIGHT : 0
   const focusWorldX = groupCenterX * (1 - alphaX) + otherCenterX * alphaX
   const focusWorldY = groupCenterY * (1 - alphaY) + otherCenterY * alphaY
 
   const idealX = visibleWidth * 0.5 - focusWorldX * zoom
   const idealY = usableHeight * 0.5 - focusWorldY * zoom
 
-  const nextX = inRange(base.x, stayRangeX) ? base.x : clampValue(idealX, moveRangeX)
-  const nextY = inRange(base.y, stayRangeY) ? base.y : clampValue(idealY, moveRangeY)
+  const nextX = resolveAxisCamera({
+    basePos: base.x,
+    groupBoxMin: groupMinX,
+    groupBoxMax: groupMaxX,
+    safeMin: safeMinX,
+    safeMax: safeMaxX,
+    staySafeRange: staySafeRangeX,
+    moveRange: moveRangeX,
+    idealPos: idealX,
+    innerDeadzone: visibleWidth * FOCUS_INNER_DEADZONE_X,
+    zoom,
+  })
+  const nextY = resolveAxisCamera({
+    basePos: base.y,
+    groupBoxMin: groupMinY,
+    groupBoxMax: groupMaxY,
+    safeMin: safeMinY,
+    safeMax: safeMaxY,
+    staySafeRange: staySafeRangeY,
+    moveRange: moveRangeY,
+    idealPos: idealY,
+    innerDeadzone: usableHeight * FOCUS_INNER_DEADZONE_Y,
+    zoom,
+  })
 
   if (nextX === base.x && nextY === base.y && zoom === base.zoom && current) return current
   return {
