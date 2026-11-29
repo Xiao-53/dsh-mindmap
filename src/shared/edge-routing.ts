@@ -11,7 +11,7 @@ export const MAX_ARCH_HANDLE = 148
 export const HEAD_ON_ENTER_DEPTH = 18
 export const HEAD_ON_EXIT_DEPTH = 6
 export const ARCH_HYSTERESIS = 24
-export const PILL_MAX_WIDTH = 132
+export const PILL_MAX_WIDTH = 260
 export const PILL_HEIGHT = 22
 export const PILL_CARD_MARGIN = 4
 export const PILL_CANDIDATE_T: readonly number[] = [0.5, 0.38, 0.62, 0.28, 0.72, 0.2, 0.8, 0.14, 0.86]
@@ -620,11 +620,16 @@ export function pickPillAnchor(
     x1: r.x + r.width + PILL_CARD_MARGIN,
     y1: r.y + r.height + PILL_CARD_MARGIN,
   }))
-  const halfH = PILL_HEIGHT / 2
+  const pillHalfHeight = (pillW: number) => {
+    const lines = Math.max(1, Math.ceil(estWidth / Math.max(24, pillW - 18)))
+    return (lines === 1 ? PILL_HEIGHT : lines * 14 + 8) / 2
+  }
 
   if (!options) {
-    const halfW = clamp(estWidth + 18, 36, PILL_MAX_WIDTH) / 2
-    const boxAt = (p: Point): Box => ({ x0: p.x - halfW, y0: p.y - halfH, x1: p.x + halfW, y1: p.y + halfH })
+    const pillW = clamp(estWidth + 18, 36, PILL_MAX_WIDTH)
+    const halfW = pillW / 2
+    const pillHalfH = pillHalfHeight(pillW)
+    const boxAt = (p: Point): Box => ({ x0: p.x - halfW, y0: p.y - pillHalfH, x1: p.x + halfW, y1: p.y + pillHalfH })
     let pick: { point: Point; box: Box } | undefined
     let bestArea = Infinity
     for (const t of PILL_CANDIDATE_T) {
@@ -659,15 +664,23 @@ export function pickPillAnchor(
   const spanX = Math.abs(tp.x - sp.x)
   const spanY = Math.abs(tp.y - sp.y)
   const isShortHoriz = facingHoriz && spanX >= SHORT_HORIZ_MIN_SPAN && spanX < SHORT_HORIZ_MAX_SPAN && spanY < 20
+  const isTightHoriz =
+    !isShortHoriz &&
+    facingHoriz &&
+    spanX >= SHORT_HORIZ_MIN_SPAN &&
+    spanY < 20 &&
+    spanX - 18 < PILL_MAX_WIDTH &&
+    estWidth + 18 > spanX - 18
   const isShortVert = facingVert && spanY > 0 && spanY < SHORT_VERT_MAX_SPAN && spanX < 20
 
-  const maxWidth = isShortHoriz ? clamp(spanX - 18, 54, PILL_MAX_WIDTH) : undefined
+  const maxWidth = isShortHoriz || isTightHoriz ? clamp(spanX - 18, 54, PILL_MAX_WIDTH) : undefined
   const pillW = Math.min(clamp(estWidth + 18, 36, PILL_MAX_WIDTH), maxWidth ?? PILL_MAX_WIDTH)
+  const pillHalfH = pillHalfHeight(pillW)
   const halfW = pillW / 2
-  const boxAt = (p: Point): Box => ({ x0: p.x - halfW, y0: p.y - halfH, x1: p.x + halfW, y1: p.y + halfH })
+  const boxAt = (p: Point): Box => ({ x0: p.x - halfW, y0: p.y - pillHalfH, x1: p.x + halfW, y1: p.y + pillHalfH })
 
   const candidates: Point[] = []
-  if (isShortHoriz) {
+  if (isShortHoriz || isTightHoriz) {
     candidates.push({ x: finite((sp.x + tp.x) / 2), y: finite((sp.y + tp.y) / 2) })
   }
   for (const t of PILL_CANDIDATE_T) {

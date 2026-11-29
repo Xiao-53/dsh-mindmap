@@ -10,6 +10,7 @@ import {
 import { diffMapToChanges, formatAtlasDsl, parseAtlasDsl } from '../../src/shared/dsl.ts'
 import type { KnowledgeMap } from '../../src/shared/map-types.ts'
 import { validateMap } from '../../src/shared/validate-map.ts'
+import { candidate } from '../../src/server/tools/candidate.ts'
 
 test('draft-paths：YYYYMMDD-<主题> 命名生成、冲突递增与特殊字符清洗', () => {
   const fixedDate = new Date(2026, 10, 29) // 2026-11-29
@@ -345,4 +346,103 @@ test('SC-002：35 节点 3 层子图导图 DSL 字符数少于等价完整 JSON 
   )
   const ratio = dsl.length / fullJson.length
   assert.ok(ratio < 0.45, `期望 DSL 字符数 < 45% 完整 JSON，实际 ${(ratio * 100).toFixed(1)}% (${dsl.length}/${fullJson.length})`)
+})
+
+test('candidate 与 diffMapToChanges：支持解除已有子图关联及在原图上直接删减子图', () => {
+  const current: KnowledgeMap = {
+    schemaVersion: 1,
+    id: 'map-prune-sub',
+    title: '多子图导图',
+    rootViewId: 'root',
+    nodes: [
+      { id: 'm1', title: '模块1', summary: '保留', category: 'blue', icon: 'layers', childViewId: 'sub1' },
+      { id: 'm2', title: '模块2', summary: '精简删子图', category: 'blue', icon: 'layers', childViewId: 'sub2' },
+      { id: 'm3', title: '模块3', summary: '仅解绑子图', category: 'blue', icon: 'layers', childViewId: 'sub3' },
+      { id: 's1', title: '子1', summary: 's1', category: 'sage', icon: 'book' },
+      { id: 's2', title: '子2', summary: 's2', category: 'sage', icon: 'book', childViewId: 'sub2a' },
+      { id: 's2a', title: '孙2a', summary: 's2a', category: 'gold', icon: 'book' },
+      { id: 's3', title: '子3', summary: 's3', category: 'sage', icon: 'book' },
+    ],
+    views: [
+      {
+        id: 'root',
+        title: '总览',
+        parentViewId: null,
+        groups: [],
+        occurrences: [{ nodeId: 'm1' }, { nodeId: 'm2' }, { nodeId: 'm3' }],
+        relationIds: [],
+      },
+      {
+        id: 'sub1',
+        title: '子图1',
+        parentViewId: 'root',
+        centerNodeId: 'm1',
+        groups: [],
+        occurrences: [{ nodeId: 's1' }],
+        relationIds: [],
+      },
+      {
+        id: 'sub2',
+        title: '子图2',
+        parentViewId: 'root',
+        centerNodeId: 'm2',
+        groups: [],
+        occurrences: [{ nodeId: 's2' }],
+        relationIds: [],
+      },
+      {
+        id: 'sub2a',
+        title: '孙图2a',
+        parentViewId: 'sub2',
+        centerNodeId: 's2',
+        groups: [],
+        occurrences: [{ nodeId: 's2a' }],
+        relationIds: [],
+      },
+      {
+        id: 'sub3',
+        title: '子图3',
+        parentViewId: 'root',
+        centerNodeId: 'm3',
+        groups: [],
+        occurrences: [{ nodeId: 's3' }],
+        relationIds: [],
+      },
+    ],
+    relations: [],
+  }
+
+  // 直接把 sub2（含嵌套 sub2a）删除，同时仅解除 m3 -> sub:sub3 关联但保留视图 sub3
+  const editedDsl = [
+    '# 多子图导图',
+    '## view root | 总览',
+    '- m1 [layers, blue] 模块1 -> sub:sub1 | 保留',
+    '- m2 [book, blue] 模块2 | 精简删子图',
+    '- m3 [book, blue] 模块3 | 仅解绑子图',
+    '',
+    '## view sub1 | 子图1 (parent: root, center: m1)',
+    '- s1 [book, sage] 子1 | s1',
+    '',
+    '## view sub3 | 子图3',
+    '- s3 [book, sage] 子3 | s3',
+  ].join('\n')
+
+  const parsed = parseAtlasDsl(editedDsl)
+  const changes = diffMapToChanges(current, parsed.content)
+  const result = candidate({ map: current, notes: {}, fingerprint: 'fp-1' }, changes)
+
+  assert.deepEqual(
+    result.map.views.map(v => v.id),
+    ['root', 'sub1', 'sub3'],
+  )
+  assert.equal(result.map.nodes.find(n => n.id === 'm1')?.childViewId, 'sub1')
+  assert.equal(result.map.nodes.find(n => n.id === 'm2')?.childViewId, undefined)
+  assert.equal(result.map.nodes.find(n => n.id === 'm3')?.childViewId, undefined)
+  assert.equal(result.map.views.find(v => v.id === 'sub3')?.centerNodeId, undefined)
+
+  // 未显式解除原关联时，直接把已有子图绑定到另一非空子图仍须拦截
+  assert.throws(
+    () => candidate({ map: current, notes: {}, fingerprint: 'fp-1' }, [{ op: 'set_child_view', nodeId: 'm1', viewId: 'sub2' }]),
+    /已有子图必须复用；先显式解除原关联/,
+  )
 })

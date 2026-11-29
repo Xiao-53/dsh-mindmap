@@ -757,3 +757,18 @@ test('014 SC-006 40 节点 / 65 边单次 createConnections 耗时远低于 16ms
   assert.equal(res.segments.length, 65)
   assert.ok(elapsed < 16, `单次 createConnections 耗时 ${elapsed.toFixed(2)}ms >= 16ms`)
 })
+
+test('长标签胶囊不再受 132px 截断，中等紧窄水平跨距自动收窄避卡', () => {
+  assert.ok(PILL_MAX_WIDTH >= 240)
+  // 宽跨距水平边（如跨列 418px）不设 maxWidth，完整展示 150px+ 标签
+  const wideNodes = { a: card(66, 110, 236, 130), b: card(720, 110, 236, 130) }
+  const wideRes = createConnections(wideNodes, [edge('wide', 'a', 'b', { label: '提供 y(x) 平衡关系求解' })])
+  assert.equal(wideRes.segments[0].label.maxWidth, undefined)
+
+  // 中等紧窄水平边（140px 净空 < 胶囊自然宽）输出收窄 maxWidth 防止压卡
+  const tightNodes = { a: card(66, 110, 236, 130), b: card(442, 110, 236, 130) } // 442 - 302 = 140px
+  const tightRes = createConnections(tightNodes, [
+    edge('tight', 'a', 'b', { label: '提供 y(x) 平衡关系求解并推导临界条件' }),
+  ])
+  assert.equal(tightRes.segments[0].label.maxWidth, 122)
+})

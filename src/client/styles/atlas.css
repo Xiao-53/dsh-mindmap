@@ -310,20 +310,21 @@
 .dsh-atlas .edge-pill {
   position: absolute;
   transform: translate(-50%, -50%);
-  max-width: 132px;
+  width: max-content;
+  max-width: 260px;
   box-sizing: border-box;
   padding: 3px 9px;
   border: 1px solid #dfd6c7;
-  border-radius: 99px;
+  border-radius: 12px;
   background: rgba(255, 253, 248, 0.94);
   box-shadow: 0 1px 4px rgba(87, 74, 54, 0.1);
   color: #6b6154;
   font-size: 10px;
   font-weight: 630;
   line-height: 14px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
   pointer-events: auto;
   cursor: default;
   transition: opacity 0.16s ease, border-color 0.16s ease, color 0.16s ease;

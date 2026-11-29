@@ -79,7 +79,7 @@ export function candidate(snapshot: MapSnapshot, input: unknown) {
       case 'update_view': Object.assign(v,c.fields); break
       case 'set_child_view': {
         const n = find(map.nodes,c.nodeId)
-        if (n.childViewId && n.childViewId !== c.viewId) throw new AtlasError('invalid_data','已有子图必须复用；先显式解除原关联')
+        if (c.viewId && n.childViewId && n.childViewId !== c.viewId) throw new AtlasError('invalid_data','已有子图必须复用；先显式解除原关联')
         if (c.viewId) { n.childViewId = c.viewId; v.centerNodeId = n.id }
         else { if (n.childViewId) delete find(map.views,n.childViewId).centerNodeId; delete n.childViewId }
         break
