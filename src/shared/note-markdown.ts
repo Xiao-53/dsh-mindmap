@@ -131,28 +131,70 @@ const plotBlock: TokenizerExtension = {
 }
 const markdown = new Marked({ gfm: true, breaks: true, extensions: [block, inline, plotBlock] })
 const plainMarkdown = new Marked({ gfm: true, breaks: true })
+
+function createOriginalOffset(source: string) {
+  const breaks: number[] = []
+  for (const match of source.matchAll(/\r\n/g)) breaks.push(match.index + 1 - breaks.length)
+  return (offset: number) => {
+    let lo = 0, hi = breaks.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (breaks[mid] <= offset) lo = mid + 1
+      else hi = mid
+    }
+    return offset + lo
+  }
+}
+
 export function formulaFromRaw(raw: string): FormulaToken | undefined {
   const first = blockFormula(raw) ?? inlineFormula(raw)
   return first?.source === raw ? first : undefined
+}
+
+/** 仅执行行内词法解析，保留普通文本中的 `#`、`1.`、`-` 等前缀不被块级语法吞并。 */
+export function lexInlineNote(source: string): Token[] {
+  if (!source) return []
+  const instance = source.includes('$') || source.includes('\\(') ? markdown : plainMarkdown
+  return new instance.Lexer(instance.defaults).inlineTokens(source)
+}
+
+/** 提取行内文本中所有行内公式在原始字符串中的字节/字符起止位置。 */
+export function inlineFormulaSpans(source: string): { start: number; end: number; token: FormulaToken }[] {
+  if (!source.includes('$') && !source.includes('\\(')) return []
+  const normalized = source.replace(/\r\n?/g, '\n')
+  const original = createOriginalOffset(source)
+  const spans: { start: number; end: number; token: FormulaToken }[] = []
+  function scan(tokens: Token[], from: number, limit: number) {
+    let cursor = from
+    for (const token of tokens) {
+      if (!token.raw.length) continue
+      const at = normalized.indexOf(token.raw, cursor)
+      if (at < 0 || at + token.raw.length > limit) continue
+      cursor = at + token.raw.length
+      if (isFormula(token)) {
+        spans.push({ start: original(at), end: original(at + token.source.length), token })
+      } else if (!['code', 'codespan', 'html'].includes(token.type)) {
+        const children = (token as { tokens?: Token[] }).tokens
+        if (children) {
+          const offset = token.type === 'strong' || token.type === 'del' ? 2 : token.type === 'em' ? 1 : 0
+          scan(children, at + offset, cursor)
+        }
+      }
+    }
+  }
+  scan(lexInlineNote(normalized), 0, normalized.length)
+  return spans
 }
 
 export function lexNote(source: string) {
   if (!source.includes('dsh-plot') && !source.includes('$') && !source.includes('\\(') && !source.includes('\\[')) return plainMarkdown.lexer(source)
   if (!source.includes('dsh-plot')) return markdown.lexer(source)
   const lexer = new markdown.Lexer(markdown.defaults)
-  const breaks: number[] = []
-  for (const match of source.matchAll(/\r\n/g)) breaks.push(match.index + 1 - breaks.length)
+  const originalOffset = createOriginalOffset(source)
   sourceOffsets.set(lexer, {
-    source, length: source.length - breaks.length,
-    originalOffset(offset) {
-      let lo = 0, hi = breaks.length
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1
-        if (breaks[mid] <= offset) lo = mid + 1
-        else hi = mid
-      }
-      return offset + lo
-    },
+    source,
+    length: source.length - [...source.matchAll(/\r\n/g)].length,
+    originalOffset,
   })
   const tokens = lexer.lex(source)
   const plots = tokens.filter(isPlot)
@@ -202,16 +244,7 @@ export function noteSourceSpans(source: string) {
 /** Marked 将换行归一化，范围始终回到原始 Markdown。 */
 export function noteBlocks(source: string, tokens = lexNote(source)) {
   const normalized = source.replace(/\r\n?/g, '\n')
-  const breaks = [...source.matchAll(/\r\n/g)].map((match, index) => match.index + 1 - index)
-  const original = (at: number) => {
-    let lo = 0, hi = breaks.length
-    while (lo < hi) {
-      const middle = (lo + hi) >>> 1
-      if (breaks[middle] <= at) lo = middle + 1
-      else hi = middle
-    }
-    return at + lo
-  }
+  const original = createOriginalOffset(source)
   const positions = new WeakMap<Token, { start: number; end: number }>()
   const blocks: { token: Token; start: number; end: number }[] = []
   function findRange(raw: string, from: number, limit: number, projected: boolean) {

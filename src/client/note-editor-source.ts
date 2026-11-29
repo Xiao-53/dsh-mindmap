@@ -1,9 +1,45 @@
-import type { ChangeSet, EditorState } from '@codemirror/state'
+import { Annotation, StateField, type ChangeSet, type EditorState, type Transaction } from '@codemirror/state'
+import type { EditorView } from '@codemirror/view'
 import { lexNote } from '../shared/note-markdown.ts'
 import { isPlot } from '../shared/note-plot.ts'
 
 const newline = /\r\n|\r|\n/
 export const normalizeMarkdown = (source: string) => source.replace(/\r\n?/g, '\n')
+export type ControlledNoteChange = { source: NoteEditorSource; kind: 'sync' | 'history' | 'plot' | 'image' }
+export const exactNoteSource = Annotation.define<ControlledNoteChange>()
+const sourceCache = new WeakMap<Transaction, NoteEditorSource>()
+
+export function noteSourceAfter(transaction: Transaction): NoteEditorSource {
+  const controlled = transaction.annotation(exactNoteSource)
+  if (controlled) return controlled.source
+  let source = sourceCache.get(transaction)
+  if (!source) {
+    source = new NoteEditorSource(transaction.startState.field(noteSourceField).apply(transaction.changes))
+    sourceCache.set(transaction, source)
+  }
+  return source
+}
+
+export const noteSourceField: StateField<NoteEditorSource> = StateField.define({
+  create: state => new NoteEditorSource(state.doc.toString()),
+  update: (source, transaction) => transaction.docChanged || transaction.annotation(exactNoteSource) ? noteSourceAfter(transaction) : source,
+})
+
+export function publishExactNoteSource(
+  view: EditorView,
+  source: NoteEditorSource,
+  kind: ControlledNoteChange['kind'],
+  selection?: EditorState['selection'],
+) {
+  const current = view.state.field(noteSourceField)
+  view.dispatch({
+    changes: replaceNoteDocument(current.text, source.text),
+    selection,
+    annotations: exactNoteSource.of({ source, kind }),
+    userEvent: kind === 'history' ? 'input.history' : 'input.' + kind,
+    scrollIntoView: kind === 'history',
+  })
+}
 
 function countAtOrBefore(sorted: readonly number[], offset: number) {
   let low = 0, high = sorted.length

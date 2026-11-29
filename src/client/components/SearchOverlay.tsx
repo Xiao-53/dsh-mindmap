@@ -5,6 +5,7 @@ import type { SearchResult } from '../../shared/search.ts'
 import { trapFocus } from '../focus-management.ts'
 import { ToolIcon } from './ToolIcon.tsx'
 import { Icon } from './Icon.tsx'
+import { InlineRichText } from './InlineRichText.tsx'
 import { palette } from './NodeCard.tsx'
 import { viewPath } from '../navigation.ts'
 export function SearchOverlay({
@@ -70,10 +71,12 @@ export function SearchOverlay({
               <span className="search-result-icon" style={{ background: palette[snapshot.map.nodes.find(n => n.id === result.nodeId)!.category].wash, color: palette[snapshot.map.nodes.find(n => n.id === result.nodeId)!.category].color }}><Icon name={snapshot.map.nodes.find(n => n.id === result.nodeId)!.icon}/></span>
               <span>
                 <strong>
-                  {
-                    snapshot.map.nodes.find((n) => n.id === result.nodeId)
-                      ?.title
-                  }
+                  <InlineRichText
+                    text={
+                      snapshot.map.nodes.find((n) => n.id === result.nodeId)
+                        ?.title ?? ''
+                    }
+                  />
                 </strong>
                 <small>
                   {result.path

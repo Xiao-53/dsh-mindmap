@@ -1,4 +1,5 @@
 import type { KnowledgeMap, View } from '../../shared/map-types.ts'
+import { InlineRichText } from './InlineRichText.tsx'
 
 export interface NeighborItem {
   nodeId: string
@@ -42,7 +43,7 @@ export function NeighborPills({ map, view, nodeId, onSelect }: {
       <h4>{titles[role]}</h4>
       <div>{neighbors[role].map(item => <button key={item.nodeId} type="button" className="neighbor-pill"
         data-neighbor-node={item.nodeId} data-neighbor-role={role} title={item.label}
-        onClick={() => onSelect(item.nodeId)}>{item.title}</button>)}</div>
+        onClick={() => onSelect(item.nodeId)}><InlineRichText text={item.title} /></button>)}</div>
     </div>)}
   </section>
 }
