@@ -921,6 +921,11 @@
 .dsh-atlas[data-atlas-theme="dark"] .library-entry-line.is-selected {
   background: #242d30;
 }
+.dsh-atlas[data-atlas-theme="dark"] .library-entry.is-selected > .library-entry-line .library-row,
+.dsh-atlas[data-atlas-theme="dark"] .library-entry-line.is-selected > .library-row {
+  background: #28363c;
+  border-color: #496672;
+}
 
 .dsh-atlas[data-atlas-theme="dark"] .library-entry-line.is-drop-into,
 .dsh-atlas[data-atlas-theme="dark"] .library-folder-empty.library-drop-target,

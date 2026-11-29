@@ -620,16 +620,11 @@ export function pickPillAnchor(
     x1: r.x + r.width + PILL_CARD_MARGIN,
     y1: r.y + r.height + PILL_CARD_MARGIN,
   }))
-  const pillHalfHeight = (pillW: number) => {
-    const lines = Math.max(1, Math.ceil(estWidth / Math.max(24, pillW - 18)))
-    return (lines === 1 ? PILL_HEIGHT : lines * 14 + 8) / 2
-  }
+  const halfH = PILL_HEIGHT / 2
 
   if (!options) {
-    const pillW = clamp(estWidth + 18, 36, PILL_MAX_WIDTH)
-    const halfW = pillW / 2
-    const pillHalfH = pillHalfHeight(pillW)
-    const boxAt = (p: Point): Box => ({ x0: p.x - halfW, y0: p.y - pillHalfH, x1: p.x + halfW, y1: p.y + pillHalfH })
+    const halfW = clamp(estWidth + 18, 36, PILL_MAX_WIDTH) / 2
+    const boxAt = (p: Point): Box => ({ x0: p.x - halfW, y0: p.y - halfH, x1: p.x + halfW, y1: p.y + halfH })
     let pick: { point: Point; box: Box } | undefined
     let bestArea = Infinity
     for (const t of PILL_CANDIDATE_T) {
@@ -675,9 +670,8 @@ export function pickPillAnchor(
 
   const maxWidth = isShortHoriz || isTightHoriz ? clamp(spanX - 18, 54, PILL_MAX_WIDTH) : undefined
   const pillW = Math.min(clamp(estWidth + 18, 36, PILL_MAX_WIDTH), maxWidth ?? PILL_MAX_WIDTH)
-  const pillHalfH = pillHalfHeight(pillW)
   const halfW = pillW / 2
-  const boxAt = (p: Point): Box => ({ x0: p.x - halfW, y0: p.y - pillHalfH, x1: p.x + halfW, y1: p.y + pillHalfH })
+  const boxAt = (p: Point): Box => ({ x0: p.x - halfW, y0: p.y - halfH, x1: p.x + halfW, y1: p.y + halfH })
 
   const candidates: Point[] = []
   if (isShortHoriz || isTightHoriz) {
