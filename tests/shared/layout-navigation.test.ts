@@ -13,6 +13,8 @@ import { createConnections, edgeGeometry } from '../../src/shared/edge-geometry.
 import {
   NavigationTransition,
   fitCameraForView,
+  focusNodeCamera,
+  focusNodeReading,
   neighborFocusZoom,
   viewPath,
   nodeDestination,
@@ -908,4 +910,39 @@ test('014 SC-006/SC-007 20 节点满载重排瞬时完成且 10 次结果 100% �
       assert.deepEqual(relayoutView(big, 'root', mode, heights), baseline)
     }
   }
+})
+
+test('点击节点与关系胶囊：已在屏幕中央区域时不移动相机，偏出时仅最小平移拉回中央区域且保留缩放', () => {
+  const map = emptyMap()
+  map.nodes = ['left', 'mid', 'right'].map((id) => ({
+    id, title: id, summary: '', category: 'blue', icon: 'book',
+  }))
+  map.views[0].occurrences = map.nodes.map((n) => ({ nodeId: n.id }))
+  const viewLayout = {
+    viewId: 'root',
+    mode: 'vertical' as const,
+    nodes: [
+      { nodeId: 'left', x: 0, y: 200, width: 236, manual: false },
+      { nodeId: 'mid', x: 327, y: 200, width: 236, manual: false },
+      { nodeId: 'right', x: 750, y: 200, width: 236, manual: false },
+    ],
+    groups: [],
+  }
+  const layout = { schemaVersion: 2 as const, mapId: map.id, views: [viewLayout] }
+  const viewport = { width: 1000, height: 600 }
+  const inspectorWidth = 320 // 可视宽度 680，中央舒适区约 [170, 510]
+  const current = { x: 100, y: 40, zoom: 0.8 }
+  const reading = { ...initialReading('workspace-a', 's1', map), cameras: { root: current } }
+
+  // 1) mid 节点中心在 100 + (327 + 118) * 0.8 = 456，位于 [170, 510] 内，不应移动或改缩放
+  const stayReading = focusNodeReading(reading, 'root', 'mid', layout, {}, viewport, inspectorWidth)
+  assert.deepEqual(stayReading.cameras.root, current)
+  assert.equal(stayReading.selectedNodeId, 'mid')
+  assert.equal(stayReading.detailHidden, false)
+
+  // 2) right 节点中心在 100 + (750 + 118) * 0.8 = 794.4（被右侧面板/视野外遮挡），仅平移至 510，而非强行居中到 340
+  const shiftedRight = focusNodeCamera(current, viewLayout, {}, viewport, inspectorWidth, 'right')!
+  assert.equal(shiftedRight.zoom, 0.8)
+  assert.ok(Math.abs((shiftedRight.x + (750 + 118) * 0.8) - 510) < 1e-6)
+  assert.ok(shiftedRight.x > 340 - (750 + 118) * 0.8, '不应过度强行居中导致左侧其他节点被过多推离视野')
 })

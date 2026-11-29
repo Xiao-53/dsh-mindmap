@@ -92,6 +92,82 @@ export function neighborFocusZoom(
   const fitZoom = viewLayout ? fitCameraForView(viewLayout, heights, viewport, 'group').zoom : 1
   return Math.min(2.5, fitZoom + 0.1)
 }
+export function focusNodeCamera(
+  current: Camera | undefined,
+  viewLayout: ViewLayout | undefined,
+  heights: Heights,
+  viewport: { width: number; height: number },
+  inspectorWidth: number,
+  nodeId: string,
+): Camera | undefined {
+  const position = viewLayout?.nodes.find((n) => n.nodeId === nodeId)
+  if (!position || !viewLayout) return current
+  const visibleWidth =
+    viewport.width - inspectorWidth >= 180
+      ? viewport.width - inspectorWidth
+      : viewport.width
+  const usableHeight = Math.max(120, viewport.height - 64)
+  const base = current ?? fitCameraForView(viewLayout, heights, viewport, 'group')
+  const zoom = Math.max(0.02, Math.min(2.5, base.zoom))
+  const rawHeight = nodeHeight(heights, viewLayout.viewId, position.nodeId)
+  const nodeW = position.width * zoom
+  const nodeH = rawHeight * zoom
+  const centerX = base.x + (position.x + position.width / 2) * zoom
+  const centerY = base.y + (position.y + rawHeight / 2) * zoom
+
+  // 仅当目标节点不在可视画布中央舒适区时，以最小平移量将其带入该区域，避免强行居正导致邻近节点大量移出屏幕。
+  const minCenterX = Math.min(visibleWidth * 0.5, Math.max(visibleWidth * 0.25, nodeW / 2 + 16))
+  const maxCenterX = Math.max(visibleWidth * 0.5, Math.min(visibleWidth * 0.75, visibleWidth - nodeW / 2 - 16))
+  const minCenterY = Math.min(usableHeight * 0.5, Math.max(usableHeight * 0.24, nodeH / 2 + 16))
+  const maxCenterY = Math.max(usableHeight * 0.5, Math.min(usableHeight * 0.76, usableHeight - nodeH / 2 - 16))
+
+  const dx = centerX < minCenterX ? minCenterX - centerX : centerX > maxCenterX ? maxCenterX - centerX : 0
+  const dy = centerY < minCenterY ? minCenterY - centerY : centerY > maxCenterY ? maxCenterY - centerY : 0
+
+  if (dx === 0 && dy === 0 && current) return current
+  return {
+    zoom,
+    x: base.x + dx,
+    y: base.y + dy,
+  }
+}
+
+export function focusNodeReading(
+  state: ReadingState,
+  viewId: string,
+  nodeId: string,
+  layout: MapLayout | undefined,
+  heights: Heights,
+  viewport: { width: number; height: number },
+  inspectorWidth: number,
+): ReadingState {
+  const nextBase: ReadingState = {
+    ...state,
+    viewId,
+    selectedNodeId: nodeId,
+    detailHidden: false,
+    detailScroll: state.viewId === viewId && state.selectedNodeId === nodeId ? state.detailScroll : 0,
+    focusSource: nodeId,
+  }
+  const viewLayout = layout?.views.find((v) => v.viewId === viewId)
+  const nextCamera = focusNodeCamera(
+    state.cameras[viewId],
+    viewLayout,
+    heights,
+    viewport,
+    inspectorWidth,
+    nodeId,
+  )
+  if (!nextCamera || nextCamera === state.cameras[viewId]) return nextBase
+  return {
+    ...nextBase,
+    cameras: {
+      ...state.cameras,
+      [viewId]: nextCamera,
+    },
+  }
+}
+
 export function targetReading(
   state: ReadingState,
   viewId: string,

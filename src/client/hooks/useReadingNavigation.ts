@@ -13,9 +13,9 @@ import type { EditSession } from '../edit-session.ts'
 import { restoreFocus } from '../focus-management.ts'
 import { insertPending, type PendingInsertion } from '../insert-reference.ts'
 import {
+  focusNodeReading,
   historyReading,
   NavigationTransition,
-  neighborFocusZoom,
   recordReadingNavigation,
   targetReading,
   viewPath,
@@ -316,10 +316,7 @@ export function useReadingNavigation({
     const view = snapshot.map.views.find(v => v.id === reading.viewId)
     if (!view || !(view.centerNodeId === targetNodeId || view.occurrences.some(o => o.nodeId === targetNodeId))) return
     const viewport = rootRef.current?.querySelector('.content-area')?.getBoundingClientRect() ?? { width: 360, height: 500 }
-    const visibleWidth = viewport.width - inspectorWidth >= 180 ? viewport.width - inspectorWidth : viewport.width
-    const viewLayout = layout?.views.find(v => v.viewId === reading.viewId)
-    const zoom = neighborFocusZoom(viewLayout, heights, viewport)
-    const next = targetReading(reading, reading.viewId, targetNodeId, layout, heights, { width: visibleWidth, height: viewport.height }, zoom)
+    const next = focusNodeReading(reading, reading.viewId, targetNodeId, layout, heights, viewport, inspectorWidth)
     setReference(undefined)
     latestRef.current.reading = next
     actions.setReading(readingKeyValue, next)
