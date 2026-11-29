@@ -316,7 +316,7 @@ export function useReadingNavigation({
     const view = snapshot.map.views.find(v => v.id === reading.viewId)
     if (!view || !(view.centerNodeId === targetNodeId || view.occurrences.some(o => o.nodeId === targetNodeId))) return
     const viewport = rootRef.current?.querySelector('.content-area')?.getBoundingClientRect() ?? { width: 360, height: 500 }
-    const next = focusNodeReading(reading, reading.viewId, targetNodeId, layout, heights, viewport, inspectorWidth)
+    const next = focusNodeReading(reading, reading.viewId, targetNodeId, layout, heights, viewport, inspectorWidth, snapshot.map)
     setReference(undefined)
     latestRef.current.reading = next
     actions.setReading(readingKeyValue, next)

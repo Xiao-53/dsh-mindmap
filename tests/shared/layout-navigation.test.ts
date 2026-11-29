@@ -912,37 +912,84 @@ test('014 SC-006/SC-007 20 节点满载重排瞬时完成且 10 次结果 100% �
   }
 })
 
-test('点击节点与关系胶囊：已在屏幕中央区域时不移动相机，偏出时仅最小平移拉回中央区域且保留缩放', () => {
+test('点击节点与关系胶囊：语义重心居中、三档区间保护及宽垂直舒适区防抖', () => {
   const map = emptyMap()
-  map.nodes = ['left', 'mid', 'right'].map((id) => ({
+  map.nodes = ['left', 'mid', 'right', 'low', 'far'].map((id) => ({
     id, title: id, summary: '', category: 'blue', icon: 'book',
   }))
+  map.relations = [
+    { id: 'r1', fromNodeId: 'mid', toNodeId: 'right', type: 'dependency' },
+    { id: 'r2', fromNodeId: 'left', toNodeId: 'far', type: 'dependency' },
+  ]
   map.views[0].occurrences = map.nodes.map((n) => ({ nodeId: n.id }))
+  map.views[0].relationIds = ['r1', 'r2']
+  const heights = {
+    'root/left': 120,
+    'root/mid': 120,
+    'root/right': 120,
+    'root/low': 120,
+    'root/far': 120,
+  }
   const viewLayout = {
     viewId: 'root',
     mode: 'vertical' as const,
     nodes: [
       { nodeId: 'left', x: 0, y: 200, width: 236, manual: false },
-      { nodeId: 'mid', x: 327, y: 200, width: 236, manual: false },
-      { nodeId: 'right', x: 750, y: 200, width: 236, manual: false },
+      { nodeId: 'mid', x: 320, y: 200, width: 236, manual: false },
+      { nodeId: 'right', x: 620, y: 200, width: 236, manual: false },
+      { nodeId: 'low', x: 320, y: 425, width: 236, manual: false },
+      { nodeId: 'far', x: 1600, y: 200, width: 236, manual: false },
     ],
     groups: [],
   }
   const layout = { schemaVersion: 2 as const, mapId: map.id, views: [viewLayout] }
   const viewport = { width: 1000, height: 600 }
-  const inspectorWidth = 320 // 可视宽度 680，中央舒适区约 [170, 510]
+  const inspectorWidth = 320 // visibleWidth = 680，usableHeight = 536
   const current = { x: 100, y: 40, zoom: 0.8 }
   const reading = { ...initialReading('workspace-a', 's1', map), cameras: { root: current } }
 
-  // 1) mid 节点中心在 100 + (327 + 118) * 0.8 = 456，位于 [170, 510] 内，不应移动或改缩放
-  const stayReading = focusNodeReading(reading, 'root', 'mid', layout, {}, viewport, inspectorWidth)
+  // 1) low 节点无直连节点，水平中心 450.4 在 [170, 510]，垂直中心 40 + (425 + 60) * 0.8 = 428 在宽垂直舒适区 [64, 472] 内，应完全不动
+  const stayReading = focusNodeReading(reading, 'root', 'low', layout, heights, viewport, inspectorWidth, map)
   assert.deepEqual(stayReading.cameras.root, current)
-  assert.equal(stayReading.selectedNodeId, 'mid')
+  assert.equal(stayReading.selectedNodeId, 'low')
   assert.equal(stayReading.detailHidden, false)
 
-  // 2) right 节点中心在 100 + (750 + 118) * 0.8 = 794.4（被右侧面板/视野外遮挡），仅平移至 510，而非强行居中到 340
-  const shiftedRight = focusNodeCamera(current, viewLayout, {}, viewport, inspectorWidth, 'right')!
-  assert.equal(shiftedRight.zoom, 0.8)
-  assert.ok(Math.abs((shiftedRight.x + (750 + 118) * 0.8) - 510) < 1e-6)
-  assert.ok(shiftedRight.x > 340 - (750 + 118) * 0.8, '不应过度强行居中导致左侧其他节点被过多推离视野')
+  // 2) mid 本身在水平舒适区，但直接相连的 right 右边界 100 + 856 * 0.8 = 784.8 被右侧详情栏遮挡；
+  // 应平移把 mid + right 一并带入可见区，同时 Y 轴仍在舒适区内不上下跳动。
+  const shiftedMid = focusNodeReading(reading, 'root', 'mid', layout, heights, viewport, inspectorWidth, map).cameras.root!
+  assert.equal(shiftedMid.zoom, 0.8)
+  assert.equal(shiftedMid.y, current.y)
+  const midCenterX = shiftedMid.x + (320 + 118) * 0.8
+  const rightEdgeX = shiftedMid.x + (620 + 236) * 0.8
+  assert.ok(midCenterX >= 170 - 1e-6 && midCenterX <= 510 + 1e-6, '主节点 mid 必须位于水平舒适区内')
+  assert.ok(rightEdgeX <= 680 - 16 + 1e-6, '直接相连节点 right 不应被右侧详情栏遮挡')
+
+  // 3) 远处堆叠大量无关节点时，不应把主节点与直接相连节点挤出可见安全区
+  const crowdedLayout = {
+    viewId: 'root',
+    mode: 'vertical' as const,
+    nodes: [
+      { nodeId: 'a', x: 0, y: 200, width: 236, manual: false },
+      { nodeId: 'b', x: 300, y: 200, width: 236, manual: false },
+      ...Array.from({ length: 10 }, (_, i) => ({
+        nodeId: `other-${i}`,
+        x: 2400 + i * 260,
+        y: 200,
+        width: 236,
+        manual: false,
+      })),
+    ],
+    groups: [],
+  }
+  const shiftedCrowded = focusNodeCamera({ x: -500, y: 40, zoom: 0.8 }, crowdedLayout, {}, viewport, inspectorWidth, 'a', ['b'])!
+  const aLeft = shiftedCrowded.x + 0 * 0.8
+  const aCenter = shiftedCrowded.x + 118 * 0.8
+  const bRight = shiftedCrowded.x + (300 + 236) * 0.8
+  assert.ok(aCenter >= 170 - 1e-6 && aCenter <= 510 + 1e-6, '主节点 a 必须留在水平舒适区内')
+  assert.ok(aLeft >= 16 - 1e-6 && bRight <= 680 - 16 + 1e-6, '主节点与直接相连节点 b 均不应被远处无关节点挤出画布')
+
+  // 4) 当直接相连节点跨度超出整个可视宽度（left -> far）时，硬保点击节点 left 在舒适区内
+  const shiftedSpan = focusNodeCamera({ x: -900, y: 40, zoom: 0.8 }, viewLayout, heights, viewport, inspectorWidth, 'left', ['far'])!
+  const leftCenter = shiftedSpan.x + 118 * 0.8
+  assert.ok(leftCenter >= 170 - 1e-6 && leftCenter <= 510 + 1e-6, '邻域装不下时必须保底点击节点在舒适区内')
 })

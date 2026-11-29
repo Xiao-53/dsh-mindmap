@@ -92,6 +92,76 @@ export function neighborFocusZoom(
   const fitZoom = viewLayout ? fitCameraForView(viewLayout, heights, viewport, 'group').zoom : 1
   return Math.min(2.5, fitZoom + 0.1)
 }
+type Range = readonly [min: number, max: number]
+
+const FOCUS_SAFE_PAD = 16
+const FOCUS_COMFORT_X: Range = [0.25, 0.75]
+// 垂直方向遮挡远少于右侧详情栏，放宽舒适区以减少点击时的上下跳动。
+const FOCUS_COMFORT_Y: Range = [0.12, 0.88]
+const FOCUS_GROUP_COMFORT_X: Range = [0.12, 0.88]
+const FOCUS_GROUP_COMFORT_Y: Range = [0.08, 0.92]
+const FOCUS_TARGET_WEIGHT = 0.45
+const FOCUS_OTHER_WEIGHT = 0.22
+
+const clampValue = (value: number, [min, max]: Range) =>
+  Math.max(min, Math.min(max, value))
+
+const inRange = (value: number, [min, max]: Range) =>
+  value >= min - 1e-6 && value <= max + 1e-6
+
+function intersectRange(a: Range | undefined, b: Range): Range | undefined {
+  if (!a) return undefined
+  const min = Math.max(a[0], b[0])
+  const max = Math.min(a[1], b[1])
+  return min <= max ? [min, max] : undefined
+}
+
+function boxCameraRange(
+  worldMin: number,
+  worldMax: number,
+  screenMin: number,
+  screenMax: number,
+  zoom: number,
+): Range | undefined {
+  const min = screenMin - worldMin * zoom
+  const max = screenMax - worldMax * zoom
+  return min <= max ? [min, max] : undefined
+}
+
+function nodeComfortCameraRange(
+  worldCenter: number,
+  scaledSize: number,
+  viewportSize: number,
+  comfortRatio: Range,
+  zoom: number,
+): Range {
+  const half = viewportSize * 0.5
+  const minCenter = Math.min(half, Math.max(viewportSize * comfortRatio[0], scaledSize / 2 + FOCUS_SAFE_PAD))
+  const maxCenter = Math.max(half, Math.min(viewportSize * comfortRatio[1], viewportSize - scaledSize / 2 - FOCUS_SAFE_PAD))
+  return [minCenter - worldCenter * zoom, maxCenter - worldCenter * zoom]
+}
+
+function connectedNodesInView(
+  map: KnowledgeMap | undefined,
+  viewId: string,
+  nodeId: string,
+): Set<string> {
+  const result = new Set<string>()
+  if (!map) return result
+  const view = map.views.find((v) => v.id === viewId)
+  if (!view) return result
+  const relationIds = new Set(view.relationIds)
+  for (const relation of map.relations) {
+    if (!relationIds.has(relation.id)) continue
+    if (relation.fromNodeId === nodeId && relation.toNodeId !== nodeId) {
+      result.add(relation.toNodeId)
+    } else if (relation.toNodeId === nodeId && relation.fromNodeId !== nodeId) {
+      result.add(relation.fromNodeId)
+    }
+  }
+  return result
+}
+
 export function focusNodeCamera(
   current: Camera | undefined,
   viewLayout: ViewLayout | undefined,
@@ -99,6 +169,7 @@ export function focusNodeCamera(
   viewport: { width: number; height: number },
   inspectorWidth: number,
   nodeId: string,
+  connectedNodeIds?: Iterable<string>,
 ): Camera | undefined {
   const position = viewLayout?.nodes.find((n) => n.nodeId === nodeId)
   if (!position || !viewLayout) return current
@@ -109,26 +180,127 @@ export function focusNodeCamera(
   const usableHeight = Math.max(120, viewport.height - 64)
   const base = current ?? fitCameraForView(viewLayout, heights, viewport, 'group')
   const zoom = Math.max(0.02, Math.min(2.5, base.zoom))
-  const rawHeight = nodeHeight(heights, viewLayout.viewId, position.nodeId)
-  const nodeW = position.width * zoom
-  const nodeH = rawHeight * zoom
-  const centerX = base.x + (position.x + position.width / 2) * zoom
-  const centerY = base.y + (position.y + rawHeight / 2) * zoom
 
-  // 仅当目标节点不在可视画布中央舒适区时，以最小平移量将其带入该区域，避免强行居正导致邻近节点大量移出屏幕。
-  const minCenterX = Math.min(visibleWidth * 0.5, Math.max(visibleWidth * 0.25, nodeW / 2 + 16))
-  const maxCenterX = Math.max(visibleWidth * 0.5, Math.min(visibleWidth * 0.75, visibleWidth - nodeW / 2 - 16))
-  const minCenterY = Math.min(usableHeight * 0.5, Math.max(usableHeight * 0.24, nodeH / 2 + 16))
-  const maxCenterY = Math.max(usableHeight * 0.5, Math.min(usableHeight * 0.76, usableHeight - nodeH / 2 - 16))
+  const boxes = viewLayout.nodes.map((node) => {
+    const h = nodeHeight(heights, viewLayout.viewId, node.nodeId)
+    return {
+      nodeId: node.nodeId,
+      x1: node.x,
+      x2: node.x + node.width,
+      y1: node.y,
+      y2: node.y + h,
+      cx: node.x + node.width / 2,
+      cy: node.y + h / 2,
+      w: node.width,
+      h,
+    }
+  })
+  const target = boxes.find((b) => b.nodeId === nodeId)!
+  const connectedSet = new Set(connectedNodeIds ?? [])
+  connectedSet.delete(nodeId)
+  const groupBoxes = boxes.filter((b) => b.nodeId === nodeId || connectedSet.has(b.nodeId))
+  const otherBoxes = boxes.filter((b) => b.nodeId !== nodeId && !connectedSet.has(b.nodeId))
 
-  const dx = centerX < minCenterX ? minCenterX - centerX : centerX > maxCenterX ? maxCenterX - centerX : 0
-  const dy = centerY < minCenterY ? minCenterY - centerY : centerY > maxCenterY ? maxCenterY - centerY : 0
+  let groupMinX = target.x1
+  let groupMaxX = target.x2
+  let groupMinY = target.y1
+  let groupMaxY = target.y2
+  for (const box of groupBoxes) {
+    groupMinX = Math.min(groupMinX, box.x1)
+    groupMaxX = Math.max(groupMaxX, box.x2)
+    groupMinY = Math.min(groupMinY, box.y1)
+    groupMaxY = Math.max(groupMaxY, box.y2)
+  }
 
-  if (dx === 0 && dy === 0 && current) return current
+  // 1) 三档单轴相机可行区间：邻域舒适框 -> 邻域安全可视框 -> 主节点舒适区硬底线。
+  const targetRangeX = nodeComfortCameraRange(target.cx, target.w * zoom, visibleWidth, FOCUS_COMFORT_X, zoom)
+  const targetRangeY = nodeComfortCameraRange(target.cy, target.h * zoom, usableHeight, FOCUS_COMFORT_Y, zoom)
+
+  const safeMinX = Math.min(visibleWidth * 0.5, FOCUS_SAFE_PAD)
+  const safeMaxX = Math.max(visibleWidth * 0.5, visibleWidth - FOCUS_SAFE_PAD)
+  const safeMinY = Math.min(usableHeight * 0.5, FOCUS_SAFE_PAD)
+  const safeMaxY = Math.max(usableHeight * 0.5, usableHeight - FOCUS_SAFE_PAD)
+
+  const groupComfortMinX = Math.max(safeMinX, visibleWidth * FOCUS_GROUP_COMFORT_X[0])
+  const groupComfortMaxX = Math.min(safeMaxX, visibleWidth * FOCUS_GROUP_COMFORT_X[1])
+  const groupComfortMinY = Math.max(safeMinY, usableHeight * FOCUS_GROUP_COMFORT_Y[0])
+  const groupComfortMaxY = Math.min(safeMaxY, usableHeight * FOCUS_GROUP_COMFORT_Y[1])
+
+  const groupComfortRangeX = intersectRange(
+    boxCameraRange(groupMinX, groupMaxX, groupComfortMinX, groupComfortMaxX, zoom),
+    targetRangeX,
+  )
+  const groupSafeRangeX = intersectRange(
+    boxCameraRange(groupMinX, groupMaxX, safeMinX, safeMaxX, zoom),
+    targetRangeX,
+  )
+  const groupComfortRangeY = intersectRange(
+    boxCameraRange(groupMinY, groupMaxY, groupComfortMinY, groupComfortMaxY, zoom),
+    targetRangeY,
+  )
+  const groupSafeRangeY = intersectRange(
+    boxCameraRange(groupMinY, groupMaxY, safeMinY, safeMaxY, zoom),
+    targetRangeY,
+  )
+
+  // 滞回防抖：只要主节点在舒适区且可容纳的直接相连节点都在安全可视区内，该轴保持不动。
+  const stayRangeX = groupSafeRangeX ?? targetRangeX
+  const stayRangeY = groupSafeRangeY ?? targetRangeY
+  const moveRangeX = groupComfortRangeX ?? groupSafeRangeX ?? targetRangeX
+  const moveRangeY = groupComfortRangeY ?? groupSafeRangeY ?? targetRangeY
+
+  // 2) 语义重心：主节点与直接相连邻域包围盒中心混合，再按距离衰减融合周边无关节点。
+  const hasConnected = groupBoxes.length > 1
+  const groupCenterX = hasConnected
+    ? target.cx * FOCUS_TARGET_WEIGHT + ((groupMinX + groupMaxX) / 2) * (1 - FOCUS_TARGET_WEIGHT)
+    : target.cx
+  const groupCenterY = hasConnected
+    ? target.cy * FOCUS_TARGET_WEIGHT + ((groupMinY + groupMaxY) / 2) * (1 - FOCUS_TARGET_WEIGHT)
+    : target.cy
+
+  let otherCenterX = groupCenterX
+  let otherCenterY = groupCenterY
+  if (otherBoxes.length > 0) {
+    const decayRadius = Math.max(240, Math.max(visibleWidth, usableHeight) / (2 * zoom))
+    const decaySq = decayRadius * decayRadius
+    let sumW = 0
+    let sumX = 0
+    let sumY = 0
+    for (const box of otherBoxes) {
+      const dx = box.cx - target.cx
+      const dy = box.cy - target.cy
+      const w = 1 / (1 + (dx * dx + dy * dy) / decaySq)
+      sumW += w
+      sumX += box.cx * w
+      sumY += box.cy * w
+    }
+    if (sumW > 0) {
+      const rawOtherX = sumX / sumW
+      const rawOtherY = sumY / sumW
+      const maxPullX = (visibleWidth * 0.5) / zoom
+      const maxPullY = (usableHeight * 0.5) / zoom
+      otherCenterX = groupCenterX + clampValue(rawOtherX - groupCenterX, [-maxPullX, maxPullX])
+      otherCenterY = groupCenterY + clampValue(rawOtherY - groupCenterY, [-maxPullY, maxPullY])
+    }
+  }
+
+  // 当邻域本身已超出安全可视区时，不再让无关节点抢占画布空间。
+  const alphaX = otherBoxes.length > 0 && groupSafeRangeX ? FOCUS_OTHER_WEIGHT : 0
+  const alphaY = otherBoxes.length > 0 && groupSafeRangeY ? FOCUS_OTHER_WEIGHT : 0
+  const focusWorldX = groupCenterX * (1 - alphaX) + otherCenterX * alphaX
+  const focusWorldY = groupCenterY * (1 - alphaY) + otherCenterY * alphaY
+
+  const idealX = visibleWidth * 0.5 - focusWorldX * zoom
+  const idealY = usableHeight * 0.5 - focusWorldY * zoom
+
+  const nextX = inRange(base.x, stayRangeX) ? base.x : clampValue(idealX, moveRangeX)
+  const nextY = inRange(base.y, stayRangeY) ? base.y : clampValue(idealY, moveRangeY)
+
+  if (nextX === base.x && nextY === base.y && zoom === base.zoom && current) return current
   return {
     zoom,
-    x: base.x + dx,
-    y: base.y + dy,
+    x: nextX,
+    y: nextY,
   }
 }
 
@@ -140,6 +312,7 @@ export function focusNodeReading(
   heights: Heights,
   viewport: { width: number; height: number },
   inspectorWidth: number,
+  map?: KnowledgeMap,
 ): ReadingState {
   const nextBase: ReadingState = {
     ...state,
@@ -157,6 +330,7 @@ export function focusNodeReading(
     viewport,
     inspectorWidth,
     nodeId,
+    connectedNodesInView(map, viewId, nodeId),
   )
   if (!nextCamera || nextCamera === state.cameras[viewId]) return nextBase
   return {
