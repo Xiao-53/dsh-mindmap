@@ -1,3 +1,15 @@
+# 正式版本 v0.4.8
+
+2026-12-01，按用户要求构建并打包正式版本 `v0.4.8`。该版本在 `v0.4.7` 基础上整合 `016`–`017` 与 `0.4.8-preview.1`–`0.4.8-preview.5` 的全部演进：
+- **高速无感保存与异常自动恢复（016）**：服务端读取并发化与有界缓存（`VerifiedSnapshotEntry` / `MemoryReceiptEntry`）、单文件（`layout.json` 与既有 `notes/<id>.md`）快速条件写零 `.transactions/` 堆积与零回声刷新；同图编辑/拖拽同步响应与后台保存、空标题拦截、`discardLatest` 与 `recoverMap`（合法未完结锁自动自愈、异常锁定单按钮确认解锁）。
+- **新版分层约束 Skill 与确定性软告警闭环（017）**：重构 `src/server/prompts/SKILL.md`（frontmatter `description <= 450` 字符并在前 220 字符完整覆盖核心能力与 5 类题材，前置 6 类题材积木、四组张力裁决、236px/91px 物理启发式、正文 L1–L3 梯度、`dsh-plot` 二分边界与软告警处置规则），经 `src/server/prompts/authoring.ts` 与 DSH `/mindmap`、独立 stdio MCP 双通路 100% 同源复用；`atlas_create`、`atlas_preview`、`atlas_apply` 接入 `P0`/`P1`/`P2` 9 项非阻塞软告警与 12 条上限截断（`P0` 全保留），并新增离线体检脚本 `scripts/eval-mindmap.mjs` 与评测基准。
+- **连线胶囊行内富文本与 KaTeX 公式渲染**：画布连线关系胶囊与质量宽度估算统一支持行内 Markdown 与行内 LaTeX（KaTeX）公式渲染与自适应明暗样式。
+- **工具层结构拦截与落盘回执**：`atlas_create` / `atlas_preview` / `atlas_apply` 新增未绑定非根子图硬拦截（一次定位全部悬空子图）、非法 `notes/` 目标聚合诊断（含视图/分组 ID 误用提示）及正文文件落盘回执。
+
+正式安装包已通过 Host 和 Client 类型检查（`npm.cmd run typecheck`）、7 组核心单测与集成测试（`tests/shared/map-quality.test.ts`、`tests/shared/dsl-and-drafts.test.ts`、`tests/integration/host-contract.test.ts`、`tests/integration/atlas-tools-internal.test.ts`、`tests/integration/mcp-server.test.ts`、`tests/integration/transaction.test.ts`、`tests/integration/map-files.test.ts`，57/57 通过）及本地构建打包（`npm.cmd run pack:plugin`）。`dist/releases/xiao-53-dsh-mindmap-0.4.8.tgz` SHA-256 为 `C545D6DF3394E95E04AC1181DBC0C4D9C38C162CDC98ABD868D0B22F3F1EDDC5`。DSH 桌面真机、离线 HTML 与真实模型 T01–T12 评测人工验收待执行；本轮未运行全库其余 UI/历史测试与浏览器 E2E 检查。
+
+[GitHub Release 与安装包](https://github.com/Xiao-53/dsh-mindmap/releases/tag/v0.4.8)
+
 # 开发候选 0.4.8-preview.2
 
 2026-12-01，完成 017（[新版导图生成 Skill 分级约束与工具层确定性软告警闭环](../../specs/017-skill-constraint-sensors/spec.md)）全部代码、测试与离线评测基准实现：
