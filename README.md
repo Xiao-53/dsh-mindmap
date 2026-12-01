@@ -80,7 +80,7 @@ dsh plugin --profile <当前profile> add <安装包绝对路径>/xiao-53-dsh-min
 
 ## 当前状态
 
-当前正式版本为 **0.4.8**。查看 [v0.4.8 发布与安装包](https://github.com/Xiao-53/dsh-mindmap/releases/tag/v0.4.8)（历史版本：[v0.4.7](https://github.com/Xiao-53/dsh-mindmap/releases/tag/v0.4.7)、已验收版本：[v0.4.6](https://github.com/Xiao-53/dsh-mindmap/releases/tag/v0.4.6)）。
+当前正式版本为 **0.4.8**。查看 [v0.4.8 发布与安装包](https://github.com/Xiao-53/dsh-mindmap/releases/tag/v0.4.8)。
 
 ## 许可证
 
