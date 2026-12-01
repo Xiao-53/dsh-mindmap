@@ -94,7 +94,7 @@ src/
 │   │   └── useLibraryCatalog.ts         # 暴露目录级 recoverMap 动作，恢复后自动刷新目录列表
 │   └── components/
 │       ├── SaveStatus.tsx               # 按 (status, errorCode) 动态呈现有效处理方案（重试 / 应用到最新版 / 安全恢复 / 受控解锁 / 复制内容 / 放弃重载）
-│       ├── NoteInspector.tsx            # “完成”按钮非阻塞退出编辑态；标题为空时原地提供“恢复原标题”快捷出口
+│       ├── NoteInspector.tsx            # “完成”按钮非阻塞退出编辑态；标题为空时保持编辑态并弹出禁止空命名提示
 │       └── MapLibrary.tsx               # diagnostics 的 recovery_required 项行内提供“安全恢复”按钮；回收站删除遇锁引导先解锁
 
 tests/
@@ -102,6 +102,7 @@ tests/
     ├── atlas-tools-internal.test.ts     # 扩充单文件快速路径计数、内存回执、多文件回滚、applyOntoLatest 冲突合并测试
     ├── transaction.test.ts              # 扩充 recoverMap（safe 回退/收尾/孤立锁/损坏降级 + force_unlock）测试
     ├── map-files.test.ts                # 扩充并发 readSnapshot、轻量 verify 复核与 ifNoneMatch 条件读取测试
+    ├── refresh.test.ts                  # 扩充自身保存回声跳过与外部修改穿透刷新测试
     └── dom.test.ts                      # 扩充同图非阻塞点击、零弹窗死循环、SaveStatus 分场景按钮与 MapLibrary 安全恢复入口测试
 ```
 
