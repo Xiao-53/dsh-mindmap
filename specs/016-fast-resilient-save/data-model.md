@@ -2,7 +2,7 @@
 
 **Feature**: `016-fast-resilient-save` | **Date**: 2026-12-01
 
-本特性不修改磁盘正式存储格式（`map.json`、`layout.json`、`notes/*.md`、`assets/*.image.json`、`library.json` 保持完全兼容），重点定义进程内缓存结构、客户端保存健康状态机、冲突净差异合并模型以及异常恢复结果模型。
+本特性不修改磁盘正式存储格式（`map.json`、`layout.json`、`notes/*.md`、`assets/*.image.json`、`library.json` 保持完全兼容），重点定义服务端进程内缓存结构、客户端精简保存健康状态机以及中断恢复结果模型。
 
 ---
 
@@ -21,7 +21,7 @@
 
 - **容量上限**：LRU 上限 `16` 张导图。
 - **有效性校验规则**：复用前必须并发执行全部 `snapshot.files` 的 `port.verify(path, mapId, isAsset)`（确认 `version` 与 `identity` 逐一相等），并确认 `.transactions/active.json`、`.transactions/purge.json` 仍不存在（若 `layoutAbsent` 为真还需确认 `layout.json` 仍不存在）。任一项不匹配立即失效并回退完整 `readSnapshot`。
-- **主动淘汰时机**：`purge`、`rename`、`cleanupCreate`、`cleanupOrphanAssets`、`recoverMap` 或任意写冲突/错误时立即失效。
+- **主动淘汰时机**：`purge`、`rename`、`cleanupCreate`、`cleanupOrphanAssets`、`migrateLegacy`、`recoverMap` 或任意写冲突/错误时立即失效。
 
 ### 1.2 MemoryReceiptEntry（单文件快速路径进程内回执）
 
@@ -41,17 +41,17 @@
 
 ## 2. 客户端编辑与保存状态机（`EditSession`）
 
-### 2.1 状态枚举与可操作性矩阵
+### 2.1 状态枚举与最小有效既有动作矩阵
 
-| 状态 (`status`) | 触发条件 | `save(retry)` 行为 | 界面主处理方案 | 允许同图浏览 |
+| 状态 (`status`) | 细分 `errorCode` | `save(retry)` 行为 | 界面呈现的既有有效动作 | 允许同图浏览 |
 | --- | --- | --- | --- | --- |
-| `clean` | 本地与已保存基线完全一致 | 无操作 | 正常“已保存” | 是 |
-| `dirty` | 有待落盘净差异或输入草稿 | 发起后台保存 | 自动保存 / “保存修改” | 是 |
-| `saving` | 存在在途保存请求 | 复用在途 Promise | 顶栏短暂转圈，不阻断图内点击 | 是 |
-| `failed` | 暂时性失败、只读会话（`permission_denied`）、回执不明或已回退 | `retry=true` 时真实重发（不再卡死） | **重试保存**、复制本地内容、放弃并重载 | 是（不反复弹窗） |
-| `conflict` | 版本冲突、操作冲突、工作区变化或导图已删（按 `errorCode` 细分） | 不静默覆盖；由显式动作解除 | 若为 `version_conflict`/`operation_conflict`：**应用我的修改到最新版**、复制本地内容、放弃并重载；若为 `workspace_changed`/`map_deleted`：复制本地内容、放弃并返回 | 是（不反复弹窗） |
-| `recovery_required` | 磁盘存在未完结保存锁定 `.transactions/active.json` | 引导先恢复 | **安全恢复导图**（必要时二次确认解除锁定）、复制本地内容 | 是（若已有工作副本） |
-| `readonly` | 磁盘图片资源缺失导致降级只读 | 禁止写入 | 说明缺失资源、提供“重新读取” | 是 |
+| `clean` | `''` | 无操作 | “已保存” | 是 |
+| `dirty` | `''` | 发起后台保存 | 自动保存 / “保存修改” | 是 |
+| `saving` | `''` | 复用在途 Promise | 顶栏短暂转圈，不阻断图内点击 | 是 |
+| `failed` | `storage_failure` / `permission_denied` / `session_unavailable` / `failed_rolled_back` 等 | `retry=true` 时真实重发（不再卡死） | **重试保存**、**放弃并重载** | 是（不反复弹窗） |
+| `conflict` | `version_conflict` / `operation_conflict` / `workspace_changed` / `map_deleted` | 不静默覆盖（隐藏“重试保存”） | **放弃并重载**（或导图已删/工作区变化时“放弃并返回”）；离开弹窗保留“保留并取消离开” | 是（不反复弹窗） |
+| `recovery_required` | `recovery_required` | 可写会话自动先跑一次 `recoverMap('safe')`；仅在返回 `manual_unlock_required` 时停留此态 | 损坏锁定兜底：**解除异常锁定（保留当前磁盘内容）**；只读会话仅提示切回可写会话 | 是（若已有工作副本） |
+| `readonly` | `resource_unavailable` | 禁止写入 | 说明缺失图片资源、提供**重新读取** | 是 |
 
 ### 2.2 关键状态迁移规则
 
@@ -60,24 +60,13 @@ clean ──(编辑/拖拽)──▶ dirty ──(自动/手动保存)──▶ 
 saving ──(成功且无新差异)──▶ clean
 saving ──(成功但期间有新编辑)──▶ saving (续跑下一净差异)
 saving ──(暂时错误/只读会话/回退)──▶ failed ──(点击“重试保存”)──▶ saving
-saving ──(version_conflict/operation_conflict)──▶ conflict
-  ├──(点击“应用我的修改到最新版”)──▶ rebase onto latest ──▶ saving
+saving ──(version_conflict/operation_conflict/workspace_changed/map_deleted)──▶ conflict
   └──(点击“放弃并重载”)──▶ clean
-saving / read / discardLatest ──(recovery_required)──▶ recovery_required
-  └──(点击“安全恢复导图”成功)──▶ clean（无本地草稿）或 dirty（保留本地草稿供继续保存）
+read / saving ──(recovery_required)──▶ 自动尝试 recoverMap('safe')
+  ├──(成功 rolled_back / finalized / unlocked)──▶ clean 或继续 saving
+  └──(manual_unlock_required / 只读会话)──▶ recovery_required ──(确认“解除异常锁定”)──▶ clean
 任意异常态 ──(点击“放弃并重载”且磁盘可读)──▶ clean（强制清空 pending/draft/error）
 ```
-
-### 2.3 本地未保存净差异（Rebase Delta）模型
-
-当用户在 `conflict` 状态下显式点击“应用我的修改到最新版”时，系统从 `(baseline, working, draft)` 提取本次目标净差异并校验：
-
-- **节点详情净差异列表**：
-  - 仅包含 `working`（合并已校验 `draft`）与 `baseline` 相比 `title`、`summary` 或 `notes[nodeId]` 实际发生变化的 `nodeId` 集合，连同 `pool` 中被引用的未落盘图片。
-  - **校验规则**：每个目标 `nodeId` 必须仍存在于最新磁盘 `latest.map.nodes` 中；若任一目标节点已被外部删除，拒绝盲目应用，保持 `conflict` 状态并提示用户先复制本地文本备份后放弃重载。
-- **视图布局净差异列表**：
-  - 仅包含 `this.touched` 集合内的 `viewId`。
-  - **合并规则**：若目标 `viewId` 仍存在于 `latest.map.views`，基于 `latest` 该视图最新的 `occurrences` 与 `groups` 构造合并布局：对于仍在视图中的节点，仅覆写用户在本次会话中相对 `baseline`/`origin` 实际改动过位置或手动标记的节点坐标（以及明确切换过的 `mode`），新增的外部节点保留其默认/磁盘布局，已删除的外部节点自动剔除。若目标 `viewId` 已被外部删除，则跳过或提示用户。
 
 ---
 
@@ -89,20 +78,18 @@ saving / read / discardLatest ──(recovery_required)──▶ recovery_requir
 | `message` | `string` | 面向用户的中文简明说明 |
 | `snapshot` | `MapSnapshot \| undefined` | 恢复成功后返回的最新可读快照（`omitResources: true`） |
 | `affectedPaths` | `string[] \| undefined` | 当 `outcome === 'manual_unlock_required'` 时列出的涉及相对路径 |
-| `canForceUnlock` | `boolean \| undefined` | 是否允许用户二次确认执行受控解除锁定（不删除正式内容文件） |
+| `canForceUnlock` | `boolean \| undefined` | 是否允许用户确认执行受控解除锁定（不删除正式内容文件） |
 | `purgePending` | `boolean \| undefined` | 若导图存在未完成的永久删除清单 `.transactions/purge.json`，提示在回收站继续删除 |
 
 ### 恢复判定规则
 
-1. **标准事务锁（`Transactions` 格式）**：
-   - 优先调用 `Transactions.recover()`：
-     - `state === 'prepared'` 且文件前后镜像匹配 → 自动回退并删除 `active.json` → `outcome: 'rolled_back'`；
-     - `state === 'committed'` 且文件终态匹配 → 补写回执并删除 `active.json` → `outcome: 'finalized'`；
-     - 外部修改导致校验不匹配或 `active.json` JSON 损坏 → 不修改任何正式文件，返回 `outcome: 'manual_unlock_required'`、`affectedPaths`、`canForceUnlock: true`。
-2. **孤立的 `purge` 或 `create-cleanup` 锁**：
-   - 因 `recoverMap` 运行在 `serializeMap(wsKey + '\0' + mapId)` 串行锁内，可确定当前进程无在途删除/清理任务；安全删除陈旧 `active.json`：
-     - 若存在 `.transactions/purge.json` → 返回 `outcome: 'unlocked', purgePending: true`；
-     - 否则尝试读取快照 → 返回 `outcome: 'unlocked', snapshot`。
-3. **强制受控解锁（`mode: 'force_unlock'`）**：
-   - 仅删除 `.transactions/active.json`（使用 `txPort.remove(active, version)`），绝不删除或修改 `map.json`、`layout.json`、`notes/*.md` 或 `assets/*`；
-   - 随后尝试读取快照（允许图片资源降级只读），返回 `outcome: 'unlocked', snapshot`（若 `map.json` 本身损坏则返回可读诊断信息，不再报锁死错误）。
+1. **自动无损恢复（`mode: 'safe'`）**：
+   - 检查 `.transactions/active.json`：
+     - 缺席 → 返回 `already_clean` + 最新 `snapshot`；
+     - 合法 `Transactions` 日志 → 调用 `Transactions.recover()`：`prepared` 自动回退返回 `rolled_back`，`committed` 自动补写回执清锁返回 `finalized`；
+     - 孤立的 `kind: 'purge'` / `'create-cleanup'` 锁 → 因位于 `serializeMap` 串行队列内确认无在途任务，直接移除陈旧锁返回 `unlocked`（若存在 `.transactions/purge.json` 则 `purgePending: true`）；
+     - 日志 JSON 损坏或外部修改冲突导致无法自动回退 → 绝不修改任何正式文件，返回 `manual_unlock_required`、`affectedPaths`、`canForceUnlock: true`。
+2. **损坏锁定兜底解锁（`mode: 'force_unlock'`）**：
+   - 仅在用户确认点击“解除异常锁定”后执行；
+   - 严格只按版本删除 `.transactions/active.json`（绝不删改 `map.json`、`layout.json`、`notes/*.md` 或 `assets/*`）；
+   - 随后以 `allowResourceErrors: true` 尝试读取导图，返回 `outcome: 'unlocked'` 与最新 `snapshot`。

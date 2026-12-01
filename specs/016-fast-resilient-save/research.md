@@ -20,7 +20,7 @@
 
 ## 2. 现状“导图废掉 / 无法恢复”死锁根因调研
 
-1. **`Transactions.recover()` 无任何用户或 RPC 入口**：只在 `tx.commit()` 自身 `catch` 中调用；一旦进程崩溃或回退失败残留 `.transactions/active.json`，`readSnapshot`、`listMapHeaders`、`commitEdit`、`editStatus`、`purgeMap` 全部拒绝并返回 `recovery_required`，导图陷入永久死锁。
+1. **`Transactions.recover()` 仅在 `commit()` 自身 `catch` 中调用，中断残留锁永久无解**：一旦进程崩溃或回退失败残留 `.transactions/active.json`，`readSnapshot`、`listMapHeaders`、`commitEdit`、`editStatus`、`purgeMap` 全部拒绝并返回 `recovery_required`，导图陷入永久死锁。
 2. **冲突与待恢复态下“重试保存”是空操作**：`EditSession` 将 `conflict`、`recovery_required`、`readonly` 全部归为 `paused(status)`，`save(true)` 首行直接 `return`，弹窗和顶栏里的“重试保存”按钮点击后毫无反应。
 3. **`discardLatest()` 在 `pending` 查回执报错时拒绝放弃**：若 `editStatus` 抛出非 `version_conflict` 错误（如 `recovery_required` 或 `operation_conflict`），用户连“放弃本地修改并重载”都无法执行。
 4. **异常态下图内点击死循环弹窗**：每次点击画布或关闭面板都触发 `doc.guard()`，不断弹出同一“修改尚未保存”模态框。
@@ -49,42 +49,41 @@
 - **Rationale**: DSH 原生 `writeText` 底层已是 staging + `fsync` + `ReplaceFileW`/`link` 单文件原子写入，单文件改动叠写 3 次 `active.json` + 1 次 `result.json` 既无法提供更高的单文件原子性，又会带来 4~5 倍硬件 `fsync` 延迟和无限堆积的 `.transactions/<uuid>/` 垃圾目录。
 - **Alternatives considered**:
   - *所有编辑一律取消事务*：拒绝，违反宪章 III“多文件变更必须具备完整校验、提交和失败恢复能力”。
-  - *单文件也继续落盘 `result.json`*：拒绝，高频拖拽仍会产生 2 倍 `fsync` 与无限目录堆积；内存回执足以覆盖同进程回包丢失场景，跨进程极端重启退化为清晰可解的版本冲突。
+  - *单文件也继续落盘 `result.json`*：拒绝，高频拖拽仍会产生 2 倍 `fsync` 与无限目录堆积；内存回执足以覆盖同进程回包丢失场景。
 
 ### 决策 3：消除自身保存回声的精确机制（`ifNoneMatch` 轻量条件读取 + 移除 `.transactions` 监听）
 
 - **Decision**:
   1. `watchPaths()` 移除 `${base}/.transactions` 目录监听，只监听地图目录与内容/资源子目录，避免内部事务锁文件变动反复唤醒客户端。
   2. `op: 'read'` 新增可选参数 `ifNoneMatch?: string`：由 `host.watch` 触发的自动刷新携带当前已知 `baseline.fingerprint`；服务端经并发 `stat` 核对指纹未变化时直接返回 `{ notModified: true, fingerprint }`，客户端零状态变更、零 `setLoading` 闪烁；若确实有外部 AI 或编辑器改动，立即返回完整新快照。
-- **Rationale**: 相比基于时间窗口（如“保存后 300ms 忽略监听”）的启发式屏蔽，`ifNoneMatch` 既彻底消除自身保存导致的整图重读和画面闪烁，又保证 100% 不漏检紧随其后的真实外部更新。
+- **Rationale**: 相比基于时间窗口的启发式屏蔽，`ifNoneMatch` 既彻底消除自身保存导致的整图重读和画面闪烁，又保证 100% 不漏检紧随其后的真实外部更新。
 - **Alternatives considered**:
-  - *保存后静默屏蔽 watcher 300ms*：拒绝，若外部 AI 在 300ms 窗口内落盘可能漏刷。
+  - *保存后静默屏蔽 watcher 300ms*：拒绝，若外部 AI 在窗口内落盘可能漏刷。
 
 ### 决策 4：同图非阻塞交互与跨图离开保护分层
 
 - **Decision**:
   1. 将 `AtlasPane` 中的拦截点明确分为两层：
-     - **同图内轻量交互（非阻塞）**：点击节点、打开/关闭详情、双击进入子图、点击关联胶囊、点空白取消选中、点“完成”退出编辑态、按 `Esc`、面包屑/搜索同图跳转。若当前存在合法草稿，先同步 `finishInput()` 入 `working` 并触发后台 `save()`，立即执行 UI 动作，不 `await flush()`；仅当标题为空（非法草稿）且用户点“完成”时直接弹出提示禁止空命名并保持编辑态（不新增额外恢复按钮）。
+     - **同图内轻量交互（非阻塞）**：点击节点、打开/关闭详情、双击进入子图、点击关联胶囊、点空白取消选中、点“完成”退出编辑态、按 `Esc`、面包屑/搜索同图跳转。若当前存在合法草稿，先同步 `finishInput()` 入 `working` 并触发后台 `save()`，立即执行 UI 动作，不 `await flush()`；若标题为空点“完成”，直接弹出明确提示禁止空命名并停留在编辑态（不新增多余按钮）。
      - **跨图/强一致性动作（保留 `doc.guard`）**：返回全部导图、切换其他导图、关闭页签、导出离线 HTML（导出前先 `flush()` 保证导出反映最新编辑）。
   2. 在 `useViewportLayout` 中将节点高度测量的依赖从 `snapshot?.fingerprint` 收敛为结构与节点文本签名（纯坐标变动不触发 `measureNodes`）；在 `AtlasPane` 中将详情抽屉动效依赖移除 `snapshot?.fingerprint`。
 - **Rationale**: 恢复 `0.3.12` 式的流畅操作手感，且由于 `EditSession.working` 始终是同图渲染的单一内存事实来源，切换节点后内容与位置均保持最新、30 步撤销/重做照常生效。
-- **Alternatives considered**:
-  - *保留所有点击的 `doc.guard()`，只优化后端*：拒绝，即便后端降到 80~150ms，点击仍有明显迟滞，且一旦遇保存失败又会回到每点一下就弹窗的死循环。
 
-### 决策 5：可执行异常处理 + 冲突“显式合并应用到最新版” + 用户侧安全恢复/解锁闭环
+### 决策 5：最小化异常恢复闭环（复用既有按钮 + 自动无损恢复优先 + 损坏单点兜底解锁）
 
 - **Decision**:
-  1. **新增服务端 `op: 'recoverMap'`**（`src/server/recover-map.ts`，串行在 `serializeMap(wsKey + '\0' + mapId)` 队列上）：
-     - `mode: 'safe'`：检查 `.transactions/active.json`；若是标准事务日志则调用 `Transactions.recover()` 自动完成回退（`prepared`）或收尾（`committed`）；若是孤立的 `purge`/`create-cleanup` 锁则在串行队列确认无在途任务后移除陈旧锁；若日志损坏或磁盘文件已被外部二次改动无法自动回退，不删任何正式文件，返回 `outcome: 'manual_unlock_required'`、具体原因与受影响路径列表。
-     - `mode: 'force_unlock'`：仅在用户明确二次确认后执行，严格只按版本删除 `.transactions/active.json`（绝不动 `map.json`/`layout.json`/`notes/*.md`/`assets/*`），随后以 `allowResourceErrors = true` 尝试读取导图返回可用快照。
-  2. **客户端 `EditSession` 新增两项核心解困能力**：
-     - `applyOntoLatest()`：用于版本冲突态，用户显式点击“应用我的修改到最新版”后，读取最新磁盘快照，提取本次本地净差异（仅修改过的节点详情或本次调整过的视图节点位置），校验目标节点/视图仍存在，将净差异合并到最新基线上再提交；若目标已被外部删除，拒绝覆盖并提示先复制文本备份。
-     - `copyableUnsavedText()`：提取当前未保存的节点标题、摘要与正文，供界面一键复制到剪贴板。
-     - `discardLatest()` 兜底化：用户显式放弃时，对 `pending` 的回执探测采用尽力而为（失败则直接清 `pending` 而非抛出阻断），读取最新磁盘版本并重置为干净态；若磁盘处于 `recovery_required`，无缝切入“安全恢复导图”流程。
-  3. **界面全入口打通**：
-     - `SaveStatus` 弹层与离开对话框按 `status` 精确区分按钮（绝不展示点了无反应的空“重试保存”）；
-     - `AtlasPane` 错误横幅/空态与 `MapLibrary` 的 `diagnostics` 列表项、回收站永久删除报错均接入“安全恢复导图”入口（含 `manual_unlock_required` 二次确认流）。
-- **Rationale**: 逐一封闭此前排查出的全部 5 处死锁出口，满足宪章 III“不静默覆盖”与规格 US2/US3“绝不废图、零弹窗死循环”要求。
+  1. **不引入复杂三方合并引擎与重复复制按钮**：
+     - 严格复用既有 `SaveStatus` 弹层与离开对话框按钮，仅按 `(status, errorCode)` 隐藏无效按钮并修复逻辑：
+       - 暂时性失败 / 只读切回可写：`重试保存`（真实重发）+ `放弃并重载`；
+       - 外部版本冲突 / 工作区变化 / 导图已删：隐藏无效的 `重试保存`，保留清晰原因、`放弃并重载`（或 `放弃并返回`）与 `保留并取消离开`（用户随时可用既有详情区“复制内容”或选字复制）；
+       - 资源缺失只读降级：明确展示缺失资源与 `重新读取`，不误报保存死锁。
+     - 加固 `discardLatest()`：用户显式放弃时，对 `pending` 的回执探测失败不再阻断，强制清空本地 `pending`/`draft`/错误态并重载磁盘快照。
+  2. **自动无损恢复优先 + 极端损坏单点兜底解锁（`op: 'recoverMap'`）**：
+     - `op: 'read'` 保持严格只读（绝不在只读会话或只读调用中写盘）；
+     - 新增受控写入 RPC `op: 'recoverMap'`（`mode: 'safe' | 'force_unlock'`，排入 `serializeMap(wsKey + '\0' + mapId)` 串行锁）：
+       - `safe` 模式：在可写会话下，由客户端遇 `recovery_required` 时（以及服务端 `purgeMap` 遇锁时）**自动静默触发一次**；若 `.transactions/active.json` 为合法 `prepared`/`committed` 事务日志则自动调用 `Transactions.recover()` 完成无损回退或收尾，若为陈旧孤立 `purge`/`create-cleanup` 锁则自动清理，导图直接复活无需用户点按钮；
+       - `force_unlock` 模式：**仅当 `safe` 返回 `manual_unlock_required`**（如 `active.json` JSON 损坏或磁盘文件已被外部二次改动导致无法自动回退）时，才在既有错误提示区 / `SaveStatus` / `MapLibrary` 诊断项中显示单个确认按钮“解除异常锁定（保留当前磁盘内容）”，只删除 `.transactions/active.json`、绝不触碰任何正式导图文件。
+- **Rationale**: 在保持宪章 III 全部数据安全底线的同时，避免堆砌新 UI 与高风险合并逻辑，将 99% 的中断锁无感自愈，同时保证极端损坏场景也永不废图。
 - **Alternatives considered**:
-  - *冲突时自动静默覆盖磁盘*：拒绝，直接违反宪章 III。
-  - *遇到损坏锁定文件直接静默删除 `active.json`*：拒绝，可能掩盖真实部分写入风险；改为两段式（自动无损 `safe` 优先 + 明确风险告知与用户确认的 `force_unlock` 兜底）。
+  - *新增客户端三方合并引擎 `applyOntoLatest()` 与“复制本地内容”按钮*：已主动裁剪——详情区已有“复制内容”，且前端三方合并涉及图片、图表与布局多维边界，复杂度高且易引入新 bug。
+  - *在全插件 5 处铺设两段式手动“安全恢复导图”UI*：已主动裁剪——常规中断锁改为服务端自动无损恢复，用户侧仅在极端损坏时见到 1 个兜底解锁按钮。

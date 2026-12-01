@@ -1,6 +1,6 @@
 ---
 
-description: "导图高速无感保存与异常可恢复保障（016-fast-resilient-save）可执行任务清单"
+description: "导图高速无感保存与异常可恢复保障（016-fast-resilient-save）精简可执行任务清单"
 ---
 
 # Tasks: 导图高速无感保存与异常可恢复保障
@@ -11,7 +11,7 @@ description: "导图高速无感保存与异常可恢复保障（016-fast-resili
 
 **Tests**: 本特性涉及服务端并发缓存、单/多文件分层提交与异常恢复故障注入，按 `plan.md` 与 `quickstart.md` 纳入 Layer 1 Node 集成/故障注入测试任务；真机桌面端交互体感验收单列在收尾阶段交由人工确认。
 
-**Organization**: 任务按用户故事（US1 → US2 → US3 → US4）与依赖顺序分阶段组织，每个故事均可独立实现与验收。
+**Organization**: 任务按用户故事（US1 → US2 → US3 → US4）与依赖顺序分阶段组织，遵循最小交互原则，不引入复杂合并引擎或冗余新按钮。
 
 ## Format: `[ID] [P?] [Story] Description`
 
@@ -70,43 +70,42 @@ description: "导图高速无感保存与异常可恢复保障（016-fast-resili
 
 ---
 
-## Phase 4: User Story 2 - 保存异常时提供有效处理方案，杜绝弹窗死循环与永久无法保存 (Priority: P1)
+## Phase 4: User Story 2 - 保存异常时既有处理方案真实有效，杜绝弹窗死循环与永久无法保存 (Priority: P1)
 
-**Goal**: 彻底消灭异常态下每点一下画布反复弹窗、点击“重试保存”毫无反应以及“放弃并重载”也被卡死的故障，提供分场景且真实可执行的解决动作
+**Goal**: 彻底消灭异常态下每点一下画布反复弹窗、点击“重试保存”毫无反应以及“放弃并重载”也被卡死的故障，严格复用既有 UI 控件并保证全部逃生通道可靠可用
 
-**Independent Test**: 分别模拟暂时性失败后恢复可写、外部修改引发版本冲突（含目标节点被删除边界）、只读会话切换与残留 `pending` 回执不明，验证图内浏览零弹窗死循环、对应按钮均真实有效、冲突合并保留外部对无关节点的改动且“放弃并重载”100% 恢复干净可保存状态
+**Independent Test**: 分别模拟暂时性失败后恢复可写、外部修改引发版本冲突、只读会话切换、缺失图片只读降级与残留 `pending` 回执不明，验证图内浏览零弹窗死循环、冲突态隐藏无效“重试保存”、残余 `pending` 下“放弃并重载”100% 恢复干净可保存状态
 
 ### Implementation for User Story 2
 
-- [ ] T012 [US2] 在 `src/client/edit-session.ts` 中增强保存健康状态机与解困能力：记录细分 `errorCode`（区分 `version_conflict`、`operation_conflict`、`workspace_changed`、`map_deleted`、`permission_denied`、`recovery_required` 等）；新增 `applyOntoLatest()`（读取最新磁盘快照，仅提取 `baseline` 到 `working`/`draft` 的改动节点详情与 `touched` 视图中调整过的节点坐标/模式，校验目标节点仍存在于最新版 `latest.map.nodes`，将净差异合并到新基线后重新提交；若目标节点已被外删则拒绝覆盖并提示先复制备份）；新增 `copyableUnsavedText()` 返回可读未保存文本；加固 `discardLatest()` 使 `resolvePending()` 任意报错不再阻断放弃，强制清空本地 `pending`/`draft`/错误态并重载最新磁盘快照（若读取报 `recovery_required` 则平滑切入 `recovery_required` 状态）
-- [ ] T013 [US2] 在 `src/client/components/SaveStatus.tsx`、`src/client/hooks/useMapDocument.ts` 与 `src/client/AtlasPane.tsx` 中改造保存状态弹层与跨图离开对话框（依赖 T009、T012）：严格按 `(status, errorCode)` 渲染可执行按钮——`failed`/`permission_denied` 显示“重试保存 + 复制本地内容（有详情改动时）+ 放弃并重载”；`conflict`（`version_conflict`/`operation_conflict`）显示“应用我的修改到最新版 + 复制本地内容 + 放弃并重载”（绝不显示无效的“重试保存”）；`conflict`（`workspace_changed`/`map_deleted`）显示“复制本地内容 + 放弃并返回”；`readonly`（本地图片缺失降级）清晰说明缺失资源并提供“重新读取”按钮，不误报保存失败死锁；同时接入剪贴板复制提示通知，确保图内常规浏览零阻断弹窗
+- [ ] T012 [US2] 在 `src/client/edit-session.ts` 中加固保存健康状态机与放弃逃生通道：记录细分 `errorCode`（区分 `version_conflict`、`operation_conflict`、`workspace_changed`、`map_deleted`、`permission_denied`、`recovery_required` 等）；确保 `failed`/`permission_denied` 状态下点击重试能真实重发；加固 `discardLatest()` 使 `resolvePending()` 任意报错不再阻断用户显式放弃，强制清空本地 `pending`/`draft`/错误态并重载最新磁盘快照（若读取报 `recovery_required` 则平滑转入 `recovery_required` 状态）
+- [ ] T013 [US2] 在 `src/client/components/SaveStatus.tsx`、`src/client/hooks/useMapDocument.ts` 与 `src/client/AtlasPane.tsx` 中复用既有保存状态弹层与跨图离开对话框并按 `(status, errorCode)` 精确控制有效按钮（依赖 T009、T012）：`failed`/`permission_denied` 展示“重试保存 + 放弃并重载”；`conflict`（`version_conflict`/`operation_conflict`/`workspace_changed`/`map_deleted`）隐藏无效的“重试保存”，清晰说明原因并保留“放弃并重载”（或“放弃并返回”）与离开框的“保留并取消离开”；`readonly`（本地图片缺失降级）清晰说明缺失资源并提供“重新读取”，不误报保存死锁；确保图内常规浏览零阻断弹窗
 
 ### Tests for User Story 2
 
-- [ ] T014 [P] [US2] 在 `tests/integration/atlas-tools-internal.test.ts` 与 `tests/integration/dom.test.ts` 中补充 US2 集成测试：验证 `conflict` 态下 `applyOntoLatest()` 仅应用本次修改并完整保留外部对其他节点的新增与修改、目标节点已被外删时拒绝覆盖且可复制文本、残余 `pending` 与报错态下 `discardLatest()` 必能恢复为 `clean` 并继续保存、异常态下图内点击不弹拦截框、标题为空点“完成”弹出禁止空命名提示并留在编辑态、以及 `SaveStatus` 按场景（含 `readonly` 降级）呈现对应动作按钮
+- [ ] T014 [P] [US2] 在 `tests/integration/atlas-tools-internal.test.ts` 与 `tests/integration/dom.test.ts` 中补充 US2 集成测试：验证残余 `pending` 与报错/冲突态下 `discardLatest()` 必能恢复为 `clean` 并继续正常保存、暂时性失败后重试保存真成功、异常态下图内点击不弹拦截框、标题为空点“完成”弹出禁止空命名提示并留在编辑态、以及 `SaveStatus` 与离开框按场景（含 `conflict` 隐藏无效重试与 `readonly` 降级）呈现对应有效按钮
 
-**Checkpoint**: User Story 1 与 User Story 2 均独立闭环——保存快且异常总有清晰有效的出口
+**Checkpoint**: User Story 1 与 User Story 2 均独立闭环——保存快、不骚扰弹窗、既有按钮全部真实有效
 
 ---
 
-## Phase 5: User Story 3 - 中断保存与异常锁定的安全恢复或回退（杜绝导图“彻底废掉”） (Priority: P1)
+## Phase 5: User Story 3 - 中断保存自动无损恢复与损坏锁定兜底解锁（杜绝导图“彻底废掉”） (Priority: P1)
 
-**Goal**: 为 `.transactions/active.json` 异常中断锁死提供全入口用户自救能力：优先无损自动回退/补齐收尾，极端损坏提供保护全部正式正文的二次确认受控解锁，并解除回收站永久删除遇锁死循环
+**Goal**: 常规中断留下的 `.transactions/active.json` 在可写会话下自动无损回退或补齐收尾（0 额外点击）；仅当记录本身损坏无法自动恢复时，提供单个确认按钮“解除异常锁定（保留当前磁盘内容）”，彻底杜绝永久废图
 
-**Independent Test**: 构造 4 类 `.transactions/active.json` 残留（`prepared` 未完结、`committed` 未清理、孤立 `purge` 锁、损坏 JSON / 外部叠加改动），分别从导图页错误区、`SaveStatus`、“全部导图”诊断项及回收站触发恢复与二次确认解锁，验证全部可恢复为正常打开、编辑、保存或删除状态，零场景需手动进目录删文件
+**Independent Test**: 构造 4 类 `.transactions/active.json` 残留（`prepared` 未完结、`committed` 未清理、孤立 `purge` 锁、损坏 JSON / 外部叠加改动），验证前 3 类在可写会话打开/保存/永久删除时自动无损恢复，第 4 类通过单个确认解锁按钮解除死锁且不丢任何正式正文，零场景需手动删文件
 
 ### Implementation for User Story 3
 
 - [ ] T015 [US3] 新建 `src/server/recover-map.ts` 实现 `recoverMap(ctx, scope, req, policy, signal)`（依赖 T004、T005）：支持 `mode: 'safe' | 'force_unlock'`（默认 `'safe'`）；`safe` 模式下检查 `.transactions/active.json`——缺席直接读取并返回 `outcome: 'already_clean'`；合法事务日志执行 `Transactions.recover()` 返回 `outcome: 'rolled_back'` 或 `'finalized'` 及最新 `snapshot`；孤立的 `kind: 'purge'` / `'create-cleanup'` 锁在串行队列下安全移除并返回 `outcome: 'unlocked'`（存在 `.transactions/purge.json` 时标记 `purgePending: true`）；日志损坏或外部改动冲突时绝不修改任何正式文件，返回 `outcome: 'manual_unlock_required'`、`affectedPaths`、`canForceUnlock: true`；`force_unlock` 模式仅按版本删除 `.transactions/active.json`（严禁删改 `map.json`/`layout.json`/`notes/*.md`/`assets/*`）并以 `allowResourceErrors: true` 尝试读取导图返回 `outcome: 'unlocked'` 与 `snapshot`
-- [ ] T016 [US3] 在 `src/server/map-service.ts` 中注册 `op: 'recoverMap'`（纳入 `writes` 权限检查、排入 `serializeMap(${wsKey}\0${req.mapId})`、放行回收站 `deletedMapIds` 内导图仅拒绝 `purgedMapIds`、成功后调用 `evictMapCaches`），并在 `src/client/host-adapter.ts` 中新增 `recoverMap(mapId, workspaceKey, signal, mode)` 方法（依赖 T015）
-- [ ] T017 [US3] 在 `src/client/edit-session.ts`、`src/client/hooks/useMapDocument.ts`、`src/client/components/SaveStatus.tsx` 与 `src/client/AtlasPane.tsx` 中打通导图页内的异常恢复交互流（依赖 T012、T013、T016）：当读取或保存遇到 `recovery_required` 时，在错误横幅、空态恢复卡片、保存状态弹层与离开对话框均展示“安全恢复导图”入口；若返回 `manual_unlock_required`，展示具体原因与 `affectedPaths` 并呈现二次确认按钮“保留当前磁盘内容并解除锁定”；解锁后自动重载快照并恢复正常编辑与保存
-- [ ] T018 [P] [US3] 在 `src/client/hooks/useLibraryCatalog.ts` 与 `src/client/components/MapLibrary.tsx` 中打通导图库与回收站恢复入口（依赖 T016）：在 `listing.diagnostics` 中对 `code === 'recovery_required'` 的条目行内渲染“安全恢复”按钮（支持 `manual_unlock_required` 二次确认解锁），恢复成功后自动刷新列表；在回收站永久删除遇到 `recovery_required` 错误时展示一键先安全解锁再重试删除的明确入口
+- [ ] T016 [US3] 在 `src/server/map-service.ts`、`src/server/edit-service.ts`、`src/server/purge-map.ts` 与 `src/client/host-adapter.ts` 中接入 `recoverMap` 与服务端自动无损恢复（依赖 T015）：在 `map-service.ts` 注册 `op: 'recoverMap'`（纳入 `writes` 权限检查、排入 `serializeMap(${wsKey}\0${req.mapId})`、放行回收站 `deletedMapIds` 仅拒绝 `purgedMapIds`、成功后调用 `evictMapCaches`）；在 `commitEdit` 与 `purgeMap` 遇到 `.transactions/active.json` 时先自动尝试一次内部 `safe` 无损恢复（恢复成功继续执行，仅 `manual_unlock_required` 抛出 `recovery_required`）；在 `host-adapter.ts` 新增 `recoverMap(mapId, workspaceKey, signal, mode)`
+- [ ] T017 [US3] 在 `src/client/hooks/useMapDocument.ts`、`src/client/components/SaveStatus.tsx`、`src/client/AtlasPane.tsx`、`src/client/hooks/useLibraryCatalog.ts` 与 `src/client/components/MapLibrary.tsx` 中接入自动无损恢复与损坏锁定单点兜底解锁（依赖 T013、T016）：客户端读取导图遇到 `recovery_required` 时先自动静默调用一次 `host.recoverMap(..., 'safe')`（成功则直接无感载入快照；只读会话拒绝时不写盘并提示切回可写会话）；仅当返回 `manual_unlock_required` 时，在既有错误提示区 / `SaveStatus` 弹层以及 `MapLibrary` 对应 `recovery_required` 诊断行显示单个确认按钮“解除异常锁定（保留当前磁盘内容）”，确认后调 `force_unlock` 并自动重载导图/刷新目录
 
 ### Tests for User Story 3
 
-- [ ] T019 [P] [US3] 在 `tests/integration/transaction.test.ts` 与 `tests/integration/dom.test.ts` 中补充 US3 故障注入与界面测试：覆盖 `recoverMap('safe')` 对 `prepared` 回退、`committed` 收尾、孤立 `purge` 锁清理、损坏/冲突日志返回 `manual_unlock_required` 且零修改正式文件；覆盖 `recoverMap('force_unlock')` 仅删 `active.json` 后恢复正常读写；覆盖回收站带锁导图先解锁再 `purgeMap` 成功；以及 `AtlasPane` 与 `MapLibrary` 行内恢复按钮与二次确认交互
+- [ ] T018 [P] [US3] 在 `tests/integration/transaction.test.ts` 与 `tests/integration/dom.test.ts` 中补充 US3 故障注入与界面测试：覆盖 `recoverMap('safe')` 对 `prepared` 自动回退、`committed` 自动收尾、孤立 `purge` 锁自动清理、`purgeMap` 遇合法锁自动恢复并完成删除、损坏/冲突日志返回 `manual_unlock_required` 且零修改正式文件；覆盖 `recoverMap('force_unlock')` 仅删 `active.json` 后恢复正常读写；以及客户端遇锁自动自愈与损坏锁单按钮解锁交互
 
-**Checkpoint**: User Story 1、2、3（全部 P1）独立闭环，彻底根除“保存慢”和“导图废了”两大核心痛点
+**Checkpoint**: User Story 1、2、3（全部 P1）独立闭环，实现“保存快 + 零弹窗死循环 + 常规中断自动自愈 + 损坏锁永不废图”
 
 ---
 
@@ -114,15 +113,15 @@ description: "导图高速无感保存与异常可恢复保障（016-fast-resili
 
 **Goal**: 确保高频拖拽与长期使用不堆积无用目录、不出现性能劣化，且多文件原子回滚、AI 外部修改实时感知与内存边界控制均无退化
 
-**Independent Test**: 连续执行 50 次拖拽与正文编辑后验证耗时平稳且 `.transactions/` 不随单文件操作增长；模拟标题+正文+新增图片中途失败验证完整回退；验证自身保存后紧随外部写入能被准确刷新或进入冲突解决流
+**Independent Test**: 连续执行 50 次拖拽与正文编辑后验证耗时平稳且 `.transactions/` 不随单文件操作增长；模拟标题+正文+新增图片中途失败验证完整回退；验证自身保存后紧随外部写入能被准确刷新或进入冲突保护
 
 ### Implementation for User Story 4
 
-- [ ] T020 [US4] 在 `src/server/edit-service.ts` 与 `src/server/map-service.ts` 中核查并补全稳态与边界清理（依赖 T006、T015）：确保所有多文件变更（≥2 文件、新增/删除笔记、新增 `assets/*.image.json`、旧格式迁移）严格走完整 `Transactions.commit()` 回滚；确保单文件高频保存零创建 `.transactions/<opId>/` 目录；在 `evictEditMemory` 联动中同步清理 `VerifiedSnapshotEntry` 与 `MemoryReceiptEntry`，保持内存有界
+- [ ] T019 [US4] 在 `src/server/edit-service.ts` 与 `src/server/map-service.ts` 中核查并补全稳态与边界清理（依赖 T006、T015）：确保所有多文件变更（≥2 文件、新增/删除笔记、新增 `assets/*.image.json`、旧格式迁移）严格走完整 `Transactions.commit()` 回滚；确保单文件高频保存零创建 `.transactions/<opId>/` 目录；在 `evictEditMemory` 联动中同步清理 `VerifiedSnapshotEntry` 与 `MemoryReceiptEntry`，保持内存有界
 
 ### Tests for User Story 4
 
-- [ ] T021 [P] [US4] 在 `tests/integration/atlas-tools-internal.test.ts` 与 `tests/integration/refresh.test.ts` 中补充 US4 稳态与回归测试：连续执行 50 次节点拖拽与正文修改验证 `.transactions/` 子目录数不增长且后期耗时无劣化；验证多文件（标题+正文+新增图片）写入中途失败完整回退；验证自身静默保存后外部编辑器修改磁盘 `.md` 能被 `readIfChanged` 准确感知并触发刷新或冲突保护
+- [ ] T020 [P] [US4] 在 `tests/integration/atlas-tools-internal.test.ts` 与 `tests/integration/refresh.test.ts` 中补充 US4 稳态与回归测试：连续执行 50 次节点拖拽与正文修改验证 `.transactions/` 子目录数不增长且后期耗时无劣化；验证多文件（标题+正文+新增图片）写入中途失败完整回退；验证自身静默保存后外部编辑器修改磁盘 `.md` 能被 `readIfChanged` 准确感知并触发刷新或冲突保护
 
 **Checkpoint**: 全部用户故事（US1~US4）完成并通过自动化回归验证
 
@@ -132,9 +131,9 @@ description: "导图高速无感保存与异常可恢复保障（016-fast-resili
 
 **Purpose**: 全量回归构建、整理人工验收清单并按仓库约定产出预览包与本地 Git 检查点
 
-- [ ] T022 执行全量 Layer 1 自动化构建与测试验证（`npm.cmd run verify:layer1`），确认原有及新增全部单元测试、集成故障注入测试与构建脚本 100% 通过
-- [ ] T023 [P] 依据 `specs/016-fast-resilient-save/quickstart.md` 第 2 节整理本轮人工真机验收记录至 `docs/validation/`（如实区分已通过的 Layer 1 自动验证项与待用户在 DSH 桌面端人工确认的体验项）
-- [ ] T024 按仓库预览包约定核查 `dist/previews/` 最大编号、同步更新 `package.json` 与 `package-lock.json` 预览版本号、执行 `npm.cmd run pack:plugin` 生成最新预览包，检查 `git status -s` 确认无无关或敏感文件并执行本地 `git commit` 保存检查点
+- [ ] T021 执行全量 Layer 1 自动化构建与测试验证（`npm.cmd run verify:layer1`），确认原有及新增全部单元测试、集成故障注入测试与构建脚本 100% 通过
+- [ ] T022 [P] 依据 `specs/016-fast-resilient-save/quickstart.md` 第 2 节整理本轮人工真机验收记录至 `docs/validation/`（如实区分已通过的 Layer 1 自动验证项与待用户在 DSH 桌面端人工确认的体验项）
+- [ ] T023 按仓库预览包约定核查 `dist/previews/` 最大编号、同步更新 `package.json` 与 `package-lock.json` 预览版本号、执行 `npm.cmd run pack:plugin` 生成最新预览包，检查 `git status -s` 确认无无关或敏感文件并执行本地 `git commit` 保存检查点
 
 ---
 
@@ -144,25 +143,18 @@ description: "导图高速无感保存与异常可恢复保障（016-fast-resili
 
 - **Phase 1 (Setup)**：无前置依赖，立即开始（T001）。
 - **Phase 2 (Foundational)**：依赖 Phase 1 完成，**阻塞所有用户故事**（T002 → T003 → T005；T004 可与 T002/T003 并行）。
-- **Phase 3 (US1 - P1, MVP)**：依赖 Phase 2 完成；其中 T006、T007、T008、T010 涉及不同文件可高度并行，T009 依赖清晰契约后接入客户端，T011 验证服务端快速路径与条件刷新。
-- **Phase 4 (US2 - P1)**：依赖 Phase 2 完成（客户端 UI 整合 T013 顺接 T009），可与 US3 服务端（T015/T016）并行推进。
-- **Phase 5 (US3 - P1)**：服务端 T015 → T016 仅依赖 Phase 2，可与 US2 并行开发；客户端 T017 衔接 T012/T013/T016，T018 仅依赖 T016 可与 T017 并行。
+- **Phase 3 (US1 - P1, MVP)**：依赖 Phase 2 完成；其中 T006、T007、T008、T010 涉及不同文件可并行，T009 完成前端非阻塞改造，T011 验证服务端快速路径与条件刷新。
+- **Phase 4 (US2 - P1)**：依赖 Phase 2 完成（T013 顺接 T009），可与 US3 服务端（T015/T016）并行推进。
+- **Phase 5 (US3 - P1)**：服务端 T015 → T016 仅依赖 Phase 2，可与 US2 并行开发；客户端 T017 衔接 T013/T016。
 - **Phase 6 (US4 - P2)**：依赖 US1 与 US3 服务端改动（T006、T015）完成。
 - **Phase 7 (Polish)**：依赖 US1~US4 全部实现与测试完成。
-
-### User Story Dependencies
-
-- **US1（P1）**：仅依赖 Phase 2，独立构成可演示、可验收的极速无感保存 MVP。
-- **US2（P1）**：依赖 Phase 2（与 US1 共用 `AtlasPane` 的非阻塞改造），聚焦异常状态机与可执行冲突/放弃方案。
-- **US3（P1）**：服务端独立于 US1/US2，客户端复用 US2 升级后的 `SaveStatus` 与 `AtlasPane` 提示区，补全异常锁定自救闭环。
-- **US4（P2）**：建立在 US1 单/多文件分层与 US3 恢复机制之上，验证长期高频稳态与多文件回滚不退化。
 
 ### Parallel Opportunities
 
 - **Phase 2**：`T004`（`overlayFiles` / `transaction.ts`）可与 `T002`/`T003`（`map-files.ts`）并行。
 - **Phase 3 (US1)**：`T007`（`watch-map.ts` + `map-service.ts`）、`T008`（`host-adapter.ts` + `useMapDocument.ts`）、`T010`（`useViewportLayout.ts`）可与 `T006`（`edit-service.ts`）并行推进。
-- **Phase 4 & Phase 5 跨故事并行**：`T015`（新建 `src/server/recover-map.ts`）可与 `T012`（`src/client/edit-session.ts`）并行；`T018`（`MapLibrary.tsx` + `useLibraryCatalog.ts`）可与 `T017`（`AtlasPane.tsx` + `SaveStatus.tsx`）并行。
-- **测试并行**：各故事测试任务（`T011`、`T014`、`T019`、`T021`）分布在各自独立的集成测试文件中，对应故事实现就绪后即可并行编写与运行。
+- **Phase 4 & Phase 5 跨故事并行**：`T015`（新建 `src/server/recover-map.ts`）可与 `T012`（`src/client/edit-session.ts`）并行。
+- **测试并行**：各故事测试任务（`T011`、`T014`、`T018`、`T020`）分布在各自独立的集成测试文件中，对应故事实现就绪后即可并行编写与运行。
 
 ---
 
@@ -184,22 +176,12 @@ description: "导图高速无感保存与异常可恢复保障（016-fast-resili
 
 1. 完成 Phase 1（`T001`）与 Phase 2（`T002`–`T005`）。
 2. 完成 Phase 3（`T006`–`T011`）并运行 US1 集成测试。
-3. **验证点**：确认 40+ 节点导图拖拽/编辑保存耗时降至百毫秒级且图内点击零卡顿。
 
-### Full P1 Safety Loop（补齐 US2 + US3，彻底消除废图死锁）
+### Full P1 Safety Loop（补齐 US2 + US3）
 
-4. 完成 Phase 4（`T012`–`T014`）：消除弹窗死循环、无效重试与放弃卡死，落地显式冲突合并与草稿复制。
-5. 完成 Phase 5（`T015`–`T019`）：落地服务端 `recoverMap` 与全界面恢复/受控解锁入口。
+3. 完成 Phase 4（`T012`–`T014`）：消除弹窗死循环、假死重试与放弃卡死。
+4. 完成 Phase 5（`T015`–`T018`）：常规中断自动无损自愈 + 损坏锁定单按钮兜底解锁。
 
 ### Steady-State & Delivery（US4 + Polish）
 
-6. 完成 Phase 6（`T020`–`T021`）：补齐 50 次高频稳态与多文件回滚回归测试。
-7. 完成 Phase 7（`T022`–`T024`）：全量 `verify:layer1`、验收文档整理、预览包打包与本地 Git 检查点提交。
-
----
-
-## Notes
-
-- `[P]` 任务位于不同文件且无未完成前置依赖，适合并行实施。
-- 所有任务严格遵循项目宪章（不改正式存储 schema、不静默覆盖冲突、不改 AI 6 工具契约、不新增外部依赖）。
-- 按仓库工作流约定，本阶段仅生成任务清单，不自动进入 `$speckit-analyze` 或 `$speckit-implement`。
+5. 完成 Phase 6（`T019`–`T020`）与 Phase 7（`T021`–`T023`）：稳态回归、全量 `verify:layer1`、预览包打包与本地 Git 检查点提交。
