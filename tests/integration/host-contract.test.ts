@@ -137,24 +137,67 @@ test('构建后的插件通过真实 Cordis/Typert/Gateway 绑定会话并检查
 })
 
 
-test('/mindmap 明确独立入口、跨主题可检验内容、子图详情、新 SVG 图型及覆盖边界', async () => {
-  const { mindmapSkillName, mindmapDescription, mindmapWhenToUse, mindmapAuthoring } = await import('../../src/server/prompts/authoring.ts')
+test('/mindmap 符合 017 分级约束、<=450 字符描述门禁、双通路同源及示例公式可解析', async () => {
+  const {
+    mindmapSkillName,
+    mindmapDescription,
+    mindmapWhenToUse,
+    mindmapAuthoring,
+    externalMindmapInstructions,
+  } = await import('../../src/server/prompts/authoring.ts')
   const { parseAtlasDsl } = await import('../../src/shared/dsl.ts')
+  const { inlineFormulaSpans } = await import('../../src/shared/note-markdown.ts')
+  const { mathMarkup } = await import('../../src/shared/note-math.ts')
+
   assert.equal(mindmapSkillName, 'mindmap')
-  assert.ok(mindmapDescription.length > 0)
-  assert.ok(mindmapWhenToUse && mindmapWhenToUse.includes('思维导图'))
+  assert.ok(mindmapDescription.length > 0 && mindmapDescription.length <= 450, `description 长度=${mindmapDescription.length}`)
+  const head220 = mindmapDescription.slice(0, 220)
+  for (const kw of ['创建', '读取', '演进', '修改', 'LaTeX', '图表', '知识体系', '论文', '架构', '流程', '对比选型']) {
+    assert.ok(head220.includes(kw), `前 220 字符缺少关键词：${kw}`)
+  }
+  assert.ok(mindmapWhenToUse && mindmapWhenToUse.includes('思维导图') && mindmapWhenToUse.includes('引用'))
+
+  const dshBreak = mindmapAuthoring.indexOf('\n\n')
+  const mcpBreak = externalMindmapInstructions.indexOf('\n\n')
+  assert.ok(dshBreak > 0 && mcpBreak > 0)
+  assert.equal(externalMindmapInstructions.slice(mcpBreak), mindmapAuthoring.slice(dshBreak))
+  assert.match(mindmapAuthoring.slice(dshBreak + 2), /^## 1\. /)
+
   for (const rule of [
-    '入度为 0', '独立入口', '唯一根节点', '编造 `dependency`',
+    '## 1. 任务快速路由',
+    '## 2. 先诊断再建模',
+    '## 3. 跨题材强下限',
+    '## 4. 视觉编码、行内公式、正文梯度与 `dsh-plot` 边界',
+    '## 5. 正反微对照',
+    '## 6. 轻量 Markdown DSL 语法与两步建图',
+    '## 7. 局部修改、软告警分级处置与安全异常协议',
+    '## 8. 提交前自检与交付反馈',
+    '学科理论', '学术论文', '软件系统', '业务流程', '多方案对比选型', '反套壳硬禁令', '虚假先后依赖',
+    '四组内在张力显式裁决', '236px', '91px', 'Sifting', '入度为 0', '独立入口', '唯一根节点', '编造 `dependency`',
     '核心职责', '失效约束', '触发条件', '分支判据', '可观察的检验标准',
+    '不能假设模型知道侧栏当前打开或选中的对象', '已有子图优先扩展', '保存成功后插件自动刷新并打开目标图',
     '覆盖范围', '默认阅读起点', '不代表待核实事实已确认',
-    '进入子图', 'area', 'scatter', 'donut',
-    '单页上限≠全图上限', '-> sub:', '.drafts/', 'notesDir', 'removeNoteIds', 'insertNote',
-    '必须主动使用 LaTeX', '仅限行内语法', '\\lVert',
-  ])
-    assert.ok(mindmapAuthoring.includes(rule), rule)
+    '进入子图', 'area', 'scatter', 'donut', 'L1', 'L2', 'L3',
+    '-> sub:', '.drafts/', 'notesDir', 'removeNoteIds', 'insertNote', 'preview_required',
+    'incompleteCreates', 'create_discarded',
+    '必须主动使用 LaTeX', '严禁在 `title`/`summary` 写块级语法', '\\lvert', '\\lVert', '\\mid',
+    'P0', 'P1', 'P2', 'indented_dsh_plot', 'invalid_katex_syntax', '最多 1 轮', '尊重用户显式例外',
+  ]) {
+    assert.ok(mindmapAuthoring.includes(rule), `SKILL.md 缺少关键约束：${rule}`)
+  }
+
   const exampleMatch = /```markdown\n([\s\S]*?)\n```/.exec(mindmapAuthoring)
   assert.ok(exampleMatch, 'SKILL.md 应包含完整 DSL 示例')
   const parsed = parseAtlasDsl(exampleMatch[1])
   assert.equal(parsed.content.views.length, 2)
-  assert.ok(parsed.content.nodes.some(n => n.title.includes('$') && n.summary.includes('$')))
+  let checkedFormulas = 0
+  for (const node of parsed.content.nodes) {
+    for (const field of [node.title, node.summary]) {
+      for (const span of inlineFormulaSpans(field)) {
+        checkedFormulas++
+        assert.notEqual(mathMarkup(span.token.tex, false), null, `示例公式不可解析: ${span.token.source}`)
+      }
+    }
+  }
+  assert.ok(checkedFormulas >= 6, `示例应包含规范行内公式，当前检出 ${checkedFormulas} 个`)
 })

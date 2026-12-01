@@ -32,7 +32,7 @@ description: "017 新版导图生成 Skill 分级约束与工具层确定性软�
 
 **Purpose**: 在修改任何源码前确认既有构建、类型检查与全量测试基线健康
 
-- [ ] T001 运行既有 `npm.cmd run typecheck` 与 `npm.cmd test` 验证基线通过，核对 `src/server/prompts/SKILL.md`、`src/server/tools/engine.ts` 与 `tests/integration/host-contract.test.ts` 当前状态
+- [X] T001 运行既有 `npm.cmd run typecheck` 与 `npm.cmd test` 验证基线通过，核对 `src/server/prompts/SKILL.md`、`src/server/tools/engine.ts` 与 `tests/integration/host-contract.test.ts` 当前状态
 
 ---
 
@@ -42,10 +42,10 @@ description: "017 新版导图生成 Skill 分级约束与工具层确定性软�
 
 **⚠️ CRITICAL**: US2、US3 与 US5 均依赖本阶段提供的共享类型与基础算法，须优先完成
 
-- [ ] T002 在 `src/shared/map-quality.ts` 中定义 `WarningSeverity`（`'P0' | 'P1' | 'P2'`）、9 项 `AtlasWarningCode` 联合类型、`AtlasWarning`（`code`/`severity`/`scope`/`message`/`fixHint`）、`WarningReport`（`warnings` + 可选 `warningsTruncated`）与 `WarningInspectionContext`（`mode: 'create' | 'structural' | 'notes_only' | 'insert_note'` 与 5 组触及集合）
-- [ ] T003 在 `src/shared/map-quality.ts` 中实现 `visualCharWidth(text: string): number`（折叠 Markdown 链接 `[label](url)`、剥离加粗/斜体/删除线/行内代码标记、归一化 `$...$`/`\(...\)` 中 `\frac`/`\sqrt`/`\left`/`\right`/`\text` 及常见 LaTeX 命令与 `{}`/`^`/`_`，按 CJK 与全角字符 `1.0`、ASCII 与半角 `0.5`、连续空白折叠 `0.5` 计算视觉等效宽度）
-- [ ] T004 在 `src/shared/map-quality.ts` 中实现 `finalizeWarnings(raw: AtlasWarning[], maxWarnings = 12): WarningReport`（按 `(code, scope)` 去重、按 `P0 → P1 → P2` 稳定排序、超 `12` 条时保留全部 `P0` 并按序截取其余低优先级告警至上限 `12`，若 `P0` 超过 `12` 条则全部保留，计算正整数 `warningsTruncated`，无截断时省略 `warningsTruncated`）
-- [ ] T005 [P] 在 `src/server/tools/warnings.ts` 中实现 `buildInspectionContext(...)` 辅助函数，从 `AtlasToolEngine` 的调用模式与 `computedChanges` 精确推导 `touchedNodeIds`、`touchedNoteNodeIds`、`touchedViewIds`、`touchedGroupKeys`（`${viewId}/${groupId}`）、`touchedRelationIds`、`previousNotesEmpty` 与 `notesUpdateCount`
+- [X] T002 在 `src/shared/map-quality.ts` 中定义 `WarningSeverity`（`'P0' | 'P1' | 'P2'`）、9 项 `AtlasWarningCode` 联合类型、`AtlasWarning`（`code`/`severity`/`scope`/`message`/`fixHint`）、`WarningReport`（`warnings` + 可选 `warningsTruncated`）与 `WarningInspectionContext`（`mode: 'create' | 'structural' | 'notes_only' | 'insert_note'` 与 5 组触及集合）
+- [X] T003 在 `src/shared/map-quality.ts` 中实现 `visualCharWidth(text: string): number`（折叠 Markdown 链接 `[label](url)`、剥离加粗/斜体/删除线/行内代码标记、归一化 `$...$`/`\(...\)` 中 `\frac`/`\sqrt`/`\left`/`\right`/`\text` 及常见 LaTeX 命令与 `{}`/`^`/`_`，按 CJK 与全角字符 `1.0`、ASCII 与半角 `0.5`、连续空白折叠 `0.5` 计算视觉等效宽度）
+- [X] T004 在 `src/shared/map-quality.ts` 中实现 `finalizeWarnings(raw: AtlasWarning[], maxWarnings = 12): WarningReport`（按 `(code, scope)` 去重、按 `P0 → P1 → P2` 稳定排序、超 `12` 条时保留全部 `P0` 并按序截取其余低优先级告警至上限 `12`，若 `P0` 超过 `12` 条则全部保留，计算正整数 `warningsTruncated`，无截断时省略 `warningsTruncated`）
+- [X] T005 [P] 在 `src/server/tools/warnings.ts` 中实现 `buildInspectionContext(...)` 辅助函数，从 `AtlasToolEngine` 的调用模式与 `computedChanges` 精确推导 `touchedNodeIds`、`touchedNoteNodeIds`、`touchedViewIds`、`touchedGroupKeys`（`${viewId}/${groupId}`）、`touchedRelationIds`、`previousNotesEmpty` 与 `notesUpdateCount`
 
 **Checkpoint**: 共享类型、视觉宽度度量、去重排序截断与增量作用域推导就绪，可进入各用户故事实现
 
@@ -59,8 +59,8 @@ description: "017 新版导图生成 Skill 分级约束与工具层确定性软�
 
 ### Implementation & Tests for User Story 1
 
-- [ ] T006 [US1] 按 `specs/017-skill-constraint-sensors/contracts/skill-authoring-contract.md` 重写 `src/server/prompts/SKILL.md`：前置 §1 任务快速路由、§2 六类内容自适应原型积木、§3 四选一落位与引擎物理不变量、§4 五色继承/14 图标/行内 LaTeX/正文 L1–L3/`dsh-plot` 二分边界、§5 三组正反微对照；后置 §6 DSL 语法速查与双视图完整示例、§7 局部修改/安全边界与软告警分级处置（`P0` 立刻轻量自修最多 1 轮、`P1`/`P2` 按需优化并尊重用户显式例外）、§8 六项提交前自检与交付反馈；完整还原全部 `$…$`/`\(…\)`/`$$…$$` 公式，并保留“不假设模型知道侧栏当前打开或选中对象”“已有子图优先扩展”“保存后插件自动刷新打开目标图”三条既有微边界
-- [ ] T007 [US1] 更新 `tests/integration/host-contract.test.ts` 中 `/mindmap` 契约测试：断言新版 8 节核心不变量（含题材积木、反套壳、4 组张力裁决、236px/91px 物理启发式、`P0` 自修与 `P1`/`P2` 分级处置、全部既有安全边界）、示例 DSL 可被 `parseAtlasDsl` 解析为 2 个视图，且遍历解析出的所有节点 `title` 与 `summary` 行内公式均通过 `mathMarkup(tex, false) !== null` 校验
+- [X] T006 [US1] 按 `specs/017-skill-constraint-sensors/contracts/skill-authoring-contract.md` 重写 `src/server/prompts/SKILL.md`：前置 §1 任务快速路由、§2 六类内容自适应原型积木、§3 四选一落位与引擎物理不变量、§4 五色继承/14 图标/行内 LaTeX/正文 L1–L3/`dsh-plot` 二分边界、§5 三组正反微对照；后置 §6 DSL 语法速查与双视图完整示例、§7 局部修改/安全边界与软告警分级处置（`P0` 立刻轻量自修最多 1 轮、`P1`/`P2` 按需优化并尊重用户显式例外）、§8 六项提交前自检与交付反馈；完整还原全部 `$…$`/`\(…\)`/`$$…$$` 公式，并保留“不假设模型知道侧栏当前打开或选中对象”“已有子图优先扩展”“保存后插件自动刷新打开目标图”三条既有微边界
+- [X] T007 [US1] 更新 `tests/integration/host-contract.test.ts` 中 `/mindmap` 契约测试：断言新版 8 节核心不变量（含题材积木、反套壳、4 组张力裁决、236px/91px 物理启发式、`P0` 自修与 `P1`/`P2` 分级处置、全部既有安全边界）、示例 DSL 可被 `parseAtlasDsl` 解析为 2 个视图，且遍历解析出的所有节点 `title` 与 `summary` 行内公式均通过 `mathMarkup(tex, false) !== null` 校验
 
 **Checkpoint**: User Story 1（MVP）可独立通过契约与示例公式校验
 
@@ -74,16 +74,16 @@ description: "017 新版导图生成 Skill 分级约束与工具层确定性软�
 
 ### Implementation for User Story 2
 
-- [ ] T008 [US2] 在 `src/shared/map-quality.ts` 中实现 `findIndentedDshPlots(markdown: string)` 围栏状态机（跳过顶层外层非 `dsh-plot` 代码围栏 ```` ``` ````/`~~~` 内所有行，对比非外层代码块中候选 `dsh-plot` 围栏数与 `notePlots(markdown).length`）以检出 `indented_dsh_plot`（`P0`，`scope: node:<nodeId>`）
-- [ ] T009 [US2] 在 `src/shared/map-quality.ts` 中复用 `inlineFormulaSpans`、`lexNote`、`isFormula` 与 `mathMarkup` 实现 `findInvalidKatexInInline(text: string)` 与 `findInvalidKatexInNote(markdown: string)`，检出 `invalid_katex_syntax`（`P0`，`scope: node:<nodeId>`，`message` 附截断至 60 字符的出错片段，`fixHint` 提示标题含绝对值/范数时改用 `\lvert`/`\lVert`/`\mid`）
-- [ ] T010 [US2] 在 `src/shared/map-quality.ts` 中实现 4 项 P1 结构与拓扑传感器：`view_node_overflow`（`occurrences.length > 20`，`> 25` 追加 Sifting 寻优降级提示）、`shallow_subgraph`（非根视图 `occurrences.length <= 2`）、`group_density_extreme`（单组 `>= 8` 节点，或单视图 `>= 3` 个单卡分组，或视图未分组节点 `>= 6`）、`zero_edge_or_spaghetti`（`V >= 5 && E === 0`，或 `V >= 4 && E / V > 2.2`，或视图内单节点总度数 `>= 6`）
-- [ ] T011 [US2] 在 `src/server/tools/warnings.ts` 中实现 `collectToolWarnings(map, notes, context)`，按增量作用域调度 P0/P1 检测并调用 `finalizeWarnings` 输出 `WarningReport`
-- [ ] T012 [US2] 在 `src/server/tools/engine.ts` 的 `atlas_create`、`atlas_preview`、`atlas_apply` 成功/预览返回路径接入 `collectToolWarnings`：仅当 `warnings.length > 0` 时附着 `warnings`（以及存在截断时的 `warningsTruncated`）；在 `tx.commit` 前写入 `result` 以确保幂等重放一致；`noChange: true` 时不附加 `warnings`
+- [X] T008 [US2] 在 `src/shared/map-quality.ts` 中实现 `findIndentedDshPlots(markdown: string)` 围栏状态机（跳过顶层外层非 `dsh-plot` 代码围栏 ```` ``` ````/`~~~` 内所有行，对比非外层代码块中候选 `dsh-plot` 围栏数与 `notePlots(markdown).length`）以检出 `indented_dsh_plot`（`P0`，`scope: node:<nodeId>`）
+- [X] T009 [US2] 在 `src/shared/map-quality.ts` 中复用 `inlineFormulaSpans`、`lexNote`、`isFormula` 与 `mathMarkup` 实现 `findInvalidKatexInInline(text: string)` 与 `findInvalidKatexInNote(markdown: string)`，检出 `invalid_katex_syntax`（`P0`，`scope: node:<nodeId>`，`message` 附截断至 60 字符的出错片段，`fixHint` 提示标题含绝对值/范数时改用 `\lvert`/`\lVert`/`\mid`）
+- [X] T010 [US2] 在 `src/shared/map-quality.ts` 中实现 4 项 P1 结构与拓扑传感器：`view_node_overflow`（`occurrences.length > 20`，`> 25` 追加 Sifting 寻优降级提示）、`shallow_subgraph`（非根视图 `occurrences.length <= 2`）、`group_density_extreme`（单组 `>= 8` 节点，或单视图 `>= 3` 个单卡分组，或视图未分组节点 `>= 6`）、`zero_edge_or_spaghetti`（`V >= 5 && E === 0`，或 `V >= 4 && E / V > 2.2`，或视图内单节点总度数 `>= 6`）
+- [X] T011 [US2] 在 `src/server/tools/warnings.ts` 中实现 `collectToolWarnings(map, notes, context)`，按增量作用域调度 P0/P1 检测并调用 `finalizeWarnings` 输出 `WarningReport`
+- [X] T012 [US2] 在 `src/server/tools/engine.ts` 的 `atlas_create`、`atlas_preview`、`atlas_apply` 成功/预览返回路径接入 `collectToolWarnings`：仅当 `warnings.length > 0` 时附着 `warnings`（以及存在截断时的 `warningsTruncated`）；在 `tx.commit` 前写入 `result` 以确保幂等重放一致；`noChange: true` 时不附加 `warnings`
 
 ### Tests for User Story 2
 
-- [ ] T013 [P] [US2] 创建 `tests/shared/map-quality.test.ts`，覆盖 `indented_dsh_plot`（列表缩进、引用块内正例 + 外层代码块演示反例）、`invalid_katex_syntax`（标题/摘要/正文行内与块级无效公式正例 + 合法公式反例）、4 项 P1 传感器全部阈值边界以及 `finalizeWarnings` 去重、`P0 → P1 → P2` 排序与 `12` 条上限截断（`P0` 优先全保留 + `warningsTruncated`）单元测试
-- [ ] T014 [P] [US2] 在 `tests/integration/atlas-tools-internal.test.ts` 中新增工具层集成测试：验证 `atlas_create`、`atlas_preview`、`atlas_apply` 在触发 P0/P1 告警时仍非阻塞成功并返回预期 `warnings`，合规导图不含 `warnings` 键，且同 `operationId` 幂等重放返回一致的 `warnings`
+- [X] T013 [P] [US2] 创建 `tests/shared/map-quality.test.ts`，覆盖 `indented_dsh_plot`（列表缩进、引用块内正例 + 外层代码块演示反例）、`invalid_katex_syntax`（标题/摘要/正文行内与块级无效公式正例 + 合法公式反例）、4 项 P1 传感器全部阈值边界以及 `finalizeWarnings` 去重、`P0 → P1 → P2` 排序与 `12` 条上限截断（`P0` 优先全保留 + `warningsTruncated`）单元测试
+- [X] T014 [P] [US2] 在 `tests/integration/atlas-tools-internal.test.ts` 中新增工具层集成测试：验证 `atlas_create`、`atlas_preview`、`atlas_apply` 在触发 P0/P1 告警时仍非阻塞成功并返回预期 `warnings`，合规导图不含 `warnings` 键，且同 `operationId` 幂等重放返回一致的 `warnings`
 
 **Checkpoint**: User Story 2 的 P0/P1 确定性反馈闭环在工具层完整生效且可独立回归测试
 
@@ -97,13 +97,13 @@ description: "017 新版导图生成 Skill 分级约束与工具层确定性软�
 
 ### Implementation for User Story 3
 
-- [ ] T015 [US3] 在 `src/shared/map-quality.ts` 中实现 3 项 P2 传感器：`edge_label_likely_truncated`（非空 `relation.label` 的 `visualCharWidth(label) > 7`，`scope: relation:<relationId>`）、`card_text_imbalance`（`visualCharWidth(title) > 16` 或 `visualCharWidth(summary) > 75` 时 `scope: node:<nodeId>`；同组 `>= 2` 张卡摘要视觉宽度 `max - min > 50` 时 `scope: group:<viewId>/<groupId>`）与 `subgraph_parent_missing_note`（含 `childViewId` 且 `!node.notePath`，`scope: node:<nodeId>`）
-- [ ] T016 [US3] 在 `src/server/tools/warnings.ts` 中补齐 P2 调度与精确防误报护栏：`create` 无 `notesDir` 时豁免 `subgraph_parent_missing_note`；`notes_only` 首批批量正文（`previousNotesEmpty || notesUpdateCount >= 2`）检查全图带子图父节点以兜底两步建图第二步遗漏；单节点微调/`removeNoteIds` 仅查触及节点；`notes_only` 与 `insert_note` 不运行 P1 结构与 P2 卡片/边标签检测；`structural` 仅检查触及视图/分组/节点/连线
+- [X] T015 [US3] 在 `src/shared/map-quality.ts` 中实现 3 项 P2 传感器：`edge_label_likely_truncated`（非空 `relation.label` 的 `visualCharWidth(label) > 7`，`scope: relation:<relationId>`）、`card_text_imbalance`（`visualCharWidth(title) > 16` 或 `visualCharWidth(summary) > 75` 时 `scope: node:<nodeId>`；同组 `>= 2` 张卡摘要视觉宽度 `max - min > 50` 时 `scope: group:<viewId>/<groupId>`）与 `subgraph_parent_missing_note`（含 `childViewId` 且 `!node.notePath`，`scope: node:<nodeId>`）
+- [X] T016 [US3] 在 `src/server/tools/warnings.ts` 中补齐 P2 调度与精确防误报护栏：`create` 无 `notesDir` 时豁免 `subgraph_parent_missing_note`；`notes_only` 首批批量正文（`previousNotesEmpty || notesUpdateCount >= 2`）检查全图带子图父节点以兜底两步建图第二步遗漏；单节点微调/`removeNoteIds` 仅查触及节点；`notes_only` 与 `insert_note` 不运行 P1 结构与 P2 卡片/边标签检测；`structural` 仅检查触及视图/分组/节点/连线
 
 ### Tests for User Story 3
 
-- [ ] T017 [P] [US3] 在 `tests/shared/map-quality.test.ts` 中补充 `visualCharWidth`（中英混排与复杂 LaTeX 公式不误判）及 3 项 P2 传感器的正例与反例单元测试
-- [ ] T018 [P] [US3] 在 `tests/integration/atlas-tools-internal.test.ts` 中补充防误报集成测试：两步建图第一步（仅 `dsl`）零 `subgraph_parent_missing_note` 告警 → 第二步提交 `notesDir` 漏掉带子图父节点时准确告警；历史旧图存在存量缺陷时，局部单节点正文修改或 `insertNote` 定点插入不对其余未触及节点与历史结构刷屏告警；超大导图触发 `> 12` 条告警时按 `P0 → P1 → P2` 截断并正确返回 `warningsTruncated`
+- [X] T017 [P] [US3] 在 `tests/shared/map-quality.test.ts` 中补充 `visualCharWidth`（中英混排与复杂 LaTeX 公式不误判）及 3 项 P2 传感器的正例与反例单元测试
+- [X] T018 [P] [US3] 在 `tests/integration/atlas-tools-internal.test.ts` 中补充防误报集成测试：两步建图第一步（仅 `dsl`）零 `subgraph_parent_missing_note` 告警 → 第二步提交 `notesDir` 漏掉带子图父节点时准确告警；历史旧图存在存量缺陷时，局部单节点正文修改或 `insertNote` 定点插入不对其余未触及节点与历史结构刷屏告警；超大导图触发 `> 12` 条告警时按 `P0 → P1 → P2` 截断并正确返回 `warningsTruncated`
 
 **Checkpoint**: 全部 9 项 P0/P1/P2 软告警与防误报护栏均已生效并验证通过
 
@@ -117,9 +117,9 @@ description: "017 新版导图生成 Skill 分级约束与工具层确定性软�
 
 ### Implementation & Tests for User Story 4
 
-- [ ] T019 [US4] 核对 `src/server/prompts/authoring.ts` 中 `parseSkillMarkdown` 与 `externalMindmapInstructions` 首段替换逻辑与新版 `src/server/prompts/SKILL.md` 的衔接（确认开篇为单段落后紧接 `\n\n## 1. `，无需多余改造或仅做必要细节校准）
-- [ ] T020 [P] [US4] 在 `tests/integration/host-contract.test.ts` 中新增 DSH 宿主发现与双通路同源门禁测试：断言 `mindmapDescription.length <= 450`、前 220 字符覆盖全部核心操作与 5 类题材、`whenToUse` 保留兼容说明，且 `externalMindmapInstructions` 在首个 `\n\n` 之后与 `mindmapAuthoring` 完全相等
-- [ ] T021 [P] [US4] 在 `tests/integration/mcp-server.test.ts` 中新增 MCP 端到端集成测试：验证 `initialize.instructions` 与 `prompts/get` 暴露新版规则且 `description.length <= 450`，以及经 `tools/call` 调用 `atlas_create` / `atlas_apply` 时正确返回 `warnings` 与 `warningsTruncated`（合规调用不返回 `warnings`）
+- [X] T019 [US4] 核对 `src/server/prompts/authoring.ts` 中 `parseSkillMarkdown` 与 `externalMindmapInstructions` 首段替换逻辑与新版 `src/server/prompts/SKILL.md` 的衔接（确认开篇为单段落后紧接 `\n\n## 1. `，无需多余改造或仅做必要细节校准）
+- [X] T020 [P] [US4] 在 `tests/integration/host-contract.test.ts` 中新增 DSH 宿主发现与双通路同源门禁测试：断言 `mindmapDescription.length <= 450`、前 220 字符覆盖全部核心操作与 5 类题材、`whenToUse` 保留兼容说明，且 `externalMindmapInstructions` 在首个 `\n\n` 之后与 `mindmapAuthoring` 完全相等
+- [X] T021 [P] [US4] 在 `tests/integration/mcp-server.test.ts` 中新增 MCP 端到端集成测试：验证 `initialize.instructions` 与 `prompts/get` 暴露新版规则且 `description.length <= 450`，以及经 `tools/call` 调用 `atlas_create` / `atlas_apply` 时正确返回 `warnings` 与 `warningsTruncated`（合规调用不返回 `warnings`）
 
 **Checkpoint**: DSH 原生插件与独立 stdio MCP 双通路 100% 同源与软告警透传验证通过
 
@@ -133,10 +133,10 @@ description: "017 新版导图生成 Skill 分级约束与工具层确定性软�
 
 ### Implementation & Tests for User Story 5
 
-- [ ] T022 [US5] 在 `src/shared/map-quality.ts` 中实现 `computeTier1Metrics(map, notes): Tier1MapMetrics` 与 `computeTier3BatchReport(entries): Tier3BatchReport`（7 维拓扑特征向量：`viewGroupCount`、`avgGroupNodeCount`、`dependencyRatio`、`supplementRatio`、`maxSubgraphDepth`、`crossViewReuseRatio`、`plotCoverageRatio`，Z-score 标准化跨图平均成对欧氏距离，以及分组标题泛化壳词命中率 `boilerplateHeadingRate`）
-- [ ] T023 [P] [US5] 创建零新增依赖离线体检脚本 `scripts/eval-mindmap.mjs`：支持传入 1 个或多个落盘导图目录（含 `map.json` 与 `notes/*.md`）或工作区根目录、可选 `--json` 参数，复用 `src/shared/map-quality.ts` 输出单图 Tier 1 指标与软告警、多图批次 Tier 3 套壳率与跨题材拓扑离散度
-- [ ] T024 [P] [US5] 创建 `docs/validation/017-skill-eval-rubric.md`：整理 T01–T12 十二道分层评测题（覆盖 6 类题材、长度梯度、局部演进、删除保护、定点插入与克制负例）、Tier 1 确定性门槛表、Tier 2 跨模型双序盲评 0/1/2 量表与 DSH 560px 窄侧栏人工复核清单、Tier 3 反模板门禁及 `eval-mindmap.mjs` 使用说明
-- [ ] T025 [US5] 在 `tests/shared/map-quality.test.ts` 中补充 `computeTier1Metrics`、`computeTier3BatchReport`（区分高离散度跨题材组合与低离散度套壳模板组合）及 `scripts/eval-mindmap.mjs --json` CLI 运行结果测试
+- [X] T022 [US5] 在 `src/shared/map-quality.ts` 中实现 `computeTier1Metrics(map, notes): Tier1MapMetrics` 与 `computeTier3BatchReport(entries): Tier3BatchReport`（7 维拓扑特征向量：`viewGroupCount`、`avgGroupNodeCount`、`dependencyRatio`、`supplementRatio`、`maxSubgraphDepth`、`crossViewReuseRatio`、`plotCoverageRatio`，Z-score 标准化跨图平均成对欧氏距离，以及分组标题泛化壳词命中率 `boilerplateHeadingRate`）
+- [X] T023 [P] [US5] 创建零新增依赖离线体检脚本 `scripts/eval-mindmap.mjs`：支持传入 1 个或多个落盘导图目录（含 `map.json` 与 `notes/*.md`）或工作区根目录、可选 `--json` 参数，复用 `src/shared/map-quality.ts` 输出单图 Tier 1 指标与软告警、多图批次 Tier 3 套壳率与跨题材拓扑离散度
+- [X] T024 [P] [US5] 创建 `docs/validation/017-skill-eval-rubric.md`：整理 T01–T12 十二道分层评测题（覆盖 6 类题材、长度梯度、局部演进、删除保护、定点插入与克制负例）、Tier 1 确定性门槛表、Tier 2 跨模型双序盲评 0/1/2 量表与 DSH 560px 窄侧栏人工复核清单、Tier 3 反模板门禁及 `eval-mindmap.mjs` 使用说明
+- [X] T025 [US5] 在 `tests/shared/map-quality.test.ts` 中补充 `computeTier1Metrics`、`computeTier3BatchReport`（区分高离散度跨题材组合与低离散度套壳模板组合）及 `scripts/eval-mindmap.mjs --json` CLI 运行结果测试
 
 **Checkpoint**: 离线量化体检脚本、指标单测与 12 题人工/盲评验收文档全部交付就绪
 
@@ -146,9 +146,9 @@ description: "017 新版导图生成 Skill 分级约束与工具层确定性软�
 
 **Purpose**: 收口跨模块文档、执行全量校验、核对预览包构建产物隔离
 
-- [ ] T026 [P] 核对并按需同步 `docs/mindmap-authoring-prompts.md` 与 `docs/validation/release-status.md`，使随仓文档与 017 新版 Skill 约束、软告警契约及未验证人工验收边界保持一致
-- [ ] T027 运行全量 `npm.cmd run typecheck`、`npm.cmd run build`、`npm.cmd test` 及 `specs/017-skill-constraint-sensors/quickstart.md` 中的离线体检脚本演练，确认全部通过且零回归
-- [ ] T028 按仓库预览包打包约定同步 `package.json` 与 `package-lock.json` 下一个 `0.4.8-preview.n` 版本号，运行 `npm.cmd run pack:plugin` 生成预览包并核对 `.tgz` 仅包含 `package.json` `files` 白名单内容（不包含 `scripts/eval-mindmap.mjs` 与 `docs/validation/`）
+- [X] T026 [P] 核对并按需同步 `docs/mindmap-authoring-prompts.md` 与 `docs/validation/release-status.md`，使随仓文档与 017 新版 Skill 约束、软告警契约及未验证人工验收边界保持一致
+- [X] T027 运行全量 `npm.cmd run typecheck`、`npm.cmd run build`、`npm.cmd test` 及 `specs/017-skill-constraint-sensors/quickstart.md` 中的离线体检脚本演练，确认全部通过且零回归
+- [X] T028 按仓库预览包打包约定同步 `package.json` 与 `package-lock.json` 下一个 `0.4.8-preview.n` 版本号，运行 `npm.cmd run pack:plugin` 生成预览包并核对 `.tgz` 仅包含 `package.json` `files` 白名单内容（不包含 `scripts/eval-mindmap.mjs` 与 `docs/validation/`）
 
 ---
 

@@ -897,3 +897,244 @@ test('016 US2: 暂时性失败/只读切回可写后重试保存真实成功；�
     s2.dispose()
   }
 })
+
+test('017 US2: atlas_create/preview/apply 返回非阻塞 P0/P1 warnings、合规图省略 warnings 且同 operationId 重放一致', async () => {
+  const h = harness()
+
+  // 1) 完全合规导图：不附带 warnings 或 warningsTruncated
+  const cleanDsl = [
+    '# 合规导图',
+    '',
+    '## view overview | 总览',
+    '### group g1 | 1. 输入解析 [blue]',
+    '- parse [book] 词法解析 | 将输入文本切分为标准词法单元并检查括号匹配边界。',
+    '- check [check] 规则校验 | 校验字段枚举与引用完整性，异常时输出行号诊断。',
+    '### edges',
+    '- parse -> check',
+  ].join('\n')
+  const cleanRes = await h.call('atlas_create', { operationId: '017-clean-1', dsl: cleanDsl })
+  assert.equal(cleanRes.status, 'success', JSON.stringify(cleanRes))
+  assert.equal('warnings' in cleanRes, false)
+  assert.equal('warningsTruncated' in cleanRes, false)
+
+  // 无变更预览与提交也不附带 warnings
+  const cleanRead = await h.call('atlas_read', { mapId: cleanRes.mapId })
+  const noChangePreview = await h.call('atlas_preview', {
+    mapId: cleanRes.mapId,
+    expectedFingerprint: cleanRead.fingerprint,
+    dsl: cleanDsl,
+  })
+  assert.equal(noChangePreview.noChange, true)
+  assert.equal('warnings' in noChangePreview, false)
+
+  // 2) 含 P0（缩进 dsh-plot + 坏公式）与 P1（浅子图 + 零连线卡片墙）的非阻塞创建与重放一致
+  const draftNotes = 'dsh-knowledge-maps/.drafts/20261201-warn-test/notes'
+  h.setFile(
+    `/one/${draftNotes}/p1.md`,
+    [
+      '## 节点正文',
+      '',
+      '- 列表中的缩进图块：',
+      '  ```dsh-plot',
+      '  {"version":1,"id":"bad-indent","kind":"function","series":[{"expression":"x^2"}]}',
+      '  ```',
+    ].join('\n'),
+  )
+  const warnDsl = [
+    '# 软告警测试导图',
+    '',
+    '## view overview | 总览',
+    '### group g1 | 1. 核心模块 [blue]',
+    '- p1 [layers] 坏公式 $\\frac{1}{$ 节点 -> sub:sub-shallow | 负责协调五项子步骤的调度入口。',
+    '- n2 [book] 节点二 | 负责第二步骤的数据预处理与边界检查工作。',
+    '- n3 [book] 节点三 | 负责第三步骤的状态校验与异常日志输出。',
+    '- n4 [book] 节点四 | 负责第四步骤的持久化准备与版本比对。',
+    '- n5 [book] 节点五 | 负责第五步骤的收尾确认与结果返回。',
+    '',
+    '## view sub-shallow | 浅子图',
+    '- s1 [book] 孤立子卡 | 仅有一张卡的浅子图触发结构提示。',
+  ].join('\n')
+
+  const createReq = { operationId: '017-warn-create', dsl: warnDsl, notesDir: draftNotes }
+  const created = await h.call('atlas_create', createReq)
+  assert.equal(created.status, 'success', JSON.stringify(created))
+  assert.ok(Array.isArray(created.warnings) && created.warnings.length >= 4)
+  assert.ok(created.warnings.some((w: any) => w.code === 'indented_dsh_plot' && w.severity === 'P0' && w.scope === 'node:p1'))
+  const katexWarn = created.warnings.find((w: any) => w.code === 'invalid_katex_syntax' && w.scope === 'node:p1')
+  assert.ok(katexWarn && katexWarn.severity === 'P0')
+  assert.match(katexWarn.fixHint, /\\lvert/)
+  assert.ok(created.warnings.some((w: any) => w.code === 'shallow_subgraph' && w.severity === 'P1' && w.scope === 'view:sub-shallow'))
+  assert.ok(created.warnings.some((w: any) => w.code === 'zero_edge_or_spaghetti' && w.severity === 'P1' && w.scope === 'view:overview'))
+
+  // 同 operationId 重放返回完全一致的 warnings
+  const replayed = await h.call('atlas_create', createReq)
+  assert.deepEqual(replayed, created)
+
+  // 3) atlas_preview 与 atlas_apply（删除 + 扩充浅子图触发 previewToken 流程）同样返回增量 warnings 且重放一致
+  const readWarn = await h.call('atlas_read', { mapId: created.mapId })
+  const removeLeafDsl = [
+    '# 软告警测试导图',
+    '',
+    '## view overview | 总览',
+    '### group g1 | 1. 核心模块 [blue]',
+    '- p1 [layers] 坏公式 $\\frac{1}{$ 节点 -> sub:sub-shallow | 负责协调五项子步骤的调度入口。',
+    '- n2 [book] 节点二 | 负责第二步骤的数据预处理与边界检查工作。',
+    '- n3 [book] 节点三 | 负责第三步骤的状态校验与异常日志输出。',
+    '- n4 [book] 节点四 | 负责第四步骤的持久化准备与版本比对。',
+    '',
+    '## view sub-shallow | 浅子图',
+    '- s1 [book] 孤立子卡 | 仅有一张卡的浅子图触发结构提示。',
+    '- s2 [book] 补充子卡 | 仍只有两张卡的浅子图继续触发结构提示。',
+  ].join('\n')
+  const preview = await h.call('atlas_preview', {
+    mapId: created.mapId,
+    expectedFingerprint: readWarn.fingerprint,
+    dsl: removeLeafDsl,
+  })
+  assert.equal(preview.status, 'preview')
+  assert.ok(Array.isArray(preview.warnings))
+  assert.ok(preview.warnings.some((w: any) => w.code === 'shallow_subgraph'))
+
+  const applyReq = {
+    mapId: created.mapId,
+    expectedFingerprint: readWarn.fingerprint,
+    operationId: '017-warn-apply',
+    dsl: removeLeafDsl,
+    previewToken: preview.previewToken,
+  }
+  const applied = await h.call('atlas_apply', applyReq)
+  assert.equal(applied.status, 'success', JSON.stringify(applied))
+  assert.deepEqual(applied.warnings, preview.warnings)
+  assert.deepEqual(await h.call('atlas_apply', applyReq), applied)
+})
+
+test('017 US3: 两步建图豁免与第二步兜底、历史旧图局部微调不刷屏及 >12 条截断', async () => {
+  const h = harness()
+
+  // 1) 两步建图第一步（仅传 dsl）：豁免 subgraph_parent_missing_note
+  const twoStepDsl = [
+    '# 两步建图图谱',
+    '',
+    '## view overview | 总览',
+    '### group g1 | 1. 主干模块 [blue]',
+    '- p1 [layers] 模块一 -> sub:s1 | 负责第一子系统调度与边界约束校验。',
+    '- p2 [layers] 模块二 -> sub:s2 | 负责第二子系统事务协调与状态回滚。',
+    '- leaf [book] 独立节点 | 负责补充校验输出与日志追踪。',
+    '### edges',
+    '- p1 -> p2',
+    '- p2 -> leaf',
+    '',
+    '## view s1 | 子图一',
+    '- a1 [book] 子卡一 | 子系统一内部核心校验组件说明。',
+    '- a2 [book] 子卡二 | 子系统一内部状态流转组件说明。',
+    '- a3 [book] 子卡三 | 子系统一内部异常处理组件说明。',
+    '- a4 [book] 子卡四 | 子系统一内部持久化输出组件说明。',
+    '',
+    '## view s2 | 子图二',
+    '- b1 [book] 子卡五 | 子系统二内部核心校验组件说明。',
+    '- b2 [book] 子卡六 | 子系统二内部状态流转组件说明。',
+    '- b3 [book] 子卡七 | 子系统二内部异常处理组件说明。',
+    '- b4 [book] 子卡八 | 子系统二内部持久化输出组件说明。',
+  ].join('\n')
+
+  const step1 = await h.call('atlas_create', { operationId: '017-2step-1', dsl: twoStepDsl })
+  assert.equal(step1.status, 'success', JSON.stringify(step1))
+  assert.equal('warnings' in step1, false, `第一步不应误报缺正文：${JSON.stringify(step1.warnings)}`)
+
+  // 第二步批量提交正文时漏掉 p2.md -> 精准兜底告警 node:p2（不误报已写的 node:p1）
+  h.setFile(`/one/${step1.notesDir}/p1.md`, '## 模块一总览\n完整契约说明。')
+  h.setFile(`/one/${step1.notesDir}/leaf.md`, '## 独立节点\n补充说明。')
+  const read1 = await h.call('atlas_read', { mapId: step1.mapId })
+  const step2 = await h.call('atlas_apply', {
+    mapId: step1.mapId,
+    expectedFingerprint: read1.fingerprint,
+    operationId: '017-2step-2',
+    notesDir: step1.notesDir,
+  })
+  assert.equal(step2.status, 'success', JSON.stringify(step2))
+  assert.ok(Array.isArray(step2.warnings))
+  assert.equal(step2.warnings.length, 1)
+  assert.equal(step2.warnings[0].code, 'subgraph_parent_missing_note')
+  assert.equal(step2.warnings[0].scope, 'node:p2')
+
+  // 2) 历史旧图存量缺陷（old-bad 坏公式正文、overview 零连线、p-missing 缺正文）下，局部修改 clean-node 不刷屏历史缺陷
+  const legacyBadNotes = 'dsh-knowledge-maps/.drafts/20261201-legacy-bad/notes'
+  h.setFile(`/one/${legacyBadNotes}/old-bad.md`, '坏公式 $\\frac{1}{\\left( x}$ 存量')
+  h.setFile(`/one/${legacyBadNotes}/clean-node.md`, '## 初始正常正文\n合法公式 $x^2 + y^2 = r^2$。')
+  const legacyDsl = [
+    '# 历史旧图',
+    '',
+    '## view overview | 总览',
+    '- old-bad [book] 历史坏公式卡 | 已有存量缺陷的旧节点摘要说明。',
+    '- clean-node [book] 正常节点 | 本次将局部微调的正文节点说明。',
+    '- p-missing [layers] 历史父节点 -> sub:sub-old | 历史缺少正文的父节点说明。',
+    '- x4 [book] 节点四 | 构成五节点无边卡片墙的历史节点。',
+    '- x5 [book] 节点五 | 构成五节点无边卡片墙的历史节点。',
+    '',
+    '## view sub-old | 旧子图',
+    '- o1 [book] 浅旧卡 | 历史浅子图节点说明。',
+  ].join('\n')
+  const legacyCreated = await h.call('atlas_create', {
+    operationId: '017-legacy-base',
+    dsl: legacyDsl,
+    notesDir: legacyBadNotes,
+  })
+  assert.equal(legacyCreated.status, 'success')
+  assert.ok(legacyCreated.warnings.length >= 4)
+
+  // 单节点正文微调 clean-node（改为另一段合法正文）：零告警，绝不对 old-bad / p-missing / overview / sub-old 刷屏
+  const singleNotesDir = 'dsh-knowledge-maps/.drafts/20261201-single-tweak/notes'
+  h.setFile(`/one/${singleNotesDir}/clean-node.md`, '## 更新后正文\n合法公式 $\\nabla L(\\theta)$。')
+  const legacyRead = await h.call('atlas_read', { mapId: legacyCreated.mapId })
+  const singleUpdate = await h.call('atlas_apply', {
+    mapId: legacyCreated.mapId,
+    expectedFingerprint: legacyRead.fingerprint,
+    operationId: '017-single-note',
+    notesDir: singleNotesDir,
+  })
+  assert.equal(singleUpdate.status, 'success', JSON.stringify(singleUpdate))
+  assert.equal('warnings' in singleUpdate, false, `单节点修改不应刷屏历史缺陷：${JSON.stringify(singleUpdate.warnings)}`)
+
+  // 定点插入（insertNote）合法公式到 clean-node：同样零告警
+  const afterSingleRead = await h.call('atlas_read', { mapId: legacyCreated.mapId })
+  const gap = await captureNoteGap(afterSingleRead.notes['clean-node'], legacyCreated.mapId, 'clean-node', 1)
+  assert.ok(gap)
+  const inserted = await h.call('atlas_apply', {
+    mapId: legacyCreated.mapId,
+    expectedFingerprint: afterSingleRead.fingerprint,
+    operationId: '017-insert-note',
+    insertNote: {
+      nodeId: 'clean-node',
+      anchor: gap.anchor,
+      kind: 'inline_formula',
+      markdown: '\\(O(n \\log n)\\)',
+    },
+  })
+  assert.equal(inserted.status, 'success', JSON.stringify(inserted))
+  assert.equal('warnings' in inserted, false)
+
+  // 3) 超大导图触发 > 12 条软告警：按 P0 -> P1 -> P2 排序截断并附带 warningsTruncated
+  const hugeNotes = 'dsh-knowledge-maps/.drafts/20261201-huge/notes'
+  h.setFile(`/one/${hugeNotes}/n0.md`, '- list\n  ```dsh-plot\n  {"version":1,"id":"p","kind":"function","series":[{"expression":"x"}]}\n  ```')
+  const hugeDslLines = [
+    '# 超量告警导图',
+    '',
+    '## view overview | 总览',
+    ...Array.from({ length: 22 }, (_, i) =>
+      i === 0
+        ? `- n0 [layers] 坏公式 $\\frac{1}{$ -> sub:sub0 | 极短`
+        : `- n${i} [layers] 标题过长用于触发节点文案失衡告警超过十六个字${i} -> sub:sub${i} | 摘要`,
+    ),
+    ...Array.from({ length: 22 }, (_, i) => `\n## view sub${i} | 子图${i}\n- s${i} [book] 浅卡${i} | 单卡浅子图`),
+  ]
+  const hugeCreated = await h.call('atlas_create', {
+    operationId: '017-huge-map',
+    dsl: hugeDslLines.join('\n'),
+    notesDir: hugeNotes,
+  })
+  assert.equal(hugeCreated.status, 'success', JSON.stringify(hugeCreated))
+  assert.equal(hugeCreated.warnings.length, 12)
+  assert.equal(hugeCreated.warnings[0].severity, 'P0')
+  assert.equal(hugeCreated.warnings[1].severity, 'P0')
+  assert.ok(typeof hugeCreated.warningsTruncated === 'number' && hugeCreated.warningsTruncated > 0)
+})

@@ -620,3 +620,119 @@ test('Stdio MCP Server：旧格式导图无感只读读取与 atlas_apply 默认
     await rm(workspace, { recursive: true, force: true })
   }
 })
+
+test('Stdio MCP Server：透传新版 <=450 字符描述、同源 instructions 与工具层非阻塞 warnings/截断', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-mcp-017-'))
+  const client = new McpTestClient(['--workspace', workspace])
+  try {
+    const init = await client.request('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'test-017', version: '1.0.0' },
+    })
+    assert.match(init.result.instructions, /236px/)
+    assert.match(init.result.instructions, /indented_dsh_plot/)
+    assert.match(init.result.instructions, /P0/)
+    client.notify('notifications/initialized')
+
+    const promptsList = await client.request('prompts/list')
+    const mindmapPrompt = promptsList.result.prompts.find((p: any) => p.name === 'mindmap')
+    assert.ok(mindmapPrompt)
+    assert.ok(mindmapPrompt.description.length > 0 && mindmapPrompt.description.length <= 450)
+
+    const promptGet = await client.request('prompts/get', {
+      name: 'mindmap',
+      arguments: { task: '对比架构方案' },
+    })
+    assert.match(promptGet.result.messages[0].content.text, /先诊断再建模/)
+
+    // 1. 合规调用省略 warnings 字段
+    const clean = await client.callTool('atlas_create', {
+      operationId: 'mcp-017-clean',
+      dsl: [
+        '# 合规图',
+        '',
+        '## view overview | 总览',
+        '### group g1 | 1. 输入层 [blue]',
+        '- n1 [book] 解析器 | 将原始文本解析为语法树并校验括号配对。',
+        '- n2 [check] 校验器 | 执行图结构、引用与字段类型完整校验。',
+        '### edges',
+        '- n1 -> n2',
+      ].join('\n'),
+    })
+    assert.equal(clean.isError, false)
+    assert.equal('warnings' in clean.payload, false)
+
+    // 2. 触发 P0 缩进图块与 P1 浅子图的非阻塞调用 + atlas_apply 修复后收敛
+    const draftNotes = 'dsh-knowledge-maps/.drafts/20261201-mcp-warn/notes'
+    await mkdir(join(workspace, draftNotes), { recursive: true })
+    await writeFile(
+      join(workspace, draftNotes, 'n1.md'),
+      [
+        '- 错误缩进：',
+        '  ```dsh-plot',
+        '  {"version":1,"id":"p1","kind":"function","series":[{"expression":"x^2"}]}',
+        '  ```',
+      ].join('\n'),
+      'utf8',
+    )
+    const warned = await client.callTool('atlas_create', {
+      operationId: 'mcp-017-warn',
+      dsl: [
+        '# 告警透传测试',
+        '',
+        '## view overview | 总览',
+        '- n1 [layers] 入口 -> sub:sub1 | 负责接收外部输入并下钻子图流程。',
+        '',
+        '## view sub1 | 浅子图',
+        '- s1 [book] 唯一子卡 | 仅有单节点的浅子图用于触发结构提醒。',
+      ].join('\n'),
+      notesDir: draftNotes,
+    })
+    assert.equal(warned.isError, false, JSON.stringify(warned.payload))
+    assert.equal(warned.payload.status, 'success')
+    assert.equal(warned.payload.warnings[0].code, 'indented_dsh_plot')
+    assert.equal(warned.payload.warnings[0].severity, 'P0')
+    assert.ok(warned.payload.warnings.some((w: any) => w.code === 'shallow_subgraph' && w.severity === 'P1'))
+
+    // 修复缩进图块并用 notes_only 提交 -> P0 消失，零 P0/P1 误报
+    const readAfter = await client.callTool('atlas_read', { mapId: warned.payload.mapId })
+    await writeFile(
+      join(workspace, draftNotes, 'n1.md'),
+      [
+        '## 入口说明',
+        '',
+        '```dsh-plot',
+        '{"version":1,"id":"p1","kind":"function","series":[{"expression":"x^2"}]}',
+        '```',
+      ].join('\n'),
+      'utf8',
+    )
+    const fixed = await client.callTool('atlas_apply', {
+      mapId: warned.payload.mapId,
+      expectedFingerprint: readAfter.payload.fingerprint,
+      operationId: 'mcp-017-fix-p0',
+      notesDir: draftNotes,
+    })
+    assert.equal(fixed.isError, false, JSON.stringify(fixed.payload))
+    assert.equal('warnings' in fixed.payload, false)
+
+    // 3. 超 12 条软告警经 MCP 返回截断结果与 warningsTruncated
+    const huge = await client.callTool('atlas_create', {
+      operationId: 'mcp-017-huge',
+      dsl: [
+        '# 超限透传',
+        '',
+        '## view overview | 总览',
+        ...Array.from({ length: 16 }, (_, i) => `- n${i} [layers] 超长标题超过十六个汉字视觉宽度上限示例${i} -> sub:s${i} | 短`),
+        ...Array.from({ length: 16 }, (_, i) => `\n## view s${i} | 子图${i}\n- c${i} [book] 子卡${i} | 浅子图`),
+      ].join('\n'),
+    })
+    assert.equal(huge.isError, false)
+    assert.equal(huge.payload.warnings.length, 12)
+    assert.ok(typeof huge.payload.warningsTruncated === 'number' && huge.payload.warningsTruncated > 0)
+  } finally {
+    await client.close()
+    await rm(workspace, { recursive: true, force: true })
+  }
+})

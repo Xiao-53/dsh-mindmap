@@ -1,3 +1,20 @@
+# 开发候选 0.4.8-preview.2
+
+2026-12-01，完成 017（[新版导图生成 Skill 分级约束与工具层确定性软告警闭环](../../specs/017-skill-constraint-sensors/spec.md)）全部代码、测试与离线评测基准实现：
+- **新版分层约束 Skill 与双通路同源**：重构 `src/server/prompts/SKILL.md`（frontmatter `description` 压缩至 `<= 450` 字符并在前 220 字符完整覆盖核心操作与 5 类题材，适配 DSH 宿主 500 字符截断；前置 6 类可混搭题材积木、4 组张力显式裁决、236px/91px 引擎物理对齐启发式、5 色继承与 14 图标语义、正文 L1–L3 梯度、`dsh-plot` 二分边界与 3 组正反微对照；完整保留既有安全边界并加入 `P0` 最多 1 轮自修 / `P1`–`P2` 按需优化规则），经 `src/server/prompts/authoring.ts` 与 DSH `/mindmap`、独立 stdio MCP 双通路 100% 同源复用。
+- **共享纯函数质量引擎与 9 项非阻塞软告警**：新建 `src/shared/map-quality.ts` 与 `src/server/tools/warnings.ts`，并在 `src/server/tools/engine.ts` 的 `atlas_create`、`atlas_preview`、`atlas_apply` 返回负载接入可选 `warnings`（含 2 项 `P0`：`indented_dsh_plot`、`invalid_katex_syntax`；4 项 `P1`：`view_node_overflow`、`shallow_subgraph`、`group_density_extreme`、`zero_edge_or_spaghetti`；3 项 `P2`：`edge_label_likely_truncated`、`card_text_imbalance`、`subgraph_parent_missing_note`）。实现视觉等效宽度防公式误报、两步建图第一步豁免、增量作用域收敛、`P0 → P1 → P2` 排序与 12 条上限截断（`warningsTruncated`）、零告警省略及同 `operationId` 幂等重放一致。
+- **离线量化体检与 12 题评测基准**：新增零依赖离线脚本 `scripts/eval-mindmap.mjs`（不打入插件产物）与三层漏斗验收文档 `docs/validation/017-skill-eval-rubric.md`（T01–T12 分层题集、Tier 1 门槛、Tier 2 盲评量表与 560px 窄侧栏复核清单、Tier 3 反模板指标）。
+
+### 验证与未验证项
+- **已通过（自动化）**：
+  - `npm.cmd run typecheck`、`npm.cmd run build`、`npm.cmd run pack:plugin` 通过（预览包白名单仅含 `lib/index.js`、`lib/client.js`、`lib/typert.js`、`cordis.yml`、`package.json`、`LICENSE`/`README` 规则项，不含 `scripts/eval-mindmap.mjs` 与 `docs/validation/`）。
+  - `tests/shared/map-quality.test.ts`（7/7）、`tests/integration/host-contract.test.ts`（2/2）、`tests/integration/atlas-tools-internal.test.ts`（14/14）、`tests/integration/mcp-server.test.ts`（5/5）全部通过；全库运行仍包含与 017 无关的 7 项既有历史失败（与 016 基线一致）。
+- **待人工验收（真实模型 A/B 与 DSH 560px 窄侧栏，详见 [017 验收基准](017-skill-eval-rubric.md)）**：
+  1. T01–T12 十二道分层题的真实模型跨题材 A/B 生成对比与 Tier 2 双序盲评。
+  2. DSH Desktop 560px 窄侧栏真机卡片折行、91px 短边胶囊可读性、KaTeX/`dsh-plot` 渲染及 `P0` 自修与显式例外遵从度观察。
+
+[本地预览包](../../dist/previews/xiao-53-dsh-mindmap-0.4.8-preview.2.tgz) · [实现任务清单](../../specs/017-skill-constraint-sensors/tasks.md)
+
 # 开发候选 0.4.8-preview.1
 
 2026-12-01，完成 016（[导图高速无感保存与异常可恢复保障](../../specs/016-fast-resilient-save/spec.md)）全部实现与 Layer 1 自动化验证：

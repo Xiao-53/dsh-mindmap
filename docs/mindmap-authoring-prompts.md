@@ -1,5 +1,7 @@
 # 运行时提示词编辑入口
 
+0.4.8-preview.2（017 双闭环）补充：重构 [`src/server/prompts/SKILL.md`](../src/server/prompts/SKILL.md)（`description <= 450` 字符并在前 220 字符完整覆盖核心操作、行内公式/SVG 图表与 5 类题材，适配 DSH 宿主 500 字符目录截断；前置三层自由度分级约束、4 组张力显式裁决、6 类可混搭原型积木、6 项引擎物理对齐不变量、5 色继承与 14 图标语义、正文 L1–L3 梯度、`dsh-plot` 二分边界与 3 组正反微对照；保留全部既有安全与协作边界，并新增 `P0`/`P1`/`P2` 软告警分级处置规则）。`atlas_create` / `atlas_preview` / `atlas_apply` 在校验通过后支持返回可选非阻塞 `warnings`（最多 12 条，保留全部 `P0` 并附 `warningsTruncated`，零告警省略），详见 [工具软告警契约](../specs/017-skill-constraint-sensors/contracts/tool-warnings-contract.md) 与 [017 三层评测基准](validation/017-skill-eval-rubric.md)。
+
 0.3.11补充：失败占位由插件处理；skill提醒模型不扫描或删除地图及事务文件，不把atlas_list.incompleteCreates当成可读取地图。仅用户明确要求时调用atlas_cleanup_create清理指定mapId/operationId并由宿主授权；手动入口在回收站标题右侧“未完成创建”。清理会作废旧请求，不自动重新建图。具体规则见[交付说明](archive/validation/0.3.11.md)。
 
 插件内嵌的 mindmap skill 源文件位于标准 Markdown 文件 `src/server/prompts/SKILL.md`（带 YAML frontmatter：`name`、`description`、`whenToUse`），由 `src/server/prompts/authoring.ts` 在构建期经 esbuild 内联进 `lib/index.js`（开发/测试态直读文件），同目录 `register.ts` 通过 DSH 原生 `ctx.skills.register` 注册为 `/mindmap` 虚拟 skill。0.3.9 起使用 DSH 原生 `/mindmap` skill 入口，旧 `/minimap` 指令及其恢复子命令完全删除。编辑 `src/server/prompts/SKILL.md` 后需重新构建安装包并在 DSH 更新插件。工具参数由 `src/server/tools/schemas.ts` 校验，修改文案不会改变 schema。

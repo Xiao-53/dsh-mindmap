@@ -18,6 +18,7 @@ import { Transactions, type TransactionPort } from '../transaction.ts'
 import { candidate, validateCandidatePlots } from './candidate.ts'
 import type { DraftPort, SavedDslDraft } from './draft-storage.ts'
 import { applySchema, cleanupCreateSchema, createSchema, listSchema, previewSchema, readSchema } from './schemas.ts'
+import { buildCreateInspectionContext, buildInspectionContext, collectToolWarnings, withWarningFields } from './warnings.ts'
 
 export { listSchema }
 
@@ -412,15 +413,23 @@ export class AtlasToolEngine {
           if (!latestReservation) await txPort.put(reservationPath, request, null)
 
           const mutations = await fileMutations(txPort, files)
-          const result = {
-            status: 'success',
-            operationId: args.operationId,
-            mapId,
-            affectedIds: proposal.affectedIds,
-            draftDir: finalDraftDir,
-            notesDir: finalNotesDir,
-            summary: '思维导图已创建',
-          }
+          const warningReport = collectToolWarnings(
+            proposal.map,
+            proposal.notes,
+            buildCreateInspectionContext(proposal.map, args.notesDir !== undefined, Object.keys(notes).length),
+          )
+          const result = withWarningFields(
+            {
+              status: 'success',
+              operationId: args.operationId,
+              mapId,
+              affectedIds: proposal.affectedIds,
+              draftDir: finalDraftDir,
+              notesDir: finalNotesDir,
+              summary: '思维导图已创建',
+            },
+            warningReport,
+          )
           return await tx.commit(
             args.operationId,
             request,
@@ -686,6 +695,23 @@ export class AtlasToolEngine {
       // previewToken 绑定编译后的规范化变更集合哈希，使 dsl -> preview_required(draftFile) -> atlas_preview(dslFile) -> atlas_apply(dslFile) 100% 匹配。
       const previewRequestHash = await hash(computedChanges)
 
+      const inspectionMode = hasInsertNote ? 'insert_note' : dslText !== undefined ? 'structural' : 'notes_only'
+      const warningReport = collectToolWarnings(
+        proposal.map,
+        proposal.notes,
+        buildInspectionContext({
+          mode: inspectionMode,
+          beforeMap: snapshot.map,
+          beforeNotes: snapshot.notes,
+          afterMap: proposal.map,
+          computedChanges,
+          hasNotesDir,
+          hasRemoveNotes,
+          notesUpdateCount: notesUpdates ? Object.keys(notesUpdates).length : 0,
+          ...(hasInsertNote ? { insertNodeId: args.insertNote.nodeId } : {}),
+        }),
+      )
+
       if (name === 'atlas_preview') {
         this.prunePreviews()
         const token = randomUUID()
@@ -698,13 +724,16 @@ export class AtlasToolEngine {
           approved: false,
           createdAt: Date.now(),
         })
-        return {
-          status: 'preview',
-          previewToken: token,
-          affectedIds: proposal.affectedIds,
-          removals: proposal.removals,
-          summary: '候选已校验，尚未保存',
-        }
+        return withWarningFields(
+          {
+            status: 'preview',
+            previewToken: token,
+            affectedIds: proposal.affectedIds,
+            removals: proposal.removals,
+            summary: '候选已校验，尚未保存',
+          },
+          warningReport,
+        )
       }
 
       if (proposal.removals.length) {
@@ -731,14 +760,17 @@ export class AtlasToolEngine {
         throw new AtlasError('version_conflict', '笔记目标已被占用，原文件已保留')
       }
 
-      const result = {
-        status: 'success',
-        operationId: args.operationId,
-        mapId,
-        affectedIds: proposal.affectedIds,
-        ...draftMeta,
-        summary: '变更已保存',
-      }
+      const result = withWarningFields(
+        {
+          status: 'success',
+          operationId: args.operationId,
+          mapId,
+          affectedIds: proposal.affectedIds,
+          ...draftMeta,
+          summary: '变更已保存',
+        },
+        warningReport,
+      )
 
       const saved = await tx.commit(
         args.operationId,
