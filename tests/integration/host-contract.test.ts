@@ -172,7 +172,7 @@ test('/mindmap 符合 017 分级约束、<=450 字符描述门禁、双通路同
     '## 6. 轻量 Markdown DSL 语法与两步建图',
     '## 7. 局部修改、软告警分级处置与安全异常协议',
     '## 8. 提交前自检与交付反馈',
-    '学科理论', '学术论文', '软件系统', '业务流程', '多方案对比选型', '反套壳硬禁令', '虚假先后依赖',
+    '学科理论', '学术论文', '软件系统', '业务流程', '多方案对比选型', '反套壳原则', '虚假先后依赖',
     '四组内在张力显式裁决', '236px', '91px', 'Sifting', '入度为 0', '独立入口', '唯一根节点', '编造 `dependency`',
     '核心职责', '失效约束', '触发条件', '分支判据', '可观察的检验标准',
     '不能假设模型知道侧栏当前打开或选中的对象', '已有子图优先扩展', '保存成功后插件自动刷新并打开目标图',
@@ -180,7 +180,7 @@ test('/mindmap 符合 017 分级约束、<=450 字符描述门禁、双通路同
     '进入子图', 'area', 'scatter', 'donut', 'L1', 'L2', 'L3',
     '-> sub:', '.drafts/', 'notesDir', 'removeNoteIds', 'insertNote', 'preview_required',
     'incompleteCreates', 'create_discarded',
-    '必须主动使用 LaTeX', '严禁在 `title`/`summary` 写块级语法', '\\lvert', '\\lVert', '\\mid',
+    '主动使用规范 LaTeX', '不在 `title`/`summary` 写块级语法', '\\lvert', '\\lVert', '\\mid',
     'P0', 'P1', 'P2', 'indented_dsh_plot', 'invalid_katex_syntax', '最多 1 轮', '尊重用户显式例外',
   ]) {
     assert.ok(mindmapAuthoring.includes(rule), `SKILL.md 缺少关键约束：${rule}`)
