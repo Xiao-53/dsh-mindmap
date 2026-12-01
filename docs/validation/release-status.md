@@ -1,4 +1,4 @@
-# 开发候选 0.4.7-preview.18
+# 开发候选 0.4.8-preview.1
 
 2026-12-01，完成 016（[导图高速无感保存与异常可恢复保障](../../specs/016-fast-resilient-save/spec.md)）全部实现与 Layer 1 自动化验证：
 - **服务端读校验极速化与有界缓存**：`createHostFiles` 缓存单次请求固定目录锚点；`readSnapshot` / `readSnapshotWithMeta` 改为并发度 8 读取并采用全文件并发轻量 `port.verify` 复核；引入进程内有界 LRU `VerifiedSnapshotEntry`（上限 16 图）与 `MemoryReceiptEntry`（上限 256 条），`commitEdit` 移除 4 遍冗余全图 `readSnapshot`。
@@ -18,7 +18,7 @@
   4. 分别注入合法未完结锁与损坏 `active.json`，核对前者自动自愈直开、后者单按钮确认解锁且不丢正文。
   5. 编辑态清空标题点“完成”，核对明确禁空提示并留在编辑态。
 
-[本地预览包](../../dist/previews/xiao-53-dsh-mindmap-0.4.7-preview.18.tgz) · [实现任务清单](../../specs/016-fast-resilient-save/tasks.md)
+[本地预览包](../../dist/previews/xiao-53-dsh-mindmap-0.4.8-preview.1.tgz) · [实现任务清单](../../specs/016-fast-resilient-save/tasks.md)
 
 # 正式版本 v0.4.7
 
