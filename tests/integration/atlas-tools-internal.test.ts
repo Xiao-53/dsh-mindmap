@@ -1138,3 +1138,112 @@ test('017 US3: 两步建图豁免与第二步兜底、历史旧图局部微调�
   assert.equal(hugeCreated.warnings[1].severity, 'P0')
   assert.ok(typeof hugeCreated.warningsTruncated === 'number' && hugeCreated.warningsTruncated > 0)
 })
+
+test('工具层护栏：硬拦截未绑定子图、批量诊断视图/分组误用笔记名并返回正文落盘回执', async () => {
+  const h = harness()
+
+  // 1) atlas_create 存在未绑定入口节点的非根子图：硬拒且零正式写入，返回草稿路径与行号诊断
+  const orphanCreate = await h.call('atlas_create', {
+    operationId: 'guard-orphan-create',
+    dsl: [
+      '# 高并发秒杀',
+      '## view overview | 总览',
+      '### group entry | 1. 入口 [blue]',
+      '- gw [arrows] 网关限流 | 令牌桶限流保护后端服务',
+      '- lua [formula] 原子扣减 | 单脚本判重并原子扣减库存',
+      '### edges',
+      '- gw -> lua',
+      '',
+      '## view lua-detail | 扣减子图',
+      '### group g1 | 1. 扣减细则 [sage]',
+      '- s1 [book] 细则一 | 校验参数合法性与签名',
+      '- s2 [book] 细则二 | 读取库存键并执行扣减',
+      '- s3 [book] 细则三 | 写入已购集合防止复购',
+      '- s4 [book] 细则四 | 投递异步消息返回结果',
+      '### edges',
+      '- s1 -> s2',
+      '- s2 -> s3',
+      '- s3 -> s4',
+    ].join('\n'),
+  })
+  assert.equal(orphanCreate.status, 'invalid_data')
+  assert.match(orphanCreate.message, /lua-detail/)
+  assert.ok(orphanCreate.diagnostics.some((d: any) => d.code === 'unbound_subgraph' && d.path === 'dsl:9'))
+  assert.ok(orphanCreate.draftFile)
+
+  // 修正绑定后重试创建成功，且返回明确的正文落盘回执（0 篇正文）
+  const fixedDsl = [
+    '# 高并发秒杀',
+    '## view overview | 总览',
+    '### group entry | 1. 入口 [blue]',
+    '- gw [arrows] 网关限流 | 令牌桶限流保护后端服务',
+    '- lua [formula] 原子扣减 -> sub:lua-detail | 单脚本判重并原子扣减库存',
+    '### edges',
+    '- gw -> lua',
+    '',
+    '## view lua-detail | 扣减子图',
+    '### group g1 | 1. 扣减细则 [sage]',
+    '- s1 [book] 细则一 | 校验参数合法性与签名',
+    '- s2 [book] 细则二 | 读取库存键并执行扣减',
+    '- s3 [book] 细则三 | 写入已购集合防止复购',
+    '- s4 [book] 细则四 | 投递异步消息返回结果',
+    '### edges',
+    '- s1 -> s2',
+    '- s2 -> s3',
+    '- s3 -> s4',
+  ].join('\n')
+  h.setFile(`/one/${orphanCreate.draftFile}`, fixedDsl)
+  const created = await h.call('atlas_create', {
+    operationId: 'guard-orphan-create',
+    dslFile: orphanCreate.draftFile,
+  })
+  assert.equal(created.status, 'success', JSON.stringify(created))
+  assert.equal(created.nodeCount, 6)
+  assert.equal(created.notesCount, 0)
+  assert.equal(created.notesWrittenCount, undefined)
+  assert.match(created.summary, /共 6 节点，暂未提交正文/)
+
+  // 2) atlas_apply 新增未绑定非根子图：同样硬拒并给出行号诊断
+  const addOrphan = await h.call('atlas_apply', {
+    mapId: created.mapId,
+    expectedFingerprint: created.fingerprint,
+    operationId: 'guard-add-orphan-view',
+    dsl: `${fixedDsl}\n\n## view extra-orphan | 孤儿新子图\n- x1 [book] 节点一 | 说明\n`,
+  })
+  assert.equal(addOrphan.status, 'invalid_data')
+  assert.match(addOrphan.message, /extra-orphan/)
+  assert.ok(addOrphan.diagnostics.some((d: any) => d.code === 'unbound_subgraph'))
+
+  // 3) notesDir 同时误放视图 ID、分组 ID 与不存在节点名：一次性全部报出并指明角色
+  const badNotesDir = 'dsh-knowledge-maps/.drafts/20261201-bad-notes/notes'
+  h.setFile(`/one/${badNotesDir}/overview.md`, '# 误写成视图 ID')
+  h.setFile(`/one/${badNotesDir}/entry.md`, '# 误写成分组 ID')
+  h.setFile(`/one/${badNotesDir}/ghost.md`, '# 不存在节点')
+  const badNotesRes = await h.call('atlas_apply', {
+    mapId: created.mapId,
+    expectedFingerprint: created.fingerprint,
+    operationId: 'guard-bad-notes',
+    notesDir: badNotesDir,
+  })
+  assert.equal(badNotesRes.status, 'invalid_data')
+  assert.match(badNotesRes.message, /overview（视图 ID/)
+  assert.match(badNotesRes.message, /entry（分组 ID/)
+  assert.match(badNotesRes.message, /ghost（不存在的节点 ID/)
+  assert.equal(badNotesRes.diagnostics.length, 3)
+
+  // 4) 正确提交 2 篇正文：返回明确的正文写入与覆盖计数回执
+  const goodNotesDir = 'dsh-knowledge-maps/.drafts/20261201-good-notes/notes'
+  h.setFile(`/one/${goodNotesDir}/gw.md`, '# 网关限流\n\n令牌桶参数与降级阈值。')
+  h.setFile(`/one/${goodNotesDir}/lua.md`, '# 原子扣减总览\n\n子图涵盖签名校验到消息投递全过程。')
+  const applied = await h.call('atlas_apply', {
+    mapId: created.mapId,
+    expectedFingerprint: created.fingerprint,
+    operationId: 'guard-good-notes',
+    notesDir: goodNotesDir,
+  })
+  assert.equal(applied.status, 'success', JSON.stringify(applied))
+  assert.equal(applied.nodeCount, 6)
+  assert.equal(applied.notesCount, 2)
+  assert.equal(applied.notesWrittenCount, 2)
+  assert.match(applied.summary, /本次写入 2 篇正文，当前共 2\/6 节点含正文/)
+})

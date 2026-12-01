@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { DRAFT_NOTES_SUBDIR, extractDslTopic } from '../../shared/draft-paths.ts'
-import { diffMapToChanges, formatAtlasDsl, parseAtlasDsl } from '../../shared/dsl.ts'
+import { assertNoteTargetNodes, diffMapToChanges, formatAtlasDsl, parseAtlasDsl } from '../../shared/dsl.ts'
 import { digest } from '../../shared/fingerprint.ts'
 import { fillLayout } from '../../shared/layout.ts'
 import { planLegacyMapMigration } from '../../shared/legacy-migrate.ts'
@@ -151,6 +151,35 @@ function extractDiagnostics(e: unknown): Diagnostic[] {
     return (e as { diagnostics: Diagnostic[] }).diagnostics
   }
   return []
+}
+
+function formatSaveReceipt(
+  kind: 'create' | 'apply',
+  totalNodes: number,
+  totalNoted: number,
+  written: number,
+  removed: number,
+) {
+  let summary: string
+  if (kind === 'create') {
+    summary =
+      written > 0
+        ? `思维导图已创建（本次写入 ${written} 篇正文，当前共 ${totalNoted}/${totalNodes} 节点含正文）`
+        : `思维导图已创建（共 ${totalNodes} 节点，暂未提交正文）`
+  } else {
+    const parts: string[] = []
+    if (written > 0) parts.push(`本次写入 ${written} 篇正文`)
+    if (removed > 0) parts.push(`本次清空 ${removed} 篇正文`)
+    parts.push(`当前共 ${totalNoted}/${totalNodes} 节点含正文`)
+    summary = `变更已保存（${parts.join('，')}）`
+  }
+  return {
+    nodeCount: totalNodes,
+    notesCount: totalNoted,
+    ...(written > 0 ? { notesWrittenCount: written } : {}),
+    ...(removed > 0 ? { notesRemovedCount: removed } : {}),
+    summary,
+  }
 }
 
 export class AtlasToolEngine {
@@ -357,13 +386,9 @@ export class AtlasToolEngine {
       const finalNotesDir = readNotes?.notesDir ?? savedDraft?.notesDir ?? `${finalDraftDir}/${DRAFT_NOTES_SUBDIR}`
 
       try {
-        const parsed = parseAtlasDsl(dslText)
+        const parsed = parseAtlasDsl(dslText, { requireBoundSubgraphs: true })
         const map: any = { ...parsed.content, id: mapId, schemaVersion: 1 }
-        for (const nodeId of Object.keys(notes)) {
-          if (!map.nodes.some((n: any) => n.id === nodeId)) {
-            throw new AtlasError('invalid_data', `笔记节点不存在：${nodeId}`)
-          }
-        }
+        assertNoteTargetNodes(Object.keys(notes), map)
         for (const n of map.nodes) {
           if (notes[n.id]) n.notePath = `notes/${n.id}.md`
         }
@@ -418,6 +443,7 @@ export class AtlasToolEngine {
             proposal.notes,
             buildCreateInspectionContext(proposal.map, args.notesDir !== undefined, Object.keys(notes).length),
           )
+          const notedCount = proposal.map.nodes.filter(n => Boolean(n.notePath)).length
           const result = withWarningFields(
             {
               status: 'success',
@@ -426,7 +452,7 @@ export class AtlasToolEngine {
               affectedIds: proposal.affectedIds,
               draftDir: finalDraftDir,
               notesDir: finalNotesDir,
-              summary: '思维导图已创建',
+              ...formatSaveReceipt('create', proposal.map.nodes.length, notedCount, notedCount, 0),
             },
             warningReport,
           )
@@ -570,6 +596,28 @@ export class AtlasToolEngine {
         }
       } else if (dslText !== undefined) {
         const parsed = parseAtlasDsl(dslText)
+        const existingViewIds = new Set(snapshot.map.views.map(v => v.id))
+        const newlyAddedUnbound = parsed.content.views.filter(
+          v => v.id !== parsed.content.rootViewId && !v.centerNodeId && !existingViewIds.has(v.id),
+        )
+        if (newlyAddedUnbound.length > 0) {
+          const diagnostics: Diagnostic[] = newlyAddedUnbound.map(v => {
+            const lineNo = parsed.viewLineNumbers?.[v.id] ?? 1
+            return {
+              path: `dsl:${lineNo}`,
+              code: 'unbound_subgraph',
+              message: `新增子图 ${v.id} 未绑定到任何父节点，侧栏将无法下钻；请在父视图节点后添加 \`-> sub:${v.id}\` 或在子图头注明 \`(of <nodeId>)\``,
+            }
+          })
+          const list = newlyAddedUnbound
+            .map(v => `${v.id}（第 ${parsed.viewLineNumbers?.[v.id] ?? '?'} 行）`)
+            .join('、')
+          throw new AtlasError(
+            'invalid_data',
+            `存在 ${newlyAddedUnbound.length} 个未绑定入口节点的新增子图，侧栏无法下钻：${list}。请在父视图对应节点后加 \`-> sub:<子图ID>\` 或在子图头注明 \`(of <nodeId>)\``,
+            diagnostics,
+          )
+        }
         computedChanges = diffMapToChanges(snapshot.map, parsed.content, {
           currentNotes: snapshot.notes,
           ...(notesUpdates !== undefined ? { notesUpdates } : {}),
@@ -587,10 +635,8 @@ export class AtlasToolEngine {
       } else {
         const removeSet = new Set(removeNoteIds)
         if (notesUpdates) {
+          assertNoteTargetNodes(Object.keys(notesUpdates), snapshot.map)
           for (const [nodeId, markdown] of Object.entries(notesUpdates)) {
-            if (!snapshot.map.nodes.some(n => n.id === nodeId)) {
-              throw new AtlasError('invalid_data', `笔记目标节点不存在：${nodeId}`)
-            }
             if (removeSet.has(nodeId)) {
               throw new AtlasError('invalid_data', `节点 ${nodeId} 不能同时出现在 notesDir 与 removeNoteIds 中`)
             }
@@ -760,6 +806,9 @@ export class AtlasToolEngine {
         throw new AtlasError('version_conflict', '笔记目标已被占用，原文件已保留')
       }
 
+      const totalNoted = proposal.map.nodes.filter(n => Boolean(n.notePath)).length
+      const writtenNotes = computedChanges.filter(c => c.op === 'set_note').length
+      const removedNotes = computedChanges.filter(c => c.op === 'remove_note').length
       const result = withWarningFields(
         {
           status: 'success',
@@ -767,7 +816,7 @@ export class AtlasToolEngine {
           mapId,
           affectedIds: proposal.affectedIds,
           ...draftMeta,
-          summary: '变更已保存',
+          ...formatSaveReceipt('apply', proposal.map.nodes.length, totalNoted, writtenNotes, removedNotes),
         },
         warningReport,
       )

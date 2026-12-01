@@ -7,7 +7,7 @@ import {
   parseDraftRelativePath,
   validateDraftDirName,
 } from '../../src/shared/draft-paths.ts'
-import { diffMapToChanges, formatAtlasDsl, parseAtlasDsl } from '../../src/shared/dsl.ts'
+import { assertNoteTargetNodes, diffMapToChanges, formatAtlasDsl, parseAtlasDsl } from '../../src/shared/dsl.ts'
 import type { KnowledgeMap } from '../../src/shared/map-types.ts'
 import { validateMap } from '../../src/shared/validate-map.ts'
 import { candidate } from '../../src/server/tools/candidate.ts'
@@ -444,5 +444,67 @@ test('candidate 与 diffMapToChanges：支持解除已有子图关联及在原�
   assert.throws(
     () => candidate({ map: current, notes: {}, fingerprint: 'fp-1' }, [{ op: 'set_child_view', nodeId: 'm1', viewId: 'sub2' }]),
     /已有子图必须复用；先显式解除原关联/,
+  )
+})
+
+test('parseAtlasDsl(requireBoundSubgraphs) 一次拦截全部未绑定入口节点的非根子图', () => {
+  const orphanDsl = [
+    '# 秒杀系统',
+    '## view overview | 总览',
+    '### group entry | 1. 入口 [blue]',
+    '- lua [formula] 原子扣减 | 说明',
+    '- mq [arrows] 异步削峰 | 说明',
+    '',
+    '## view lua-detail | 扣减子图',
+    '- s1 [book] 细节1 | 细节',
+    '',
+    '## view order-flow | 下单子图',
+    '- s2 [book] 细节2 | 细节',
+  ].join('\n')
+
+  assert.throws(
+    () => parseAtlasDsl(orphanDsl, { requireBoundSubgraphs: true }),
+    (err: any) => {
+      assert.equal(err.code, 'invalid_data')
+      assert.match(err.message, /lua-detail（第 7 行）/)
+      assert.match(err.message, /order-flow（第 10 行）/)
+      assert.equal(err.diagnostics.length, 2)
+      assert.deepEqual(err.diagnostics.map((d: any) => d.code), ['unbound_subgraph', 'unbound_subgraph'])
+      return true
+    },
+  )
+
+  const boundDsl = orphanDsl
+    .replace('- lua [formula] 原子扣减 | 说明', '- lua [formula] 原子扣减 -> sub:lua-detail | 说明')
+    .replace('## view order-flow | 下单子图', '## view order-flow | 下单子图 (of mq)')
+  const parsed = parseAtlasDsl(boundDsl, { requireBoundSubgraphs: true })
+  assert.equal(parsed.content.views.find(v => v.id === 'lua-detail')?.centerNodeId, 'lua')
+  assert.equal(parsed.content.views.find(v => v.id === 'order-flow')?.centerNodeId, 'mq')
+})
+
+test('assertNoteTargetNodes 一次汇总全部非法笔记文件名并识别视图/分组 ID 误用', () => {
+  const parsed = parseAtlasDsl([
+    '# 测试导图',
+    '## view overview | 总览',
+    '### group entry | 1. 入口 [blue]',
+    '- gw [arrows] 网关 | 入口限流',
+    '- lua [formula] 扣减 | 原子预扣',
+  ].join('\n'))
+
+  assert.throws(
+    () => assertNoteTargetNodes(['gw', 'overview', 'entry', 'ghost'], parsed.content),
+    (err: any) => {
+      assert.equal(err.code, 'invalid_data')
+      assert.match(err.message, /overview（视图 ID/)
+      assert.match(err.message, /entry（分组 ID/)
+      assert.match(err.message, /ghost（不存在的节点 ID/)
+      assert.match(err.message, /有效节点 ID：gw, lua/)
+      assert.equal(err.diagnostics.length, 3)
+      assert.deepEqual(
+        err.diagnostics.map((d: any) => d.path),
+        ['notes/overview.md', 'notes/entry.md', 'notes/ghost.md'],
+      )
+      return true
+    },
   )
 })

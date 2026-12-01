@@ -62,6 +62,46 @@ export interface DslMapContent {
 export interface ParsedAtlasDsl {
   operationId?: string
   content: DslMapContent
+  viewLineNumbers?: Record<string, number>
+}
+
+export interface ParseAtlasDslOptions {
+  /** 严格要求所有非根子图必须通过父节点 `-> sub:<id>` 或子图头 `(of <nodeId>)` 绑定入口节点（防止生成无法下钻的孤儿视图）。 */
+  requireBoundSubgraphs?: boolean
+}
+
+export function assertNoteTargetNodes(
+  noteIds: readonly string[],
+  map: Pick<DslMapContent, 'nodes' | 'views'>,
+): void {
+  const nodeIdSet = new Set(map.nodes.map(n => n.id))
+  const missing = noteIds.filter(id => !nodeIdSet.has(id))
+  if (missing.length === 0) return
+
+  const viewIds = new Set(map.views.map(v => v.id))
+  const groupIds = new Set(map.views.flatMap(v => v.groups.map(g => g.id)))
+  const diagnostics: Diagnostic[] = []
+  const reasons: string[] = []
+  for (const id of missing) {
+    const role = viewIds.has(id)
+      ? '视图 ID（仅节点支持 <nodeId>.md，视图无独立正文）'
+      : groupIds.has(id)
+        ? '分组 ID（仅节点支持 <nodeId>.md，分组无独立正文）'
+        : '不存在的节点 ID'
+    const message = `notes/${id}.md 目标无效：${id} 是${role}`
+    diagnostics.push({ path: `notes/${id}.md`, code: 'invalid_note_target', message })
+    reasons.push(`${id}（${role}）`)
+  }
+  const validIds = map.nodes.map(n => n.id)
+  const sample =
+    validIds.length <= 40
+      ? validIds.join(', ')
+      : `${validIds.slice(0, 40).join(', ')} ...（共 ${validIds.length} 个）`
+  throw new DslError(
+    'invalid_data',
+    `notesDir 中有 ${missing.length} 个文件名不是有效节点 ID：${reasons.join('；')}。有效节点 ID：${sample}`,
+    diagnostics,
+  )
 }
 
 interface ParsedViewDraft {
@@ -228,7 +268,7 @@ function parseGroupHeader(rest: string, lineNo: number, nextAutoNumber: number):
   return { id, title, number, category }
 }
 
-export function parseAtlasDsl(source: string): ParsedAtlasDsl {
+export function parseAtlasDsl(source: string, options?: ParseAtlasDslOptions): ParsedAtlasDsl {
   const normalized = source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
   const lines = normalized.split('\n')
 
@@ -460,6 +500,8 @@ export function parseAtlasDsl(source: string): ParsedAtlasDsl {
   }
 
   const finalViews: View[] = []
+  const viewLineNumbers: Record<string, number> = {}
+  const unboundSubgraphs: Array<{ id: string; lineNo: number }> = []
   const relations: Relation[] = []
   const usedRelationIds = new Set<string>()
   const relationKeyToId = new Map<string, string>()
@@ -469,10 +511,14 @@ export function parseAtlasDsl(source: string): ParsedAtlasDsl {
 
   for (let idx = 0; idx < views.length; idx++) {
     const v = views[idx]
+    viewLineNumbers[v.id] = v.lineNo
     const nodeLink = subviewLinksFromNodes.get(v.id)
     const centerNodeId = v.explicitCenterNodeId ?? nodeLink?.nodeId
     if (v.explicitCenterNodeId && nodeLink && v.explicitCenterNodeId !== nodeLink.nodeId) {
       throw dslError(v.lineNo, `视图 ${v.id} 的中心节点 (${v.explicitCenterNodeId}) 与节点连向 (${nodeLink.nodeId}) 不一致`)
+    }
+    if (idx > 0 && !centerNodeId) {
+      unboundSubgraphs.push({ id: v.id, lineNo: v.lineNo })
     }
     if (centerNodeId) {
       const centerNode = nodeMap.get(centerNodeId)
@@ -562,9 +608,24 @@ export function parseAtlasDsl(source: string): ParsedAtlasDsl {
     })
   }
 
+  if (options?.requireBoundSubgraphs && unboundSubgraphs.length > 0) {
+    const diagnostics: Diagnostic[] = unboundSubgraphs.map(item => ({
+      path: `dsl:${item.lineNo}`,
+      code: 'unbound_subgraph',
+      message: `子图 ${item.id} 未绑定到任何父节点，侧栏将无法下钻；请在父视图节点后添加 \`-> sub:${item.id}\` 或在子图头注明 \`(of <nodeId>)\``,
+    }))
+    const list = unboundSubgraphs.map(item => `${item.id}（第 ${item.lineNo} 行）`).join('、')
+    throw new DslError(
+      'invalid_data',
+      `存在 ${unboundSubgraphs.length} 个未绑定入口节点的子图，侧栏无法下钻：${list}。请在父视图对应节点后加 \`-> sub:<子图ID>\` 或在子图头注明 \`(of <nodeId>)\``,
+      diagnostics,
+    )
+  }
+
   const finalNodes = [...nodeMap.values()].map(({ firstViewId: _ignored, ...node }) => node)
   return {
     ...(operationId ? { operationId } : {}),
+    viewLineNumbers,
     content: {
       title: mapTitle,
       rootViewId: rootView.id,
@@ -882,10 +943,8 @@ export function diffMapToChanges(
   const removeSet = new Set(options?.removeNoteIds ?? [])
 
   if (options?.notesUpdates) {
+    assertNoteTargetNodes(Object.keys(options.notesUpdates), target)
     for (const [nodeId, markdown] of Object.entries(options.notesUpdates)) {
-      if (!targetNodeById.has(nodeId)) {
-        throw new DslError('invalid_data', `笔记目标节点不存在：${nodeId}`)
-      }
       if (removeSet.has(nodeId)) {
         throw new DslError('invalid_data', `节点 ${nodeId} 不能同时出现在 notesDir 与 removeNoteIds 中`)
       }
