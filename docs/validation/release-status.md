@@ -1,3 +1,25 @@
+# 开发候选 0.4.7-preview.18
+
+2026-12-01，完成 016（[导图高速无感保存与异常可恢复保障](../../specs/016-fast-resilient-save/spec.md)）全部实现与 Layer 1 自动化验证：
+- **服务端读校验极速化与有界缓存**：`createHostFiles` 缓存单次请求固定目录锚点；`readSnapshot` / `readSnapshotWithMeta` 改为并发度 8 读取并采用全文件并发轻量 `port.verify` 复核；引入进程内有界 LRU `VerifiedSnapshotEntry`（上限 16 图）与 `MemoryReceiptEntry`（上限 256 条），`commitEdit` 移除 4 遍冗余全图 `readSnapshot`。
+- **单/多文件分层提交与零回声刷新**：纯 `layout.json` 拖拽与纯更新既有 `notes/<id>.md` 走单次原生原子条件写 + 内存回执（零 `.transactions/` 目录堆积）；多文件/新增图片/旧格式迁移维持完整 `Transactions.commit()` 回滚。`watchPaths` 移除 `.transactions` 监听，`op: 'read'` 与 `HostAdapter.readIfChanged` 支持 `ifNoneMatch` 零闪烁跳过自身保存回声。
+- **同图非阻塞交互与零死锁逃生**：同图点击/切节点/关详情/按 Esc/点“完成”改为同步 `finishInput()` + 后台 `save()` 即时响应（空标题点“完成”弹提示禁止空命名并留在编辑态），跨图离开与离线 HTML 导出前保留 `guard()`/`flush()`；`useViewportLayout` 与详情抽屉去除纯坐标导致的无效重测/重放；`EditSession` 加固 `errorCode` 与 `discardLatest()`，`SaveStatus` 与离开框按状态隐藏冲突态无效重试并区分资源缺失只读降级。
+- **中断自动无损恢复与损坏锁定单点解锁**：新增 `op: 'recoverMap'`（`safe` / `force_unlock`），可写会话读取、保存及 `purgeMap` 遇到合法未完结锁自动无损回退或补齐收尾（0 额外点击）；仅日志损坏或外部冲突返回 `manual_unlock_required` 时，在错误区/`SaveStatus`/`MapLibrary` 诊断行提供单个需确认按钮“解除异常锁定（保留当前磁盘内容）”。
+
+### 验证与未验证项
+- **已通过（Layer 1 自动化）**：
+  - `npm.cmd run verify:layer1` 通过（Host/Client 构建、TypeScript 类型检查、`--dump-config` 及隔离 DSH Web 启动日志无异常）。
+  - 016 新增 8 项集成与故障注入测试（`atlas-tools-internal.test.ts`、`transaction.test.ts`、`map-files.test.ts`、`refresh.test.ts`、`dom.test.ts`）以及 `atlas-tools-internal` + `transaction` + `map-files` 全部 31/31 用例通过。
+  - 注：全库历史测试中存在 7 项与本轮改动无关的既有失败（`edge-routing.test.ts:638`、`layout-navigation.test.ts:801/1050`、`refresh.test.ts:64`、`dom.test.ts:29/952/1085`），未在本轮越界改写。
+- **待人工验收（DSH 桌面真机，详见 [016 验收指南](../../specs/016-fast-resilient-save/quickstart.md) 第 2 节）**：
+  1. 30~60 节点导图连续拖拽 5 个节点并立刻点击其他节点/空白，核对零停顿、无二次重载闪烁与卡片跳动。
+  2. 编辑正文后立刻点“完成”切节点，核对瞬时退出编辑态且刷新后无损保留。
+  3. 外部并发修改触发版本冲突，核对图内点击零弹窗死循环、隐藏假死重试、“放弃并重载”必成功。
+  4. 分别注入合法未完结锁与损坏 `active.json`，核对前者自动自愈直开、后者单按钮确认解锁且不丢正文。
+  5. 编辑态清空标题点“完成”，核对明确禁空提示并留在编辑态。
+
+[本地预览包](../../dist/previews/xiao-53-dsh-mindmap-0.4.7-preview.18.tgz) · [实现任务清单](../../specs/016-fast-resilient-save/tasks.md)
+
 # 正式版本 v0.4.7
 
 2026-11-29，按用户要求构建并打包正式版本 `v0.4.7`。该版本在 `v0.4.6` 基础上整合 `0.4.7-preview.1`–`0.4.7-preview.17` 的全部演进：

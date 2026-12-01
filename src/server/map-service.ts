@@ -1,5 +1,16 @@
-import { commitEdit, commitEditSchema, editStatus, editStatusSchema, evictEditMemory, migrateLegacyMap, migrateLegacySchema } from './edit-service.ts'
+import {
+  commitEdit,
+  commitEditSchema,
+  editStatus,
+  editStatusSchema,
+  evictEditMemory,
+  evictMapCaches,
+  migrateLegacyMap,
+  migrateLegacySchema,
+  readMapWithConditional,
+} from './edit-service.ts'
 import { purgeMap } from './purge-map.ts'
+import { recoverMap, recoverMapSchema } from './recover-map.ts'
 import { cleanupCreate } from './cleanup-create.ts'
 import { serializeMap } from './map-queue.ts'
 import { transactionPort } from './tools/storage.ts'
@@ -35,6 +46,7 @@ const requestSchema = z.discriminatedUnion('op', [
   commitEditSchema,
   editStatusSchema,
   migrateLegacySchema,
+  recoverMapSchema,
   z.strictObject({ op: z.literal('list') }),
   z.strictObject({ op: z.literal('cleanupCreate'), mapId: idSchema, operationId: idSchema, expectedWorkspaceKey: z.string().min(1) }),
   z.strictObject({ op: z.literal('cleanupOrphanAssets'), mapId: idSchema, expectedFingerprint: z.string().min(1), expectedWorkspaceKey: z.string().min(1), assetIds: z.array(idSchema).optional() }),
@@ -48,6 +60,7 @@ const requestSchema = z.discriminatedUnion('op', [
     mapId: idSchema,
     expectedWorkspaceKey: z.string().min(1).optional(),
     omitResources: z.boolean().optional(),
+    ifNoneMatch: z.string().min(1).optional(),
   }),
   z.strictObject({
     op: z.literal('readResources'),
@@ -99,10 +112,14 @@ export class MapService extends TypertRemoteService {
     signal: AbortSignal,
   ): Promise<string> {
     let operationId:string|undefined
+    let failedMapId:string|undefined
+    let isWriteOp = false
     try {
       if(new TextEncoder().encode(payload).length>24*1024*1024)throw new AtlasError('resource_too_large','请求超过 24 MiB')
       const req = requestSchema.parse(JSON.parse(payload))
       operationId='operationId' in req?req.operationId:undefined
+      failedMapId = 'mapId' in req ? req.mapId : undefined
+      isWriteOp = req.op === 'commitEdit' || req.op === 'migrateLegacy' || req.op === 'recoverMap' || req.op === 'cleanupCreate' || req.op === 'cleanupOrphanAssets' || req.op === 'compactRetired' || req.op === 'purge' || req.op === 'rename' || req.op === 'create' || req.op === 'saveLibrary' || req.op === 'saveLayout'
       if (
         req.op !== 'list' &&
         req.expectedWorkspaceKey !== undefined &&
@@ -122,7 +139,7 @@ export class MapService extends TypertRemoteService {
             : `${wsKey}\0${'mapId' in req ? req.mapId : ''}`
       const run = async () => {
         signal.throwIfAborted()
-        const writes = req.op === 'commitEdit' || req.op === 'migrateLegacy' || req.op === 'cleanupCreate' || req.op === 'cleanupOrphanAssets' || req.op === 'compactRetired' || req.op === 'purge' || req.op === 'rename' || req.op === 'create' || req.op === 'saveLibrary' || req.op === 'saveLayout'
+        const writes = req.op === 'commitEdit' || req.op === 'migrateLegacy' || req.op === 'recoverMap' || req.op === 'cleanupCreate' || req.op === 'cleanupOrphanAssets' || req.op === 'compactRetired' || req.op === 'purge' || req.op === 'rename' || req.op === 'create' || req.op === 'saveLibrary' || req.op === 'saveLayout'
         const session = writes ? this.ctx.sessions.get(workspaceFileScope.sessionId) : undefined
         if (writes && !session) throw new AtlasError('session_unavailable', '来源会话未加载，无法保存')
         const policy = writes ? this.ctx.sandboxPolicy.resolve({ session }) : undefined
@@ -131,7 +148,13 @@ export class MapService extends TypertRemoteService {
           throw new AtlasError('workspace_changed', '会话写入工作区已变化')
         const port = createHostFiles(this.ctx, workspaceFileScope, signal, policy)
         const library = libraryFiles(this.ctx, workspaceFileScope, signal, policy)
-        if (req.op === 'cleanupCreate') return cleanupCreate(this.ctx, workspaceFileScope, req.mapId, req.operationId, policy!, signal)
+        if (req.op === 'cleanupCreate') {
+          try {
+            return await cleanupCreate(this.ctx, workspaceFileScope, req.mapId, req.operationId, policy!, signal)
+          } finally {
+            evictMapCaches(workspaceFileScope.workspaceRoot, req.mapId, { includeReceipts: true })
+          }
+        }
         if (req.op === 'compactRetired') {
           const ids = await port.list()
           const retiredCreates: string[] = []
@@ -224,7 +247,11 @@ export class MapService extends TypertRemoteService {
               await serializeMap(`${wsKey}\0${id}`, () => purgeMap(this.ctx, workspaceFileScope, id, policy!, signal))
               evictEditMemory(workspaceFileScope.workspaceRoot, id)
               deletedIds.push(id)
-            } catch(e) { failures.push({ id, message: String(e) }); if (signal.aborted) break }
+            } catch(e) {
+              evictMapCaches(workspaceFileScope.workspaceRoot, id)
+              failures.push({ id, message: String(e) })
+              if (signal.aborted) break
+            }
           }
           const state = deletedIds.length
             ? await serializeMap(libraryQueueKey, () => updateLibraryWithRetry(library, current => {
@@ -265,6 +292,17 @@ export class MapService extends TypertRemoteService {
           listing.library = state
           if (libraryError) listing.diagnostics.push({ path: 'library.json', code: errorCode(libraryError), message: String(libraryError) })
           return listing
+        }
+        if (req.op === 'recoverMap') {
+          const currentLibrary = (await library.read()).data
+          if (currentLibrary.purgedMapIds?.includes(req.mapId)) {
+            throw new AtlasError('map_deleted', '此导图已彻底删除，无法恢复')
+          }
+          try {
+            return await recoverMap(this.ctx, workspaceFileScope, req, policy!, signal)
+          } finally {
+            evictMapCaches(workspaceFileScope.workspaceRoot, req.mapId)
+          }
         }
         const currentLibrary = (await library.read()).data
         if (currentLibrary.deletedMapIds?.includes(req.mapId) || currentLibrary.purgedMapIds?.includes(req.mapId)) throw new AtlasError('map_deleted', '此导图已在回收站，请先恢复')
@@ -328,6 +366,7 @@ export class MapService extends TypertRemoteService {
             await txPort.remove(relPath, record.version)
             deletedAssetIds.push(assetId)
           }
+          if (deletedAssetIds.length) evictMapCaches(workspaceFileScope.workspaceRoot, req.mapId)
           return { deletedAssetIds, skipped }
         }
         if (req.op === 'editStatus') return editStatus(this.ctx,workspaceFileScope,req,signal)
@@ -337,16 +376,31 @@ export class MapService extends TypertRemoteService {
           const snapshot = await readSnapshot(port, req.mapId, false, { omitResources: true })
           if (snapshot.map.title !== req.previousTitle) throw new AtlasError('version_conflict', '导图名称已变化，请刷新后重试')
           const file = snapshot.files.find(file => file.path === `dsh-knowledge-maps/${req.mapId}/map.json`)!
-          await library.rename(snapshot.map, req.title, file.version)
+          try {
+            await library.rename(snapshot.map, req.title, file.version)
+          } finally {
+            evictMapCaches(workspaceFileScope.workspaceRoot, req.mapId)
+          }
           return null
         }
         if (req.op === 'readResources') return readNodeResources(port, req.mapId, req.nodeIds)
-        return req.op === 'read'
-            ? readSnapshot(port, req.mapId, true, { omitResources: req.omitResources })
-            : saveLayout(port, req.mapId, req.expectedFingerprint, req.layout, req.manual, { omitResources: req.omitResources })
+        if (req.op === 'read') {
+          return readMapWithConditional(port, workspaceFileScope.workspaceRoot, req.mapId, {
+            omitResources: req.omitResources,
+            ifNoneMatch: req.ifNoneMatch,
+          })
+        }
+        try {
+          return await saveLayout(port, req.mapId, req.expectedFingerprint, req.layout, req.manual, { omitResources: req.omitResources })
+        } finally {
+          evictMapCaches(workspaceFileScope.workspaceRoot, req.mapId)
+        }
       }
       return JSON.stringify({ ok: true, value: await (req.op === 'list' ? run() : serializeMap(key,run)) })
     } catch (e) {
+      if (isWriteOp && failedMapId) {
+        evictMapCaches(workspaceFileScope.workspaceRoot, failedMapId)
+      }
       signal.throwIfAborted()
       return JSON.stringify({
         ok: false,

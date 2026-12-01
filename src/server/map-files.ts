@@ -83,25 +83,52 @@ export function createHostFiles(
   signal: AbortSignal,
   policy?: SandboxExecutionPolicy,
 ): MapFilePort {
-  const targets = new Map<string, FsTarget>()
+  const anchorCache = new Map<string, Promise<FsTarget>>()
+  const resolveAnchor = (cacheKey: string, loader: () => Promise<FsTarget>) => {
+    let pending = anchorCache.get(cacheKey)
+    if (!pending) {
+      pending = loader().catch((err) => {
+        anchorCache.delete(cacheKey)
+        throw err
+      })
+      anchorCache.set(cacheKey, pending)
+    }
+    return pending
+  }
+  const resolveRoot = () =>
+    resolveAnchor('root', () => ctx.fs.resolve(scope.workspaceRoot, { signal }))
+  const resolveData = () =>
+    resolveAnchor('data', () =>
+      ctx.fs.resolve(DATA_ROOT, { cwd: scope.workspaceRoot, signal }),
+    )
+  const resolveMapDir = (mapId: string) =>
+    resolveAnchor(`map:${mapId}`, () =>
+      ctx.fs.resolve(`${DATA_ROOT}/${mapId}`, {
+        cwd: scope.workspaceRoot,
+        signal,
+      }),
+    )
+  const resolveAssetsDir = (mapId: string) =>
+    resolveAnchor(`assets:${mapId}`, () =>
+      ctx.fs.resolve(`${DATA_ROOT}/${mapId}/assets`, {
+        cwd: scope.workspaceRoot,
+        signal,
+      }),
+    )
   async function boundary(
     path: string,
     mapId: string,
     assetsOnly = false,
   ): Promise<FsTarget> {
-    const root = await ctx.fs.resolve(scope.workspaceRoot, { signal })
-    const data = await ctx.fs.resolve(DATA_ROOT, {
-      cwd: scope.workspaceRoot,
-      signal,
-    })
-    const map = await ctx.fs.resolve(`${DATA_ROOT}/${mapId}`, {
-      cwd: scope.workspaceRoot,
-      signal,
-    })
-    const target = await ctx.fs.resolve(path, {
-      cwd: scope.workspaceRoot,
-      signal,
-    })
+    const [root, data, map, target] = await Promise.all([
+      resolveRoot(),
+      resolveData(),
+      resolveMapDir(mapId),
+      ctx.fs.resolve(path, {
+        cwd: scope.workspaceRoot,
+        signal,
+      }),
+    ])
     if (
       !ctx.fs.contains(root, data) ||
       !ctx.fs.contains(data, map) ||
@@ -110,14 +137,10 @@ export function createHostFiles(
     )
       throw new AtlasError('path_outside_map', `真实路径越过地图边界：${path}`)
     if (assetsOnly) {
-      const assets = await ctx.fs.resolve(`${DATA_ROOT}/${mapId}/assets`, {
-        cwd: scope.workspaceRoot,
-        signal,
-      })
+      const assets = await resolveAssetsDir(mapId)
       if (!ctx.fs.contains(map, assets) || !ctx.fs.contains(assets, target))
         throw new AtlasError('path_outside_map', `资源不在本图 assets：${path}`)
     }
-    targets.set(path, target)
     return target
   }
   return {
@@ -324,7 +347,7 @@ const IMAGE_MIME_TYPES: Record<string, string> = {
   webp: 'image/webp',
 }
 
-function resolveNoteAssetPath(noteRelPath: string, href: string): string {
+export function resolveNoteAssetPath(noteRelPath: string, href: string): string {
   const clean = decodeURIComponent(href.split(/[?#]/)[0])
   const relative = localPath(posix.join(posix.dirname(noteRelPath), clean))
   if (!relative.startsWith('assets/'))
@@ -332,7 +355,7 @@ function resolveNoteAssetPath(noteRelPath: string, href: string): string {
   return relative
 }
 
-async function resolveImageAsset(
+export async function resolveImageAsset(
   bytes: Uint8Array,
   relative: string,
   href: string,
@@ -360,32 +383,103 @@ async function resolveImageAsset(
   }
 }
 
-export async function readSnapshot(
+export const SNAPSHOT_CONCURRENCY = 8
+
+export async function runBounded<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (!items.length) return
+  let next = 0
+  let firstError: unknown
+  let hasError = false
+  const run = async () => {
+    while (next < items.length) {
+      if (hasError) return
+      const index = next++
+      try {
+        await worker(items[index], index)
+      } catch (e) {
+        if (!hasError) {
+          hasError = true
+          firstError = e
+        }
+        return
+      }
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, run),
+  )
+  if (hasError) throw firstError
+}
+
+export interface SnapshotWithMeta {
+  snapshot: MapSnapshot
+  identities: Map<string, string>
+  layoutAbsent: boolean
+}
+
+export async function readSnapshotWithMeta(
   port: MapFilePort,
   mapId: string,
   allowResourceErrors = false,
   options?: { omitResources?: boolean },
-): Promise<MapSnapshot> {
+): Promise<SnapshotWithMeta> {
   const omitResources = options?.omitResources ?? false
-  const resourceErrors: import('../shared/map-types.ts').Diagnostic[] = []
+  const resourceErrors: Diagnostic[] = []
   const files: ReadFile[] = []
+  const recordedPaths = new Set<string>()
   const records = new Map<string, FileRecord>()
+  const digests = new Map<string, string>()
+  const inFlight = new Map<string, Promise<{ record: FileRecord; fileDigest: string }>>()
   let totalResourceBytes = 0
-  async function read(relative: string, assetsOnly = false) {
+
+  async function fetchFile(
+    relative: string,
+    assetsOnly = false,
+  ): Promise<{ path: string; record: FileRecord; fileDigest: string }> {
     const path = mapPath(mapId, relative)
     const cached = records.get(path)
-    if (cached) return cached
-    const record = await port.read(path, mapId, assetsOnly)
-    records.set(path, record)
+    if (cached) {
+      return { path, record: cached, fileDigest: digests.get(path)! }
+    }
+    let pending = inFlight.get(path)
+    if (!pending) {
+      pending = (async () => {
+        const record = await port.read(path, mapId, assetsOnly)
+        const fileDigest = await digest(record.bytes)
+        records.set(path, record)
+        digests.set(path, fileDigest)
+        return { record, fileDigest }
+      })()
+      inFlight.set(path, pending)
+      pending.catch(() => {
+        inFlight.delete(path)
+      })
+    }
+    const resolved = await pending
+    return { path, ...resolved }
+  }
+
+  function recordFile(path: string) {
+    if (recordedPaths.has(path)) return
+    const record = records.get(path)
+    const fileDigest = digests.get(path)
+    if (!record || fileDigest === undefined) return
+    recordedPaths.add(path)
     files.push({
       path,
       version: record.version,
-      digest: await digest(record.bytes),
+      digest: fileDigest,
     })
-    return record
   }
+
+  const mapEntry = await fetchFile('map.json')
+  recordFile(mapEntry.path)
   const structure = validateMap(
-    JSON.parse(decode((await read('map.json')).bytes)),
+    JSON.parse(decode(mapEntry.record.bytes)),
     mapId,
   )
   if (!structure.ok)
@@ -396,17 +490,24 @@ export async function readSnapshot(
     )
   const map = structure.value
   // 正在进行或尚未恢复的受控提交不作为正常地图开放。
-  if (!(await port.absent(mapPath(mapId, '.transactions/active.json'))))
+  const [activeAbsent, purgeAbsent, layoutAbsent] = await Promise.all([
+    port.absent(mapPath(mapId, '.transactions/active.json')),
+    port.absent(mapPath(mapId, '.transactions/purge.json')),
+    port.absent(mapPath(mapId, 'layout.json')),
+  ])
+  if (!activeAbsent)
     throw new AtlasError(
       'recovery_required',
       '地图存在活动或待恢复操作，暂不开放',
     )
-  if (!(await port.absent(mapPath(mapId, '.transactions/purge.json'))))
+  if (!purgeAbsent)
     throw new AtlasError('purge_pending', '地图正在永久删除或已删除；请在回收站重试未完成的删除')
-  const layoutAbsent = await port.absent(mapPath(mapId, 'layout.json'))
-  const layoutInput = layoutAbsent
-    ? undefined
-    : JSON.parse(decode((await read('layout.json')).bytes))
+  let layoutInput: unknown = undefined
+  if (!layoutAbsent) {
+    const layoutEntry = await fetchFile('layout.json')
+    recordFile(layoutEntry.path)
+    layoutInput = JSON.parse(decode(layoutEntry.record.bytes))
+  }
   const layout = validateLayout(layoutInput, map)
   if (!layout.ok)
     throw new AtlasError(
@@ -414,11 +515,13 @@ export async function readSnapshot(
       '布局文件校验失败',
       layout.diagnostics,
     )
+
   const notes: Record<string, string> = Object.create(null)
   const resources: Record<string, string> = Object.create(null)
-  const noteIdentities = new Set<string>()
   const notePathKeys = new Set<string>()
-  for (const node of map.nodes) {
+  const noteTargets: { nodeIndex: number; nodeId: string; path: string }[] = []
+  for (let i = 0; i < map.nodes.length; i++) {
+    const node = map.nodes[i]
     notes[node.id] = ''
     if (!node.notePath) continue
     const path = localPath(node.notePath)
@@ -434,61 +537,154 @@ export async function readSnapshot(
         'invalid_data',
         `${node.id} 的 notePath 必须是地图内 Markdown 文件`,
       )
-    const record = await read(path)
-    if (noteIdentities.has(record.identity))
+    noteTargets.push({ nodeIndex: i, nodeId: node.id, path })
+  }
+
+  // 有界并发读取全部节点 Markdown 文件，按确定性顺序校验身份与提取资源引用。
+  const noteResults = new Array<{ path: string; fullPath: string; record: FileRecord; text: string } | undefined>(
+    noteTargets.length,
+  )
+  await runBounded(noteTargets, SNAPSHOT_CONCURRENCY, async (item, index) => {
+    const fetched = await fetchFile(item.path)
+    noteResults[index] = {
+      path: item.path,
+      fullPath: fetched.path,
+      record: fetched.record,
+      text: decode(fetched.record.bytes),
+    }
+  })
+
+  const noteIdentities = new Set<string>()
+  const assetRefs: {
+    nodeId: string
+    href: string
+    relative: string
+    noteIndex: number
+  }[] = []
+  const uniqueAssetRelatives: string[] = []
+  const seenAssetRelatives = new Set<string>()
+
+  for (let i = 0; i < noteTargets.length; i++) {
+    const target = noteTargets[i]
+    const loaded = noteResults[i]!
+    if (noteIdentities.has(loaded.record.identity))
       throw new AtlasError(
         'invalid_data',
-        `不同节点引用了同一笔记文件：${path}`,
+        `不同节点引用了同一笔记文件：${target.path}`,
       )
-    noteIdentities.add(record.identity)
-    const text = decode(record.bytes)
-    notes[node.id] = text
-    for (const href of collectLocalImageHrefs(text)) {
-      const relative = resolveNoteAssetPath(path, href)
-      try {
-        const asset = await read(relative, true)
-        const resolved = await resolveImageAsset(asset.bytes, relative, href, !omitResources)
-        if (!omitResources) {
-          totalResourceBytes += resolved.byteLength
-          if (totalResourceBytes > MAX_RESOURCE_BYTES)
-            throw new AtlasError('resource_too_large', `单图内联图片资源超过 20 MiB 上限：${href}`)
-          if (resolved.url) resources[`${node.id}:${href}`] = resolved.url
-        }
-      } catch (e) {
-        if (!allowResourceErrors || !(isNotFoundError(e) || ['invalid_data', 'invalid_image', 'too_large', 'resource_too_large'].includes(errorCode(e)))) throw e
-        resourceErrors.push({ path: `${node.id}:${href}`, code: errorCode(e) === 'resource_too_large' ? 'resource_too_large' : 'resource_unavailable', message: String(e) })
+    noteIdentities.add(loaded.record.identity)
+    notes[target.nodeId] = loaded.text
+    for (const href of collectLocalImageHrefs(loaded.text)) {
+      const relative = resolveNoteAssetPath(target.path, href)
+      assetRefs.push({ nodeId: target.nodeId, href, relative, noteIndex: i })
+      if (!seenAssetRelatives.has(relative)) {
+        seenAssetRelatives.add(relative)
+        uniqueAssetRelatives.push(relative)
       }
     }
   }
-  // 复读整个实际读集，拒绝混合版本；图片资产优先通过轻量 verify 核对版本与真实身份。
-  for (const file of files) {
-    const isAsset = file.path.startsWith(`${DATA_ROOT}/${mapId}/assets/`)
-    if (isAsset && port.verify) {
-      const checked = await port.verify(file.path, mapId, true)
+
+  // 有界并发读取全部去重后的本地图片资产，保留错误供确定性顺序处理。
+  const assetOutcome = new Map<
+    string,
+    { ok: true; fullPath: string; record: FileRecord } | { ok: false; error: unknown }
+  >()
+  await runBounded(uniqueAssetRelatives, SNAPSHOT_CONCURRENCY, async (relative) => {
+    try {
+      const fetched = await fetchFile(relative, true)
+      assetOutcome.set(relative, { ok: true, fullPath: fetched.path, record: fetched.record })
+    } catch (e) {
+      assetOutcome.set(relative, { ok: false, error: e })
+    }
+  })
+
+  // 按 map.nodes 与 href 原始确定性顺序组装 files、resources 与 diagnostics。
+  const resolvedAssetCache = new Map<string, { byteLength: number; url?: string }>()
+  let refCursor = 0
+  for (let i = 0; i < noteTargets.length; i++) {
+    const loaded = noteResults[i]!
+    recordFile(loaded.fullPath)
+    while (refCursor < assetRefs.length && assetRefs[refCursor].noteIndex === i) {
+      const ref = assetRefs[refCursor++]
+      const outcome = assetOutcome.get(ref.relative)!
+      try {
+        if (!outcome.ok) throw outcome.error
+        recordFile(outcome.fullPath)
+        let resolved = resolvedAssetCache.get(ref.relative)
+        if (!resolved) {
+          resolved = await resolveImageAsset(
+            outcome.record.bytes,
+            ref.relative,
+            ref.href,
+            !omitResources,
+          )
+          resolvedAssetCache.set(ref.relative, resolved)
+        }
+        if (!omitResources) {
+          totalResourceBytes += resolved.byteLength
+          if (totalResourceBytes > MAX_RESOURCE_BYTES)
+            throw new AtlasError('resource_too_large', `单图内联图片资源超过 20 MiB 上限：${ref.href}`)
+          if (resolved.url) resources[`${ref.nodeId}:${ref.href}`] = resolved.url
+        }
+      } catch (e) {
+        if (
+          !allowResourceErrors ||
+          !(
+            isNotFoundError(e) ||
+            ['invalid_data', 'invalid_image', 'too_large', 'resource_too_large'].includes(errorCode(e))
+          )
+        )
+          throw e
+        resourceErrors.push({
+          path: `${ref.nodeId}:${ref.href}`,
+          code: errorCode(e) === 'resource_too_large' ? 'resource_too_large' : 'resource_unavailable',
+          message: String(e),
+        })
+      }
+    }
+  }
+
+  // 复核整个实际读集，拒绝混合版本；port.verify 存在时全文件采用并发轻量 stat 复核，否则回退完整复读。
+  if (port.verify) {
+    const verify = port.verify
+    await runBounded(files, SNAPSHOT_CONCURRENCY, async (file) => {
+      const isAsset = file.path.startsWith(`${DATA_ROOT}/${mapId}/assets/`)
+      const checked = await verify(file.path, mapId, isAsset)
       if (
         checked.version !== file.version ||
         checked.identity !== records.get(file.path)?.identity
       )
         throw new AtlasError('version_conflict', `${file.path} 加载期间已变化`)
-      continue
+    })
+  } else {
+    for (const file of files) {
+      const isAsset = file.path.startsWith(`${DATA_ROOT}/${mapId}/assets/`)
+      const again = await port.read(file.path, mapId, isAsset)
+      if (
+        again.version !== file.version ||
+        (await digest(again.bytes)) !== file.digest ||
+        again.identity !== records.get(file.path)?.identity
+      )
+        throw new AtlasError('version_conflict', `${file.path} 加载期间已变化`)
     }
-    const again = await port.read(
-      file.path,
-      mapId,
-      isAsset,
-    )
-    if (
-      again.version !== file.version ||
-      (await digest(again.bytes)) !== file.digest ||
-      again.identity !== records.get(file.path)?.identity
-    )
-      throw new AtlasError('version_conflict', `${file.path} 加载期间已变化`)
   }
-  if (layoutAbsent && !(await port.absent(mapPath(mapId, 'layout.json'))))
+
+  const [layoutStillAbsent, activeStillAbsent] = await Promise.all([
+    layoutAbsent ? port.absent(mapPath(mapId, 'layout.json')) : Promise.resolve(true),
+    port.absent(mapPath(mapId, '.transactions/active.json')),
+  ])
+  if (layoutAbsent && !layoutStillAbsent)
     throw new AtlasError('version_conflict', '加载期间新增了布局')
-  if (!(await port.absent(mapPath(mapId, '.transactions/active.json'))))
+  if (!activeStillAbsent)
     throw new AtlasError('recovery_required', '读取期间地图开始提交')
-  return {
+
+  const identities = new Map<string, string>()
+  for (const file of files) {
+    const identity = records.get(file.path)?.identity
+    if (identity !== undefined) identities.set(file.path, identity)
+  }
+
+  const snapshot: MapSnapshot = {
     map,
     layout: layout.value,
     notes,
@@ -499,6 +695,16 @@ export async function readSnapshot(
     diagnostics: resourceErrors,
     workspaceKey: port.workspaceKey,
   }
+  return { snapshot, identities, layoutAbsent }
+}
+
+export async function readSnapshot(
+  port: MapFilePort,
+  mapId: string,
+  allowResourceErrors = false,
+  options?: { omitResources?: boolean },
+): Promise<MapSnapshot> {
+  return (await readSnapshotWithMeta(port, mapId, allowResourceErrors, options)).snapshot
 }
 
 export async function readNodeResources(

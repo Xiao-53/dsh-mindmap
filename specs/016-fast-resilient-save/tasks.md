@@ -29,7 +29,7 @@ description: "导图高速无感保存与异常可恢复保障（016-fast-resili
 
 **Purpose**: 补充前后端共用的恢复结果与条件读取类型定义，避免服务端与客户端类型漂移
 
-- [ ] T001 在 `src/shared/map-types.ts` 中新增共享类型 `RecoverMapOutcome`（枚举 `'already_clean' | 'rolled_back' | 'finalized' | 'unlocked' | 'manual_unlock_required'`）、`RecoverMapResult`（含 `outcome`、`message`、可选 `snapshot`、`affectedPaths`、`canForceUnlock`、`purgePending`）以及 `ConditionalReadResult`（`{ notModified: true; fingerprint: string } | { notModified: false; snapshot: MapSnapshot }`）
+- [X] T001 在 `src/shared/map-types.ts` 中新增共享类型 `RecoverMapOutcome`（枚举 `'already_clean' | 'rolled_back' | 'finalized' | 'unlocked' | 'manual_unlock_required'`）、`RecoverMapResult`（含 `outcome`、`message`、可选 `snapshot`、`affectedPaths`、`canForceUnlock`、`purgePending`）以及 `ConditionalReadResult`（`{ notModified: true; fingerprint: string } | { notModified: false; snapshot: MapSnapshot }`）
 
 ---
 
@@ -39,10 +39,10 @@ description: "导图高速无感保存与异常可恢复保障（016-fast-resili
 
 **⚠️ CRITICAL**: 所有用户故事均依赖本阶段完成
 
-- [ ] T002 在 `src/server/map-files.ts` 中重构 `createHostFiles` 的 `boundary()` 实现：移除未读取的死代码 `targets` Map，对单次请求生命周期内的固定锚点目录（`workspaceRoot`、`DATA_ROOT`、`mapDir`、`assetsDir`）做 Promise 级缓存，仍对每个目标文件执行真实路径解析与边界包含校验
-- [ ] T003 在 `src/server/map-files.ts` 中优化 `readSnapshot()`（依赖 T002）：将节点 Markdown 与本地图片读取改为有界并发（并发度 `8`，保持 `files` 与 `diagnostics` 顺序确定性）；复核阶段当 `port.verify` 存在时对全部已读文件采用并发轻量 `port.verify` 核对 `version` 与 `identity`（`port.verify` 缺席时保留原有完整复读回退）；新增导出辅助函数 `readSnapshotWithMeta()` 返回 `{ snapshot, identities, layoutAbsent }` 供缓存复用
-- [ ] T004 [P] 在 `src/server/edit-service.ts` 中修复 `overlayFiles()` 保留非叠加文件的 `verify` 方法（叠加文件返回 `{ version: 'candidate', identity: path }`），并在 `src/server/transaction.ts` 中为 `Transactions.commit()` 增加跳过重复 `replay()` 选项以及在 `recover()` 失败时附带受影响相对路径列表（`affectedPaths`）的结构化信息
-- [ ] T005 在 `src/server/edit-service.ts` 中实现进程内两项有界 LRU 缓存及淘汰联动函数（依赖 T003）：`VerifiedSnapshotEntry`（LRU 上限 `16` 图，键 `${workspaceComparisonKey(workspaceRoot)}\0${mapId}`，仅存 `omitResources: true` 轻量快照、`identities` 与 `layoutAbsent`，复用前必须并发 `port.verify` 逐一验证全部 `files` 的 `version`+`identity` 且确认 `.transactions/active.json`、`.transactions/purge.json` 及 `layoutAbsent` 时的 `layout.json` 缺席）与 `MemoryReceiptEntry`（LRU 上限 `256` 条，键 `${workspaceComparisonKey(workspaceRoot)}\0${mapId}\0${operationId}`，含 `requestDigest`、`committedFingerprint`、`createdAt`）；导出 `evictMapCaches(workspaceRoot, mapId)` 并在 `src/server/map-service.ts` 的 `purge`、`rename`、`cleanupCreate`、`cleanupOrphanAssets`、`migrateLegacy` 与写失败分支中调用
+- [X] T002 在 `src/server/map-files.ts` 中重构 `createHostFiles` 的 `boundary()` 实现：移除未读取的死代码 `targets` Map，对单次请求生命周期内的固定锚点目录（`workspaceRoot`、`DATA_ROOT`、`mapDir`、`assetsDir`）做 Promise 级缓存，仍对每个目标文件执行真实路径解析与边界包含校验
+- [X] T003 在 `src/server/map-files.ts` 中优化 `readSnapshot()`（依赖 T002）：将节点 Markdown 与本地图片读取改为有界并发（并发度 `8`，保持 `files` 与 `diagnostics` 顺序确定性）；复核阶段当 `port.verify` 存在时对全部已读文件采用并发轻量 `port.verify` 核对 `version` 与 `identity`（`port.verify` 缺席时保留原有完整复读回退）；新增导出辅助函数 `readSnapshotWithMeta()` 返回 `{ snapshot, identities, layoutAbsent }` 供缓存复用
+- [X] T004 [P] 在 `src/server/edit-service.ts` 中修复 `overlayFiles()` 保留非叠加文件的 `verify` 方法（叠加文件返回 `{ version: 'candidate', identity: path }`），并在 `src/server/transaction.ts` 中为 `Transactions.commit()` 增加跳过重复 `replay()` 选项以及在 `recover()` 失败时附带受影响相对路径列表（`affectedPaths`）的结构化信息
+- [X] T005 在 `src/server/edit-service.ts` 中实现进程内两项有界 LRU 缓存及淘汰联动函数（依赖 T003）：`VerifiedSnapshotEntry`（LRU 上限 `16` 图，键 `${workspaceComparisonKey(workspaceRoot)}\0${mapId}`，仅存 `omitResources: true` 轻量快照、`identities` 与 `layoutAbsent`，复用前必须并发 `port.verify` 逐一验证全部 `files` 的 `version`+`identity` 且确认 `.transactions/active.json`、`.transactions/purge.json` 及 `layoutAbsent` 时的 `layout.json` 缺席）与 `MemoryReceiptEntry`（LRU 上限 `256` 条，键 `${workspaceComparisonKey(workspaceRoot)}\0${mapId}\0${operationId}`，含 `requestDigest`、`committedFingerprint`、`createdAt`）；导出 `evictMapCaches(workspaceRoot, mapId)` 并在 `src/server/map-service.ts` 的 `purge`、`rename`、`cleanupCreate`、`cleanupOrphanAssets`、`migrateLegacy` 与写失败分支中调用
 
 **Checkpoint**: 服务端基础并发读校验与有界缓存就绪，可推进各用户故事
 
@@ -56,15 +56,15 @@ description: "导图高速无感保存与异常可恢复保障（016-fast-resili
 
 ### Implementation for User Story 1
 
-- [ ] T006 [US1] 在 `src/server/edit-service.ts` 中重构 `commitEdit()` 与 `editStatus()`（依赖 T004、T005）：优先命中 `VerifiedSnapshotEntry` 经并发 `port.verify` 验证后复用基线快照；移除第 2~5 遍冗余全图 `readSnapshot`，改为在内存基于 `snapshot` 校验候选并增量计算新 `files` 与 `committedFingerprint`；实现单文件快速路径（当 `mutations.length === 1`、目标非 `assets/*.image.json` 且为纯 `layout.json` 或更新既有 `notes/<id>.md` 时：确认 `active.json`/`purge.json` 缺席 → 执行单次 `txPort.put` 条件写 → 并发 `port.verify` 复核未改文件 → 写入 `MemoryReceiptEntry` 与 `VerifiedSnapshotEntry` 缓存并直接返回构造好的最新 `snapshot`）；多文件事务路径同步改用并发 `port.verify` 执行 `verify`/`finalize` 并去掉重复 `tx.replay()`；`editStatus()` 在查磁盘 `active.json` 与 `result.json` 未命中时回查 `MemoryReceiptEntry`（`requestDigest` 不符仍抛 `operation_conflict`）
-- [ ] T007 [P] [US1] 在 `src/server/watch-map.ts` 中将 `${base}/.transactions` 从 `watchPaths()` 移除，并在 `src/server/map-service.ts` 中为 `op: 'read'` 的 schema 与处理逻辑新增可选参数 `ifNoneMatch?: string`（命中 `VerifiedSnapshotEntry` 且经并发 `port.verify` 确认当前指纹等于 `ifNoneMatch` 时直接返回 `{ notModified: true, fingerprint }`）
-- [ ] T008 [P] [US1] 在 `src/client/host-adapter.ts` 中新增 `readIfChanged(mapId, knownFingerprint, signal, expectedWorkspaceKey, options)` 可选方法（携带 `ifNoneMatch` 调用 `op: 'read'`），并更新 `src/client/hooks/useMapDocument.ts` 使 `host.watch` 回调优先使用 `readIfChanged`（返回 `notModified: true` 时静默跳过，不调用 `setLoading(true)` 也不触发重绘）
-- [ ] T009 [US1] 在 `src/client/AtlasPane.tsx` 与 `src/client/components/NoteInspector.tsx` 中实现同图非阻塞交互与跨图保护分层：点击节点（`onSelect`）、打开详情（`onNote`）、双击进子图（`onOpen`）、点击关联胶囊（`onSelectNeighbor`）、点击空白取消选中（`onClearSelection`）、关闭详情（`onClose`）、按 `Esc`、面包屑与搜索同图跳转、点击“完成”退出编辑态均改为同步执行合法草稿 `finishInput()` + 后台 `save()` 后立即响应（不再 `await doc.guard()`）；保留 `library`、`chooseMap`、`tab.actions.close` 的 `doc.guard()` 及 `exportOfflineMap` 导出前 `flush()`；标题为空点“完成”时直接弹出明确提示禁止空命名并停留在编辑态（不新增多余按钮）；同步将 `AtlasPane.tsx` 中 `inspectorSheet` 的 `useLayoutEffect` 依赖移除 `snapshot?.fingerprint` 消除保存后双帧 `rAF` 闪烁
-- [ ] T010 [P] [US1] 在 `src/client/hooks/useViewportLayout.ts` 中将隐藏节点高度测量 `useLayoutEffect` 依赖从 `snapshot?.fingerprint` 收敛为结构/卡片文本内容签名（纯布局坐标变化不触发 `measureNodes` 与重建 `ResizeObserver`）
+- [X] T006 [US1] 在 `src/server/edit-service.ts` 中重构 `commitEdit()` 与 `editStatus()`（依赖 T004、T005）：优先命中 `VerifiedSnapshotEntry` 经并发 `port.verify` 验证后复用基线快照；移除第 2~5 遍冗余全图 `readSnapshot`，改为在内存基于 `snapshot` 校验候选并增量计算新 `files` 与 `committedFingerprint`；实现单文件快速路径（当 `mutations.length === 1`、目标非 `assets/*.image.json` 且为纯 `layout.json` 或更新既有 `notes/<id>.md` 时：确认 `active.json`/`purge.json` 缺席 → 执行单次 `txPort.put` 条件写 → 并发 `port.verify` 复核未改文件 → 写入 `MemoryReceiptEntry` 与 `VerifiedSnapshotEntry` 缓存并直接返回构造好的最新 `snapshot`）；多文件事务路径同步改用并发 `port.verify` 执行 `verify`/`finalize` 并去掉重复 `tx.replay()`；`editStatus()` 在查磁盘 `active.json` 与 `result.json` 未命中时回查 `MemoryReceiptEntry`（`requestDigest` 不符仍抛 `operation_conflict`）
+- [X] T007 [P] [US1] 在 `src/server/watch-map.ts` 中将 `${base}/.transactions` 从 `watchPaths()` 移除，并在 `src/server/map-service.ts` 中为 `op: 'read'` 的 schema 与处理逻辑新增可选参数 `ifNoneMatch?: string`（命中 `VerifiedSnapshotEntry` 且经并发 `port.verify` 确认当前指纹等于 `ifNoneMatch` 时直接返回 `{ notModified: true, fingerprint }`）
+- [X] T008 [P] [US1] 在 `src/client/host-adapter.ts` 中新增 `readIfChanged(mapId, knownFingerprint, signal, expectedWorkspaceKey, options)` 可选方法（携带 `ifNoneMatch` 调用 `op: 'read'`），并更新 `src/client/hooks/useMapDocument.ts` 使 `host.watch` 回调优先使用 `readIfChanged`（返回 `notModified: true` 时静默跳过，不调用 `setLoading(true)` 也不触发重绘）
+- [X] T009 [US1] 在 `src/client/AtlasPane.tsx` 与 `src/client/components/NoteInspector.tsx` 中实现同图非阻塞交互与跨图保护分层：点击节点（`onSelect`）、打开详情（`onNote`）、双击进子图（`onOpen`）、点击关联胶囊（`onSelectNeighbor`）、点击空白取消选中（`onClearSelection`）、关闭详情（`onClose`）、按 `Esc`、面包屑与搜索同图跳转、点击“完成”退出编辑态均改为同步执行合法草稿 `finishInput()` + 后台 `save()` 后立即响应（不再 `await doc.guard()`）；保留 `library`、`chooseMap`、`tab.actions.close` 的 `doc.guard()` 及 `exportOfflineMap` 导出前 `flush()`；标题为空点“完成”时直接弹出明确提示禁止空命名并停留在编辑态（不新增多余按钮）；同步将 `AtlasPane.tsx` 中 `inspectorSheet` 的 `useLayoutEffect` 依赖移除 `snapshot?.fingerprint` 消除保存后双帧 `rAF` 闪烁
+- [X] T010 [P] [US1] 在 `src/client/hooks/useViewportLayout.ts` 中将隐藏节点高度测量 `useLayoutEffect` 依赖从 `snapshot?.fingerprint` 收敛为结构/卡片文本内容签名（纯布局坐标变化不触发 `measureNodes` 与重建 `ResizeObserver`）
 
 ### Tests for User Story 1
 
-- [ ] T011 [P] [US1] 在 `tests/integration/map-files.test.ts` 与 `tests/integration/atlas-tools-internal.test.ts` 中补充 US1 集成测试：验证 40+ 节点导图上纯 `layout.json` 拖拽与纯单篇笔记更新仅执行 1 次 `writeText`（零 `active.json`/`result.json` 写入）、热缓存复用避免全量 `readBytes`、拖拽后台保存尚未结束立刻撤销（Undo）最终落盘与撤销后位置一致、`editStatus` 命中 `MemoryReceiptEntry` 与冲突拒绝、`ifNoneMatch` 命中返回 `notModified: true` 且外部改动准确穿透返回新快照
+- [X] T011 [P] [US1] 在 `tests/integration/map-files.test.ts` 与 `tests/integration/atlas-tools-internal.test.ts` 中补充 US1 集成测试：验证 40+ 节点导图上纯 `layout.json` 拖拽与纯单篇笔记更新仅执行 1 次 `writeText`（零 `active.json`/`result.json` 写入）、热缓存复用避免全量 `readBytes`、拖拽后台保存尚未结束立刻撤销（Undo）最终落盘与撤销后位置一致、`editStatus` 命中 `MemoryReceiptEntry` 与冲突拒绝、`ifNoneMatch` 命中返回 `notModified: true` 且外部改动准确穿透返回新快照
 
 **Checkpoint**: User Story 1 独立可测——拖拽与编辑恢复近无感高速保存，同图点击零阻塞
 
@@ -78,12 +78,12 @@ description: "导图高速无感保存与异常可恢复保障（016-fast-resili
 
 ### Implementation for User Story 2
 
-- [ ] T012 [US2] 在 `src/client/edit-session.ts` 中加固保存健康状态机与放弃逃生通道：记录细分 `errorCode`（区分 `version_conflict`、`operation_conflict`、`workspace_changed`、`map_deleted`、`permission_denied`、`recovery_required` 等）；确保 `failed`/`permission_denied` 状态下点击重试能真实重发；加固 `discardLatest()` 使 `resolvePending()` 任意报错不再阻断用户显式放弃，强制清空本地 `pending`/`draft`/错误态并重载最新磁盘快照（若读取报 `recovery_required` 则平滑转入 `recovery_required` 状态）
-- [ ] T013 [US2] 在 `src/client/components/SaveStatus.tsx`、`src/client/hooks/useMapDocument.ts` 与 `src/client/AtlasPane.tsx` 中复用既有保存状态弹层与跨图离开对话框并按 `(status, errorCode)` 精确控制有效按钮（依赖 T009、T012）：`failed`/`permission_denied` 展示“重试保存 + 放弃并重载”；`conflict`（`version_conflict`/`operation_conflict`/`workspace_changed`/`map_deleted`）隐藏无效的“重试保存”，清晰说明原因并保留“放弃并重载”（或“放弃并返回”）与离开框的“保留并取消离开”；`readonly`（本地图片缺失降级）清晰说明缺失资源并提供“重新读取”，不误报保存死锁；确保图内常规浏览零阻断弹窗
+- [X] T012 [US2] 在 `src/client/edit-session.ts` 中加固保存健康状态机与放弃逃生通道：记录细分 `errorCode`（区分 `version_conflict`、`operation_conflict`、`workspace_changed`、`map_deleted`、`permission_denied`、`recovery_required` 等）；确保 `failed`/`permission_denied` 状态下点击重试能真实重发；加固 `discardLatest()` 使 `resolvePending()` 任意报错不再阻断用户显式放弃，强制清空本地 `pending`/`draft`/错误态并重载最新磁盘快照（若读取报 `recovery_required` 则平滑转入 `recovery_required` 状态）
+- [X] T013 [US2] 在 `src/client/components/SaveStatus.tsx`、`src/client/hooks/useMapDocument.ts` 与 `src/client/AtlasPane.tsx` 中复用既有保存状态弹层与跨图离开对话框并按 `(status, errorCode)` 精确控制有效按钮（依赖 T009、T012）：`failed`/`permission_denied` 展示“重试保存 + 放弃并重载”；`conflict`（`version_conflict`/`operation_conflict`/`workspace_changed`/`map_deleted`）隐藏无效的“重试保存”，清晰说明原因并保留“放弃并重载”（或“放弃并返回”）与离开框的“保留并取消离开”；`readonly`（本地图片缺失降级）清晰说明缺失资源并提供“重新读取”，不误报保存死锁；确保图内常规浏览零阻断弹窗
 
 ### Tests for User Story 2
 
-- [ ] T014 [P] [US2] 在 `tests/integration/atlas-tools-internal.test.ts` 与 `tests/integration/dom.test.ts` 中补充 US2 集成测试：验证残余 `pending` 与报错/冲突态下 `discardLatest()` 必能恢复为 `clean` 并继续正常保存、暂时性失败后重试保存真成功、异常态下图内点击不弹拦截框、标题为空点“完成”弹出禁止空命名提示并留在编辑态、以及 `SaveStatus` 与离开框按场景（含 `conflict` 隐藏无效重试与 `readonly` 降级）呈现对应有效按钮
+- [X] T014 [P] [US2] 在 `tests/integration/atlas-tools-internal.test.ts` 与 `tests/integration/dom.test.ts` 中补充 US2 集成测试：验证残余 `pending` 与报错/冲突态下 `discardLatest()` 必能恢复为 `clean` 并继续正常保存、暂时性失败后重试保存真成功、异常态下图内点击不弹拦截框、标题为空点“完成”弹出禁止空命名提示并留在编辑态、以及 `SaveStatus` 与离开框按场景（含 `conflict` 隐藏无效重试与 `readonly` 降级）呈现对应有效按钮
 
 **Checkpoint**: User Story 1 与 User Story 2 均独立闭环——保存快、不骚扰弹窗、既有按钮全部真实有效
 
@@ -97,13 +97,13 @@ description: "导图高速无感保存与异常可恢复保障（016-fast-resili
 
 ### Implementation for User Story 3
 
-- [ ] T015 [US3] 新建 `src/server/recover-map.ts` 实现 `recoverMap(ctx, scope, req, policy, signal)`（依赖 T004、T005）：支持 `mode: 'safe' | 'force_unlock'`（默认 `'safe'`）；`safe` 模式下检查 `.transactions/active.json`——缺席直接读取并返回 `outcome: 'already_clean'`；合法事务日志执行 `Transactions.recover()` 返回 `outcome: 'rolled_back'` 或 `'finalized'` 及最新 `snapshot`；孤立的 `kind: 'purge'` / `'create-cleanup'` 锁在串行队列下安全移除并返回 `outcome: 'unlocked'`（存在 `.transactions/purge.json` 时标记 `purgePending: true`）；日志损坏或外部改动冲突时绝不修改任何正式文件，返回 `outcome: 'manual_unlock_required'`、`affectedPaths`、`canForceUnlock: true`；`force_unlock` 模式仅按版本删除 `.transactions/active.json`（严禁删改 `map.json`/`layout.json`/`notes/*.md`/`assets/*`）并以 `allowResourceErrors: true` 尝试读取导图返回 `outcome: 'unlocked'` 与 `snapshot`
-- [ ] T016 [US3] 在 `src/server/map-service.ts`、`src/server/edit-service.ts`、`src/server/purge-map.ts` 与 `src/client/host-adapter.ts` 中接入 `recoverMap` 与服务端自动无损恢复（依赖 T015）：在 `map-service.ts` 注册 `op: 'recoverMap'`（纳入 `writes` 权限检查、排入 `serializeMap(${wsKey}\0${req.mapId})`、放行回收站 `deletedMapIds` 仅拒绝 `purgedMapIds`、成功后调用 `evictMapCaches`）；在 `commitEdit` 与 `purgeMap` 遇到 `.transactions/active.json` 时先自动尝试一次内部 `safe` 无损恢复（恢复成功继续执行，仅 `manual_unlock_required` 抛出 `recovery_required`）；在 `host-adapter.ts` 新增 `recoverMap(mapId, workspaceKey, signal, mode)`
-- [ ] T017 [US3] 在 `src/client/hooks/useMapDocument.ts`、`src/client/components/SaveStatus.tsx`、`src/client/AtlasPane.tsx`、`src/client/hooks/useLibraryCatalog.ts` 与 `src/client/components/MapLibrary.tsx` 中接入自动无损恢复与损坏锁定单点兜底解锁（依赖 T013、T016）：客户端读取导图遇到 `recovery_required` 时先自动静默调用一次 `host.recoverMap(..., 'safe')`（成功则直接无感载入快照；只读会话拒绝时不写盘并提示切回可写会话）；仅当返回 `manual_unlock_required` 时，在既有错误提示区 / `SaveStatus` 弹层以及 `MapLibrary` 对应 `recovery_required` 诊断行显示单个确认按钮“解除异常锁定（保留当前磁盘内容）”，确认后调 `force_unlock` 并自动重载导图/刷新目录
+- [X] T015 [US3] 新建 `src/server/recover-map.ts` 实现 `recoverMap(ctx, scope, req, policy, signal)`（依赖 T004、T005）：支持 `mode: 'safe' | 'force_unlock'`（默认 `'safe'`）；`safe` 模式下检查 `.transactions/active.json`——缺席直接读取并返回 `outcome: 'already_clean'`；合法事务日志执行 `Transactions.recover()` 返回 `outcome: 'rolled_back'` 或 `'finalized'` 及最新 `snapshot`；孤立的 `kind: 'purge'` / `'create-cleanup'` 锁在串行队列下安全移除并返回 `outcome: 'unlocked'`（存在 `.transactions/purge.json` 时标记 `purgePending: true`）；日志损坏或外部改动冲突时绝不修改任何正式文件，返回 `outcome: 'manual_unlock_required'`、`affectedPaths`、`canForceUnlock: true`；`force_unlock` 模式仅按版本删除 `.transactions/active.json`（严禁删改 `map.json`/`layout.json`/`notes/*.md`/`assets/*`）并以 `allowResourceErrors: true` 尝试读取导图返回 `outcome: 'unlocked'` 与 `snapshot`
+- [X] T016 [US3] 在 `src/server/map-service.ts`、`src/server/edit-service.ts`、`src/server/purge-map.ts` 与 `src/client/host-adapter.ts` 中接入 `recoverMap` 与服务端自动无损恢复（依赖 T015）：在 `map-service.ts` 注册 `op: 'recoverMap'`（纳入 `writes` 权限检查、排入 `serializeMap(${wsKey}\0${req.mapId})`、放行回收站 `deletedMapIds` 仅拒绝 `purgedMapIds`、成功后调用 `evictMapCaches`）；在 `commitEdit` 与 `purgeMap` 遇到 `.transactions/active.json` 时先自动尝试一次内部 `safe` 无损恢复（恢复成功继续执行，仅 `manual_unlock_required` 抛出 `recovery_required`）；在 `host-adapter.ts` 新增 `recoverMap(mapId, workspaceKey, signal, mode)`
+- [X] T017 [US3] 在 `src/client/hooks/useMapDocument.ts`、`src/client/components/SaveStatus.tsx`、`src/client/AtlasPane.tsx`、`src/client/hooks/useLibraryCatalog.ts` 与 `src/client/components/MapLibrary.tsx` 中接入自动无损恢复与损坏锁定单点兜底解锁（依赖 T013、T016）：客户端读取导图遇到 `recovery_required` 时先自动静默调用一次 `host.recoverMap(..., 'safe')`（成功则直接无感载入快照；只读会话拒绝时不写盘并提示切回可写会话）；仅当返回 `manual_unlock_required` 时，在既有错误提示区 / `SaveStatus` 弹层以及 `MapLibrary` 对应 `recovery_required` 诊断行显示单个确认按钮“解除异常锁定（保留当前磁盘内容）”，确认后调 `force_unlock` 并自动重载导图/刷新目录
 
 ### Tests for User Story 3
 
-- [ ] T018 [P] [US3] 在 `tests/integration/transaction.test.ts` 与 `tests/integration/dom.test.ts` 中补充 US3 故障注入与界面测试：覆盖 `recoverMap('safe')` 对 `prepared` 自动回退、`committed` 自动收尾、孤立 `purge` 锁自动清理、`purgeMap` 遇合法锁自动恢复并完成删除、损坏/冲突日志返回 `manual_unlock_required` 且零修改正式文件；覆盖 `recoverMap('force_unlock')` 仅删 `active.json` 后恢复正常读写；以及客户端遇锁自动自愈与损坏锁单按钮解锁交互
+- [X] T018 [P] [US3] 在 `tests/integration/transaction.test.ts` 与 `tests/integration/dom.test.ts` 中补充 US3 故障注入与界面测试：覆盖 `recoverMap('safe')` 对 `prepared` 自动回退、`committed` 自动收尾、孤立 `purge` 锁自动清理、`purgeMap` 遇合法锁自动恢复并完成删除、损坏/冲突日志返回 `manual_unlock_required` 且零修改正式文件；覆盖 `recoverMap('force_unlock')` 仅删 `active.json` 后恢复正常读写；以及客户端遇锁自动自愈与损坏锁单按钮解锁交互
 
 **Checkpoint**: User Story 1、2、3（全部 P1）独立闭环，实现“保存快 + 零弹窗死循环 + 常规中断自动自愈 + 损坏锁永不废图”
 
@@ -117,11 +117,11 @@ description: "导图高速无感保存与异常可恢复保障（016-fast-resili
 
 ### Implementation for User Story 4
 
-- [ ] T019 [US4] 在 `src/server/edit-service.ts` 与 `src/server/map-service.ts` 中核查并补全稳态与边界清理（依赖 T006、T015）：确保所有多文件变更（≥2 文件、新增/删除笔记、新增 `assets/*.image.json`、旧格式迁移）严格走完整 `Transactions.commit()` 回滚；确保单文件高频保存零创建 `.transactions/<opId>/` 目录；在 `evictEditMemory` 联动中同步清理 `VerifiedSnapshotEntry` 与 `MemoryReceiptEntry`，保持内存有界
+- [X] T019 [US4] 在 `src/server/edit-service.ts` 与 `src/server/map-service.ts` 中核查并补全稳态与边界清理（依赖 T006、T015）：确保所有多文件变更（≥2 文件、新增/删除笔记、新增 `assets/*.image.json`、旧格式迁移）严格走完整 `Transactions.commit()` 回滚；确保单文件高频保存零创建 `.transactions/<opId>/` 目录；在 `evictEditMemory` 联动中同步清理 `VerifiedSnapshotEntry` 与 `MemoryReceiptEntry`，保持内存有界
 
 ### Tests for User Story 4
 
-- [ ] T020 [P] [US4] 在 `tests/integration/atlas-tools-internal.test.ts` 与 `tests/integration/refresh.test.ts` 中补充 US4 稳态与回归测试：连续执行 50 次节点拖拽与正文修改验证 `.transactions/` 子目录数不增长且后期耗时无劣化；验证多文件（标题+正文+新增图片）写入中途失败完整回退；验证自身静默保存后外部编辑器修改磁盘 `.md` 能被 `readIfChanged` 准确感知并触发刷新或冲突保护
+- [X] T020 [P] [US4] 在 `tests/integration/atlas-tools-internal.test.ts` 与 `tests/integration/refresh.test.ts` 中补充 US4 稳态与回归测试：连续执行 50 次节点拖拽与正文修改验证 `.transactions/` 子目录数不增长且后期耗时无劣化；验证多文件（标题+正文+新增图片）写入中途失败完整回退；验证自身静默保存后外部编辑器修改磁盘 `.md` 能被 `readIfChanged` 准确感知并触发刷新或冲突保护
 
 **Checkpoint**: 全部用户故事（US1~US4）完成并通过自动化回归验证
 
@@ -131,9 +131,9 @@ description: "导图高速无感保存与异常可恢复保障（016-fast-resili
 
 **Purpose**: 全量回归构建、整理人工验收清单并按仓库约定产出预览包与本地 Git 检查点
 
-- [ ] T021 执行全量 Layer 1 自动化构建与测试验证（`npm.cmd run verify:layer1`），确认原有及新增全部单元测试、集成故障注入测试与构建脚本 100% 通过
-- [ ] T022 [P] 依据 `specs/016-fast-resilient-save/quickstart.md` 第 2 节整理本轮人工真机验收记录至 `docs/validation/`（如实区分已通过的 Layer 1 自动验证项与待用户在 DSH 桌面端人工确认的体验项）
-- [ ] T023 按仓库预览包约定核查 `dist/previews/` 最大编号、同步更新 `package.json` 与 `package-lock.json` 预览版本号、执行 `npm.cmd run pack:plugin` 生成最新预览包，检查 `git status -s` 确认无无关或敏感文件并执行本地 `git commit` 保存检查点
+- [X] T021 执行全量 Layer 1 自动化构建与测试验证（`npm.cmd run verify:layer1`），确认原有及新增全部单元测试、集成故障注入测试与构建脚本 100% 通过
+- [X] T022 [P] 依据 `specs/016-fast-resilient-save/quickstart.md` 第 2 节整理本轮人工真机验收记录至 `docs/validation/`（如实区分已通过的 Layer 1 自动验证项与待用户在 DSH 桌面端人工确认的体验项）
+- [X] T023 按仓库预览包约定核查 `dist/previews/` 最大编号、同步更新 `package.json` 与 `package-lock.json` 预览版本号、执行 `npm.cmd run pack:plugin` 生成最新预览包，检查 `git status -s` 确认无无关或敏感文件并执行本地 `git commit` 保存检查点
 
 ---
 

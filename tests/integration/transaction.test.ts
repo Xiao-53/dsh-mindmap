@@ -1,7 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { posix } from 'node:path'
 import { Transactions } from '../../src/server/transaction.ts'
 import type { TransactionPort, TextRecord, Mutation } from '../../src/server/transaction.ts'
+import { recoverMap } from '../../src/server/recover-map.ts'
+import { purgeMap } from '../../src/server/purge-map.ts'
+import { commitEdit } from '../../src/server/edit-service.ts'
+import { createHostFiles, readSnapshot } from '../../src/server/map-files.ts'
+import { sampleMap } from '../support/maps.ts'
 class Memory implements TransactionPort {
   files = new Map<string,TextRecord>()
   step=0; failAt=0; after=false; persistent=false; version=0
@@ -91,4 +97,199 @@ test('外部用相同内容替换新建图片后，回退保留外部版本和�
   await assert.rejects(new Transactions(port,'owner').commit('asset','request',changes,result,verify),{code:'recovery_required'})
   assert.equal(port.files.get(image)?.version,'external')
   assert.ok(port.files.has('.transactions/active.json'))
+})
+
+function recoveryHost() {
+  const files = new Map<string, { text: string; version: string }>()
+  let rev = 0
+  const missing = () => Object.assign(new Error('not found'), { code: 'FS_NOT_FOUND' })
+  const setFile = (full: string, text: string, version?: string) => {
+    const v = version ?? `v${++rev}`
+    files.set(posix.normalize(full), { text, version: v })
+    return v
+  }
+  const ctx: any = {
+    fs: {
+      resolve: async (p: string, o?: any) => ({
+        targetKey: posix.normalize(p.startsWith('/') ? p : `${o?.cwd ?? '/ws-rec'}/${p}`),
+      }),
+      contains: (a: any, b: any) => b.targetKey === a.targetKey || b.targetKey.startsWith(a.targetKey + '/'),
+      lstat: async (p: string, o?: any) => {
+        const full = posix.normalize(p.startsWith('/') ? p : `${o?.cwd ?? '/ws-rec'}/${p}`)
+        return files.has(full) ? { type: 'file' } : undefined
+      },
+      stat: async (t: any) => {
+        const f = files.get(t.targetKey)
+        return f ? { type: 'file', version: f.version } : undefined
+      },
+      readText: async (t: any) => {
+        const f = files.get(t.targetKey)
+        if (!f) throw missing()
+        return f.text
+      },
+      writeText: async (t: any, text: string, intent: any) => {
+        const old = files.get(t.targetKey)
+        if (intent.kind === 'createIfAbsent' ? !!old : old?.version !== intent.version) {
+          throw Object.assign(new Error('guard conflict'), { code: 'version_conflict' })
+        }
+        return { version: setFile(t.targetKey, text) }
+      },
+      deleteFile: async (t: any, g: any) => {
+        assert.equal(files.get(t.targetKey)?.version, g.version)
+        files.delete(t.targetKey)
+      },
+    },
+    workspaceFiles: {
+      stat: async (s: any, p: string) => {
+        const f = files.get(posix.normalize(`${s.workspaceRoot}/${p}`))
+        if (!f) throw missing()
+        return { version: f.version }
+      },
+      readBytes: async (s: any, p: string, o: any) => {
+        const f = files.get(posix.normalize(`${s.workspaceRoot}/${p}`))
+        if (!f) throw missing()
+        const all = new TextEncoder().encode(f.text)
+        return {
+          data: all.slice(o.range.offset, o.range.offset + o.range.length),
+          version: f.version,
+          eof: o.range.offset + o.range.length >= all.length,
+        }
+      },
+      list: async () => ({ entries: [{ name: 'map-a', type: 'directory' }], truncated: false }),
+    },
+  }
+  const map = sampleMap()
+  map.nodes[0].notePath = 'notes/a.md'
+  const baseMapText = JSON.stringify(map, null, 2) + '\n'
+  const mapV = setFile('/ws-rec/dsh-knowledge-maps/map-a/map.json', baseMapText)
+  const noteV = setFile('/ws-rec/dsh-knowledge-maps/map-a/notes/a.md', '原始正文')
+  const scope = { workspaceRoot: '/ws-rec', sessionId: 's-rec' } as any
+  const policy = { mode: 'workspace-write', workspaceRoot: '/ws-rec' } as any
+  const signal = new AbortController().signal
+  return { ctx, files, setFile, scope, policy, signal, map, baseMapText, mapV, noteV }
+}
+
+test('016 US3: recoverMap(safe) 自动回退 prepared、自动收尾 committed、清理孤立 purge 锁，且 purgeMap 遇合法锁自动解锁完成删除', async () => {
+  // 1) prepared 中断锁 -> 自动无损回退
+  {
+    const h = recoveryHost()
+    const editedMap = structuredClone(h.map)
+    editedMap.nodes[0].title = '半成品标题'
+    const afterMap = JSON.stringify(editedMap, null, 2) + '\n'
+    h.setFile('/ws-rec/dsh-knowledge-maps/map-a/map.json', afterMap)
+    h.setFile('/ws-rec/dsh-knowledge-maps/map-a/.transactions/active.json', JSON.stringify({
+      owner: 'crashed-host',
+      operationId: 'op-prep',
+      request: 'a'.repeat(64),
+      state: 'prepared',
+      changes: [
+        { path: 'map.json', before: { text: h.baseMapText, version: h.mapV }, after: afterMap },
+        { path: 'notes/a.md', before: { text: '原始正文', version: h.noteV }, after: '未写入正文' },
+      ],
+      result: { operationId: 'op-prep', noChange: false },
+    }))
+    const res = await recoverMap(h.ctx, h.scope, { op: 'recoverMap', mapId: 'map-a', expectedWorkspaceKey: '/ws-rec', mode: 'safe' }, h.policy, h.signal)
+    assert.equal(res.outcome, 'rolled_back')
+    assert.equal(res.snapshot?.map.nodes[0].title, '甲')
+    assert.equal(res.snapshot?.notes.a, '原始正文')
+    assert.equal(h.files.has('/ws-rec/dsh-knowledge-maps/map-a/.transactions/active.json'), false)
+  }
+
+  // 2) committed 未清理锁 -> 自动补齐收尾并清锁
+  {
+    const h = recoveryHost()
+    h.setFile('/ws-rec/dsh-knowledge-maps/map-a/notes/a.md', '已提交正文')
+    h.setFile('/ws-rec/dsh-knowledge-maps/map-a/.transactions/active.json', JSON.stringify({
+      owner: 'crashed-host',
+      operationId: 'op-done',
+      request: 'b'.repeat(64),
+      state: 'committed',
+      changes: [
+        { path: 'notes/a.md', before: { text: '原始正文', version: h.noteV }, after: '已提交正文' },
+      ],
+      result: { operationId: 'op-done', committedFingerprint: 'fp-done', noChange: false },
+    }))
+    const res = await recoverMap(h.ctx, h.scope, { op: 'recoverMap', mapId: 'map-a', expectedWorkspaceKey: '/ws-rec', mode: 'safe' }, h.policy, h.signal)
+    assert.equal(res.outcome, 'finalized')
+    assert.equal(res.snapshot?.notes.a, '已提交正文')
+    assert.equal(h.files.has('/ws-rec/dsh-knowledge-maps/map-a/.transactions/active.json'), false)
+    assert.equal(h.files.has('/ws-rec/dsh-knowledge-maps/map-a/.transactions/op-done/result.json'), true)
+  }
+
+  // 3) 孤立 purge 锁 -> safe 自动解锁；并且 purgeMap 遇到合法未完结锁能自动恢复并顺利完成删除
+  {
+    const h = recoveryHost()
+    h.setFile('/ws-rec/dsh-knowledge-maps/map-a/.transactions/active.json', JSON.stringify({ kind: 'purge', mapId: 'map-a', owner: 'old' }))
+    const res = await recoverMap(h.ctx, h.scope, { op: 'recoverMap', mapId: 'map-a', expectedWorkspaceKey: '/ws-rec', mode: 'safe' }, h.policy, h.signal)
+    assert.equal(res.outcome, 'unlocked')
+    assert.equal(h.files.has('/ws-rec/dsh-knowledge-maps/map-a/.transactions/active.json'), false)
+
+    // 再注入合法 prepared 锁后直接调用 purgeMap，应自动先回退再完成永久删除
+    h.setFile('/ws-rec/dsh-knowledge-maps/map-a/.transactions/active.json', JSON.stringify({
+      owner: 'crashed-host',
+      operationId: 'op-before-purge',
+      request: 'c'.repeat(64),
+      state: 'prepared',
+      changes: [{ path: 'notes/a.md', before: { text: '原始正文', version: h.noteV }, after: '新正文' }],
+      result: {},
+    }))
+    await purgeMap(h.ctx, h.scope, 'map-a', h.policy, h.signal)
+    assert.equal(h.files.has('/ws-rec/dsh-knowledge-maps/map-a/map.json'), false)
+    assert.equal(h.files.has('/ws-rec/dsh-knowledge-maps/map-a/notes/a.md'), false)
+    assert.equal(h.files.has('/ws-rec/dsh-knowledge-maps/map-a/.transactions/active.json'), false)
+  }
+})
+
+test('016 US3: 损坏/外部冲突 active.json 不改正式文件并返回 manual_unlock_required，force_unlock 仅删锁并恢复正常读写', async () => {
+  // A) 损坏 JSON 锁
+  {
+    const h = recoveryHost()
+    h.setFile('/ws-rec/dsh-knowledge-maps/map-a/.transactions/active.json', '{corrupted-json')
+    const safeRes = await recoverMap(h.ctx, h.scope, { op: 'recoverMap', mapId: 'map-a', expectedWorkspaceKey: '/ws-rec', mode: 'safe' }, h.policy, h.signal)
+    assert.equal(safeRes.outcome, 'manual_unlock_required')
+    assert.equal(safeRes.canForceUnlock, true)
+    assert.deepEqual(safeRes.affectedPaths, ['.transactions/active.json'])
+    assert.equal(h.files.get('/ws-rec/dsh-knowledge-maps/map-a/notes/a.md')?.text, '原始正文')
+
+    const unlocked = await recoverMap(h.ctx, h.scope, { op: 'recoverMap', mapId: 'map-a', expectedWorkspaceKey: '/ws-rec', mode: 'force_unlock' }, h.policy, h.signal)
+    assert.equal(unlocked.outcome, 'unlocked')
+    assert.equal(unlocked.snapshot?.notes.a, '原始正文')
+    assert.equal(h.files.has('/ws-rec/dsh-knowledge-maps/map-a/.transactions/active.json'), false)
+
+    // 解锁后导图恢复完全可编辑保存
+    const saved = await commitEdit(h.ctx, h.scope, {
+      op: 'commitEdit',
+      mapId: 'map-a',
+      expectedWorkspaceKey: '/ws-rec',
+      expectedFingerprint: unlocked.snapshot!.fingerprint,
+      operationId: 'edit-after-unlock',
+      edit: { kind: 'details', nodeId: 'a', title: '入口', summary: '起点', markdown: '解锁后新正文', images: [] },
+    }, h.policy, h.signal)
+    assert.equal(saved.snapshot.notes.a, '解锁后新正文')
+  }
+
+  // B) 外部叠加修改冲突锁
+  {
+    const h = recoveryHost()
+    h.setFile('/ws-rec/dsh-knowledge-maps/map-a/notes/a.md', '用户外部改过的最新正文')
+    h.setFile('/ws-rec/dsh-knowledge-maps/map-a/.transactions/active.json', JSON.stringify({
+      owner: 'crashed-host',
+      operationId: 'op-conflict',
+      request: 'd'.repeat(64),
+      state: 'prepared',
+      changes: [{ path: 'notes/a.md', before: { text: '原始正文', version: h.noteV }, after: '旧尝试正文' }],
+      result: {},
+    }))
+    const safeRes = await recoverMap(h.ctx, h.scope, { op: 'recoverMap', mapId: 'map-a', expectedWorkspaceKey: '/ws-rec', mode: 'safe' }, h.policy, h.signal)
+    assert.equal(safeRes.outcome, 'manual_unlock_required')
+    assert.equal(safeRes.canForceUnlock, true)
+    assert.deepEqual(safeRes.affectedPaths, ['notes/a.md'])
+    assert.equal(h.files.get('/ws-rec/dsh-knowledge-maps/map-a/notes/a.md')?.text, '用户外部改过的最新正文')
+
+    const unlocked = await recoverMap(h.ctx, h.scope, { op: 'recoverMap', mapId: 'map-a', expectedWorkspaceKey: '/ws-rec', mode: 'force_unlock' }, h.policy, h.signal)
+    assert.equal(unlocked.outcome, 'unlocked')
+    assert.equal(unlocked.snapshot?.notes.a, '用户外部改过的最新正文')
+    const fresh = await readSnapshot(createHostFiles(h.ctx, h.scope, h.signal), 'map-a')
+    assert.equal(fresh.notes.a, '用户外部改过的最新正文')
+  }
 })

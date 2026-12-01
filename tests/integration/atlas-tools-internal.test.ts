@@ -632,3 +632,268 @@ test('AtlasToolError 触发 dsh-tools isError: true 与 retiredCreateIds 防复�
   const blocked = await h.call('atlas_create', { operationId: 'op-retired', dsl: sampleDsl })
   assert.equal(blocked.status, 'create_discarded')
 })
+
+test('016 US1 & US4: 45 节点单文件快速路径仅写盘 1 次、热缓存零全图 readBytes、拖拽在途 Undo 准确、50 次连续操作零目录堆积且多文件失败完整回退', async () => {
+  const h = harness()
+  const nodeLines = Array.from({ length: 45 }, (_, i) => `- n${i} [layers, blue] 节点${i} | 摘要${i}`).join('\n')
+  const bigDsl = `# 大型架构图\n\n## view root | 总览\n${nodeLines}\n`
+  const created = await h.call('atlas_create', { operationId: 'big-45', dsl: bigDsl })
+  assert.equal(created.status, 'success', JSON.stringify(created))
+  for (let i = 0; i < 45; i++) h.setFile(`/one/${created.notesDir}/n${i}.md`, `节点 ${i} 初始正文`)
+  const seeded = await h.call('atlas_apply', {
+    mapId: created.mapId,
+    expectedFingerprint: created.fingerprint,
+    operationId: 'big-45-notes',
+    notesDir: created.notesDir,
+  })
+  assert.equal(seeded.status, 'success', JSON.stringify(seeded))
+
+  let writeTextCalls = 0
+  let readBytesCalls = 0
+  const origWriteText = h.ctx.fs.writeText
+  const origReadBytes = h.ctx.workspaceFiles.readBytes
+  h.ctx.fs.writeText = async (...args: any[]) => {
+    writeTextCalls++
+    return origWriteText(...args)
+  }
+  h.ctx.workspaceFiles.readBytes = async (...args: any[]) => {
+    readBytesCalls++
+    return origReadBytes(...args)
+  }
+
+  const scope = { workspaceRoot: '/one', sessionId: 'fast-session' } as Parameters<typeof commitEdit>[1]
+  const policy = { mode: 'workspace-write', workspaceRoot: '/one' } as Parameters<typeof commitEdit>[3]
+  const signal = new AbortController().signal
+  const baseSnap = await readSnapshot(createHostFiles(h.ctx, scope, signal), created.mapId, false, { omitResources: true })
+  const makeLayout = (xOffset: number) => ({
+    viewId: 'root',
+    mode: 'vertical' as const,
+    nodes: Array.from({ length: 45 }, (_, i) => ({
+      nodeId: `n${i}`,
+      x: i === 0 ? 100 + xOffset : 100 + i * 10,
+      y: 80 + i * 20,
+      width: 236,
+      manual: i === 0,
+    })),
+    groups: [],
+  })
+
+  // 第一次保存会建立 VerifiedSnapshotEntry 缓存，第二次纯 layout.json 拖拽应走热缓存 + 单次 writeText
+  const firstDrag = await commitEdit(h.ctx, scope, {
+    op: 'commitEdit',
+    mapId: created.mapId,
+    expectedWorkspaceKey: '/one',
+    expectedFingerprint: baseSnap.fingerprint,
+    operationId: 'drag-1',
+    omitResources: true,
+    edit: { kind: 'layout', viewId: 'root', layout: makeLayout(10) },
+  }, policy, signal)
+
+  writeTextCalls = 0
+  readBytesCalls = 0
+  const dragReq: EditRequest = {
+    op: 'commitEdit',
+    mapId: created.mapId,
+    expectedWorkspaceKey: '/one',
+    expectedFingerprint: firstDrag.committedFingerprint,
+    operationId: 'drag-2',
+    omitResources: true,
+    edit: { kind: 'layout', viewId: 'root', layout: makeLayout(25) },
+  }
+  const secondDrag = await commitEdit(h.ctx, scope, dragReq, policy, signal)
+  assert.equal(writeTextCalls, 1, '纯 layout.json 拖拽必须仅执行 1 次 writeText（零 active.json / result.json）')
+  assert.equal(readBytesCalls, 0, '热缓存命中时不应执行任何 readBytes')
+
+  // editStatus 命中进程内 MemoryReceiptEntry，且不同请求摘要抛 operation_conflict
+  const { omitResources: _omit, ...canonicalDrag } = dragReq
+  const dragDigest = await digest(canonicalJson(canonicalDrag))
+  const statusRes = await editStatus(h.ctx, scope, {
+    op: 'editStatus',
+    mapId: created.mapId,
+    expectedWorkspaceKey: '/one',
+    operationId: 'drag-2',
+    requestDigest: dragDigest,
+    omitResources: true,
+  }, signal)
+  assert.equal(statusRes.state, 'committed')
+  await assert.rejects(
+    editStatus(h.ctx, scope, {
+      op: 'editStatus',
+      mapId: created.mapId,
+      expectedWorkspaceKey: '/one',
+      operationId: 'drag-2',
+      requestDigest: 'f'.repeat(64),
+      omitResources: true,
+    }, signal),
+    { code: 'operation_conflict' },
+  )
+
+  // 纯更新既有笔记也走单文件快速路径：仅 1 次 writeText、0 次 readBytes
+  writeTextCalls = 0
+  readBytesCalls = 0
+  const noteEdit = await commitEdit(h.ctx, scope, {
+    op: 'commitEdit',
+    mapId: created.mapId,
+    expectedWorkspaceKey: '/one',
+    expectedFingerprint: secondDrag.committedFingerprint,
+    operationId: 'note-fast-1',
+    omitResources: true,
+    edit: { kind: 'details', nodeId: 'n0', title: '节点0', summary: '摘要0', markdown: '快速更新正文', images: [] },
+  }, policy, signal)
+  assert.equal(writeTextCalls, 1, '纯更新既有 .md 必须仅执行 1 次 writeText')
+  assert.equal(readBytesCalls, 0, '热缓存命中时纯正文更新不应执行 readBytes')
+
+  // 连续 50 次拖拽与正文修改：.transactions/ 下不新增单文件操作目录
+  const txFilesBefore = [...h.files.keys()].filter(k => k.includes(`/${created.mapId}/.transactions/`))
+  let fp = noteEdit.committedFingerprint
+  for (let i = 0; i < 50; i++) {
+    const res = i % 2 === 0
+      ? await commitEdit(h.ctx, scope, {
+          op: 'commitEdit',
+          mapId: created.mapId,
+          expectedWorkspaceKey: '/one',
+          expectedFingerprint: fp,
+          operationId: `steady-drag-${i}`,
+          omitResources: true,
+          edit: { kind: 'layout', viewId: 'root', layout: makeLayout(30 + i) },
+        }, policy, signal)
+      : await commitEdit(h.ctx, scope, {
+          op: 'commitEdit',
+          mapId: created.mapId,
+          expectedWorkspaceKey: '/one',
+          expectedFingerprint: fp,
+          operationId: `steady-note-${i}`,
+          omitResources: true,
+          edit: { kind: 'details', nodeId: 'n0', title: '节点0', summary: '摘要0', markdown: `第 ${i} 次正文`, images: [] },
+        }, policy, signal)
+    fp = res.committedFingerprint
+  }
+  const txFilesAfter = [...h.files.keys()].filter(k => k.includes(`/${created.mapId}/.transactions/`))
+  assert.equal(txFilesAfter.length, txFilesBefore.length, '50 次单文件高频保存不得在 .transactions/ 堆积新目录或回执文件')
+
+  // 拖拽后台保存尚未结束时立刻 Undo，最终磁盘位置必须与撤销后一致
+  const latestSnap = await readSnapshot(createHostFiles(h.ctx, scope, signal), created.mapId, false, { omitResources: true })
+  let releaseFirstSave!: () => void
+  const firstSaveGate = new Promise<void>(resolve => { releaseFirstSave = resolve })
+  let gateArmed = true
+  const hostForUndo = {
+    read: () => readSnapshot(createHostFiles(h.ctx, scope, signal), created.mapId, false, { omitResources: true }),
+    commitEdit: async (req: EditRequest) => {
+      if (gateArmed) {
+        gateArmed = false
+        await firstSaveGate
+      }
+      return commitEdit(h.ctx, scope, req, policy, signal)
+    },
+  } as unknown as HostAdapter
+  const undoSession = new EditSession(hostForUndo, latestSnap)
+  try {
+    const origView = latestSnap.layout!.views[0]
+    const origX = origView.nodes.find(n => n.nodeId === 'n0')!.x
+    const movedView = structuredClone(origView)
+    movedView.nodes.find(n => n.nodeId === 'n0')!.x = origX + 180
+    undoSession.setLayout(movedView, origView, 'move')
+    await Promise.resolve()
+    await Promise.resolve()
+    assert.equal(undoSession.status, 'saving')
+    // 后台保存仍在途时立刻按 Undo
+    const undone = undoSession.travel(false)
+    assert.ok(undone)
+    assert.equal(undoSession.working.layout!.views[0].nodes.find(n => n.nodeId === 'n0')!.x, origX)
+    releaseFirstSave()
+    assert.equal(await undoSession.flush(), true)
+    const diskAfterUndo = await readSnapshot(createHostFiles(h.ctx, scope, signal), created.mapId, false, { omitResources: true })
+    assert.equal(diskAfterUndo.layout!.views[0].nodes.find(n => n.nodeId === 'n0')!.x, origX)
+  } finally {
+    undoSession.dispose()
+  }
+
+  // 多文件变更（标题 + 正文 + 新增图片）写入中途失败仍严格走完整 Transactions 回退
+  const preMulti = await readSnapshot(createHostFiles(h.ctx, scope, signal), created.mapId, false, { omitResources: true })
+  const pixelData = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV2QAAAAASUVORK5CYII='
+  const pixelBytes = Buffer.from(pixelData, 'base64')
+  const imgAsset = { schemaVersion: 1 as const, kind: 'image' as const, id: 'steady-img', mimeType: 'image/png' as const, encoding: 'base64' as const, byteLength: pixelBytes.length, sha256: await digest(pixelBytes), data: pixelData }
+  h.fail('notes/n0.md')
+  await assert.rejects(
+    commitEdit(h.ctx, scope, {
+      op: 'commitEdit',
+      mapId: created.mapId,
+      expectedWorkspaceKey: '/one',
+      expectedFingerprint: preMulti.fingerprint,
+      operationId: 'multi-fail-rollback',
+      omitResources: true,
+      edit: { kind: 'details', nodeId: 'n0', title: '不能残留的标题', summary: '摘要0', markdown: '![新图](../assets/steady-img.image.json)', images: [imgAsset] },
+    }, policy, signal),
+    { code: 'failed_rolled_back' },
+  )
+  const afterRollback = await readSnapshot(createHostFiles(h.ctx, scope, signal), created.mapId, false, { omitResources: true })
+  assert.equal(afterRollback.map.nodes[0].title, '节点0')
+  assert.equal([...h.files.keys()].some(p => p.endsWith('steady-img.image.json')), false)
+})
+
+test('016 US2: 暂时性失败/只读切回可写后重试保存真实成功；残余 pending 与冲突下 discardLatest 100% 恢复干净可继续保存', async () => {
+  const h = await editHarness()
+  // 1) 模拟 permission_denied 后恢复可写 -> save(true) 真实重发并成功
+  let denyOnce = true
+  const retryHost = {
+    read: () => h.read(),
+    commitEdit: async (req: EditRequest) => {
+      if (denyOnce) {
+        denyOnce = false
+        throw Object.assign(new Error('当前会话为只读'), { code: 'permission_denied' })
+      }
+      return h.commit(req)
+    },
+  } as unknown as HostAdapter
+  const s1 = new EditSession(retryHost, h.baseline)
+  try {
+    s1.input({ ...s1.details('api'), markdown: '只读后重试正文' }, 'root')
+    await s1.save()
+    assert.equal(s1.status, 'failed')
+    assert.equal(s1.errorCode, 'permission_denied')
+    await s1.save(true)
+    assert.equal(s1.status, 'clean')
+    assert.equal(s1.errorCode, '')
+    assert.equal((await h.read()).notes.api, '只读后重试正文')
+  } finally {
+    s1.dispose()
+  }
+
+  // 2) 残余 pending + editStatus 抛非 version_conflict 错误（如 operation_conflict / 网络断连）-> discardLatest 仍必能恢复 clean 且后续保存成功
+  const snap2 = await h.read()
+  let failCommit = true
+  const stuckHost = {
+    read: () => h.read(),
+    commitEdit: async (req: EditRequest) => {
+      if (failCommit) {
+        failCommit = false
+        throw new Error('网络中断导致回执不明')
+      }
+      return h.commit(req)
+    },
+    editStatus: async () => {
+      throw Object.assign(new Error('回执冲突'), { code: 'operation_conflict' })
+    },
+  } as unknown as HostAdapter
+  const s2 = new EditSession(stuckHost, snap2)
+  try {
+    s2.input({ ...s2.details('api'), markdown: '卡住的草稿' }, 'root')
+    await s2.save()
+    assert.equal(s2.status, 'failed')
+    assert.equal(s2.uncertain, true)
+    const discarded = await s2.discardLatest()
+    assert.equal(discarded, true)
+    assert.equal(s2.status, 'clean')
+    assert.equal(s2.errorCode, '')
+    assert.equal(s2.uncertain, false)
+    assert.equal(s2.working.notes.api, '只读后重试正文')
+
+    // 放弃并重载后必须能够继续正常编辑与保存
+    s2.input({ ...s2.details('api'), markdown: '逃生后正常保存' }, 'root')
+    assert.equal(await s2.flush(), true)
+    assert.equal(s2.status, 'clean')
+    assert.equal((await h.read()).notes.api, '逃生后正常保存')
+  } finally {
+    s2.dispose()
+  }
+})

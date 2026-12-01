@@ -4,7 +4,14 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import type {} from '@deepseek-ai/dsh-api-workspace-files/remote'
 import { requestMethod } from '../shared/rpc.ts'
-import type { MapSnapshot, MapLayout, MapListing, Diagnostic } from '../shared/map-types.ts'
+import type {
+  ConditionalReadResult,
+  Diagnostic,
+  MapLayout,
+  MapListing,
+  MapSnapshot,
+  RecoverMapResult,
+} from '../shared/map-types.ts'
 import { watchPaths } from '../server/watch-map.ts'
 import type { LibraryState, MapLibrary } from '../shared/library.ts'
 export interface HostAdapter {
@@ -26,6 +33,19 @@ export interface HostAdapter {
     expectedWorkspaceKey?: string,
     options?: { omitResources?: boolean },
   ): Promise<MapSnapshot>
+  readIfChanged?(
+    mapId: string,
+    knownFingerprint: string,
+    signal: AbortSignal,
+    expectedWorkspaceKey?: string,
+    options?: { omitResources?: boolean },
+  ): Promise<ConditionalReadResult>
+  recoverMap?(
+    mapId: string,
+    workspaceKey: string,
+    signal: AbortSignal,
+    mode?: 'safe' | 'force_unlock',
+  ): Promise<RecoverMapResult>
   readResources?(
     mapId: string,
     nodeIds: string[] | undefined,
@@ -113,6 +133,33 @@ export function createHostAdapter(
     list: (signal) => call({ op: 'list' }, signal),
     read: (mapId, signal, expectedWorkspaceKey, options) =>
       call({ op: 'read', mapId, expectedWorkspaceKey, omitResources: options?.omitResources ?? true }, signal),
+    readIfChanged: async (mapId, knownFingerprint, signal, expectedWorkspaceKey, options) => {
+      const value = await call<MapSnapshot | { notModified: true; fingerprint: string }>(
+        {
+          op: 'read',
+          mapId,
+          expectedWorkspaceKey,
+          omitResources: options?.omitResources ?? true,
+          ifNoneMatch: knownFingerprint,
+        },
+        signal,
+      )
+      if (value && typeof value === 'object' && 'notModified' in value && value.notModified) {
+        return { notModified: true, fingerprint: value.fingerprint }
+      }
+      return { notModified: false, snapshot: value as MapSnapshot }
+    },
+    recoverMap: (mapId, expectedWorkspaceKey, signal, mode = 'safe') =>
+      call(
+        {
+          op: 'recoverMap',
+          mapId,
+          expectedWorkspaceKey,
+          mode,
+          omitResources: true,
+        },
+        signal,
+      ),
     readResources: (mapId, nodeIds, signal, expectedWorkspaceKey) =>
       call({
         op: 'readResources',

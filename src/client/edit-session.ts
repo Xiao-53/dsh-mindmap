@@ -67,7 +67,10 @@ export class EditSession {
   persistedRevision = 0
   inFlightRevision?: number
   status: 'clean' | 'dirty' | 'saving' | 'failed' | 'conflict' | 'recovery_required' | 'readonly' = 'clean'
+  errorCode = ''
   message = ''
+  manualUnlockRequired = false
+  affectedPaths?: string[]
   draft?: { edit: Extract<Edit, { kind: 'details' }>; viewId: string; composition: boolean }
   private timer?: ReturnType<typeof setTimeout>
   private composing = false
@@ -95,6 +98,7 @@ export class EditSession {
     for(const node of snapshot.map.nodes)if(node.notePath)this.notePaths.set(node.id,node.notePath)
     if (snapshot.writable === false) {
       this.status = 'readonly'
+      this.errorCode = 'resource_unavailable'
       this.message = '部分资源缺失或损坏，当前只读；修复后重新读取'
     }
   }
@@ -219,6 +223,7 @@ export class EditSession {
     if (snapshot.fingerprint && snapshot.fingerprint === this.baseline.fingerprint && snapshot.writable === this.baseline.writable) return
     if (this.dirty || this.pending || this.composing) {
       this.status = 'conflict'
+      this.errorCode = 'version_conflict'
       this.message = '导图被外部修改；本地副本已保留，请放弃副本并载入磁盘版本，或保留并取消离开'
       this.emit()
       return
@@ -232,7 +237,10 @@ export class EditSession {
     this.origins.clear()
     this.touched.clear()
     this.pool.clear()
+    this.manualUnlockRequired = false
+    this.affectedPaths = undefined
     this.status = snapshot.writable === false ? 'readonly' : 'clean'
+    this.errorCode = snapshot.writable === false ? 'resource_unavailable' : ''
     this.message = snapshot.writable === false ? '资源不完整，当前只读' : '导图已被外部更新，撤销记录已清空'
     this.emit()
   }
@@ -242,14 +250,46 @@ export class EditSession {
     this.detached = false
   }
   async discardLatest() {
-    if (this.flight) await this.flight
-    // 不明提交结果先只读查询，明确状态后才允许丢弃本地副本。
+    if (this.flight) {
+      try { await this.flight } catch { /* wait for in-flight save to settle */ }
+    }
+    // 用户明确选择放弃本地修改：先尽力探测一次回执，但任何异常均不得阻断放弃逃生。
     if (this.pending) {
       try { await this.resolvePending() }
-      catch(e) {if((e as {code?:string}).code==='version_conflict')this.pending=undefined;else throw e}
+      catch { /* 显式放弃时清空残留回执状态，直接以磁盘最新内容为准 */ }
+      this.pending = undefined
     }
-    const snapshot = await this.host.read(this.baseline.map.id, new AbortController().signal, this.baseline.workspaceKey)
-    return this.discard(snapshot)
+    clearTimeout(this.timer)
+    this.draft = undefined
+    this.composing = false
+    try {
+      const snapshot = await this.host.read(this.baseline.map.id, new AbortController().signal, this.baseline.workspaceKey)
+      return this.discard(snapshot)
+    } catch (e) {
+      const code = (e as { code?: string }).code ?? 'storage_failure'
+      if (code === 'recovery_required') {
+        this.status = 'recovery_required'
+        this.errorCode = 'recovery_required'
+        this.message = e instanceof Error ? e.message : String(e)
+        this.emit()
+        return false
+      }
+      if (code === 'map_deleted' || code === 'workspace_changed') {
+        this.pool.clear()
+        this.origins.clear()
+        this.touched.clear()
+        this.history.clear()
+        this.working = this.baseline
+        this.manualUnlockRequired = false
+        this.affectedPaths = undefined
+        this.status = 'clean'
+        this.errorCode = ''
+        this.message = ''
+        this.emit()
+        return true
+      }
+      throw e
+    }
   }
   discard(snapshot = this.baseline) {
     if (this.flight || this.pending) return false
@@ -264,10 +304,19 @@ export class EditSession {
     this.origins.clear()
     this.touched.clear()
     this.history.clear()
+    this.manualUnlockRequired = false
+    this.affectedPaths = undefined
     this.status = snapshot.writable === false ? 'readonly' : 'clean'
+    this.errorCode = snapshot.writable === false ? 'resource_unavailable' : ''
     this.message = ''
     this.emit()
     return true
+  }
+  applyRecoveredSnapshot(snapshot: MapSnapshot) {
+    this.pending = undefined
+    this.manualUnlockRequired = false
+    this.affectedPaths = undefined
+    return this.discard(snapshot)
   }
   private next(): Edit | undefined {
     for (const n of this.working.map.nodes) {
@@ -306,7 +355,38 @@ export class EditSession {
     const req = this.pending
     if (!req) return
     if (!this.host.editStatus) throw new Error('无法查询上次保存回执；保留草稿')
-    const result = await this.host.editStatus({ op: 'editStatus', mapId: req.mapId, expectedWorkspaceKey: req.expectedWorkspaceKey, operationId: req.operationId, requestDigest: await digest(canonicalJson(req)) }, new AbortController().signal)
+    const queryStatus = async () =>
+      this.host.editStatus!(
+        {
+          op: 'editStatus',
+          mapId: req.mapId,
+          expectedWorkspaceKey: req.expectedWorkspaceKey,
+          operationId: req.operationId,
+          requestDigest: await digest(canonicalJson(req)),
+        },
+        new AbortController().signal,
+      )
+    let result
+    try {
+      result = await queryStatus()
+    } catch (e) {
+      if ((e as { code?: string }).code === 'recovery_required' && this.host.recoverMap) {
+        const recovered = await this.host.recoverMap(
+          this.baseline.map.id,
+          this.baseline.workspaceKey,
+          new AbortController().signal,
+          'safe',
+        )
+        if (recovered.outcome === 'manual_unlock_required') {
+          this.manualUnlockRequired = true
+          this.affectedPaths = recovered.affectedPaths
+          throw Object.assign(new Error(recovered.message), { code: 'recovery_required' })
+        }
+        result = await queryStatus()
+      } else {
+        throw e
+      }
+    }
     if (result.state === 'committed') this.acceptReceipt(result.snapshot)
     else if (result.snapshot.fingerprint !== req.expectedFingerprint) throw Object.assign(new Error('上次操作未提交，磁盘已有外部版本'), { code: 'version_conflict' })
     this.pending = undefined
@@ -322,11 +402,15 @@ export class EditSession {
           const edit = this.next()
           if (!edit) {
             this.status = this.draft ? 'dirty' : 'clean'
+            this.errorCode = ''
             this.message = ''
+            this.manualUnlockRequired = false
+            this.affectedPaths = undefined
             if (!this.draft) this.working = this.baseline
             break
           }
           this.status = 'saving'
+          this.errorCode = ''
           this.inFlightRevision = this.localRevision
           this.emit()
           const req: EditRequest = { op: 'commitEdit', mapId: this.baseline.map.id, expectedWorkspaceKey: this.baseline.workspaceKey, expectedFingerprint: this.baseline.fingerprint, operationId: crypto.randomUUID(), edit }
@@ -341,8 +425,8 @@ export class EditSession {
           this.acceptReceipt(result.snapshot)
         }
       } catch (e) {
-        let code = (e as { code?: string }).code
-        if (['verification_required', 'permission_denied', 'failed_rolled_back', 'invalid_data', 'invalid_image', 'resource_too_large', 'workspace_changed', 'session_unavailable', 'map_deleted'].includes(code ?? '')) this.pending = undefined
+        let code = (e as { code?: string }).code ?? 'storage_failure'
+        if (['verification_required', 'permission_denied', 'failed_rolled_back', 'invalid_data', 'invalid_image', 'resource_too_large', 'workspace_changed', 'session_unavailable', 'map_deleted'].includes(code)) this.pending = undefined
         if (code==='failed_rolled_back') {
           try {
             const restored=await this.host.read(this.baseline.map.id,new AbortController().signal,this.baseline.workspaceKey)
@@ -351,7 +435,15 @@ export class EditSession {
             else code='version_conflict'
           } catch { /* 保留原草稿，重试仍需通过 Host 指纹检查。 */ }
         }
-        this.status = ['version_conflict', 'operation_conflict', 'workspace_changed', 'map_deleted'].includes(code ?? '') ? 'conflict' : code === 'recovery_required' ? 'recovery_required' : 'failed'
+        this.errorCode = code
+        this.status = ['version_conflict', 'operation_conflict', 'workspace_changed', 'map_deleted'].includes(code)
+          ? 'conflict'
+          : code === 'recovery_required'
+            ? 'recovery_required'
+            : 'failed'
+        if (code === 'recovery_required') {
+          this.manualUnlockRequired = true
+        }
         this.message = `未保存：${e instanceof Error ? e.message : String(e)}`
       } finally {
         this.flight = undefined
@@ -359,8 +451,19 @@ export class EditSession {
         this.emit()
         if (this.refreshAfterSave && !this.disposed) {
           this.refreshAfterSave = false
-          try { this.accept(await this.host.read(this.baseline.map.id, new AbortController().signal, this.baseline.workspaceKey)) }
-          catch { /* 保留保存结果；观察器或用户刷新继续复核。 */ }
+          try {
+            if (this.host.readIfChanged && this.baseline.fingerprint) {
+              const checked = await this.host.readIfChanged(
+                this.baseline.map.id,
+                this.baseline.fingerprint,
+                new AbortController().signal,
+                this.baseline.workspaceKey,
+              )
+              if (!checked.notModified) this.accept(checked.snapshot)
+            } else {
+              this.accept(await this.host.read(this.baseline.map.id, new AbortController().signal, this.baseline.workspaceKey))
+            }
+          } catch { /* 保留保存结果；观察器或用户刷新继续复核。 */ }
         }
       }
     })

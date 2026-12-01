@@ -4,6 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { WorkspaceFileScope } from '@deepseek-ai/dsh-api-workspace-files'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import { AtlasError, createHostFiles, localPath, mapPath, readSnapshot } from './map-files.ts'
+import { recoverMap } from './recover-map.ts'
 import { transactionPort } from './tools/storage.ts'
 
 // 永久删除是不可逆操作。持久化文件清单后逐项条件删除，失败保留清单供重试；不承诺回退已删除文件。
@@ -15,7 +16,18 @@ const MANIFEST = '.transactions/purge.json'
 export async function purgeMap(ctx: Context, scope: WorkspaceFileScope, id: string, policy: SandboxExecutionPolicy, signal: AbortSignal) {
   const port = createHostFiles(ctx, scope, signal, policy)
   const metadata = transactionPort(ctx, scope, id, policy)
-  if (!(await port.absent(mapPath(id, '.transactions/active.json')))) throw new AtlasError('recovery_required', '存在待恢复内容操作，请先恢复后再永久删除')
+  if (!(await port.absent(mapPath(id, '.transactions/active.json')))) {
+    const recovered = await recoverMap(
+      ctx,
+      scope,
+      { op: 'recoverMap', mapId: id, expectedWorkspaceKey: scope.workspaceRoot, mode: 'safe', omitResources: true },
+      policy,
+      signal,
+    )
+    if (recovered.outcome === 'manual_unlock_required') {
+      throw new AtlasError('recovery_required', recovered.message)
+    }
+  }
   const lockText = JSON.stringify({ kind: 'purge', mapId: id, owner: randomUUID() })
   let claimed = false
   let stored = await metadata.read(MANIFEST)

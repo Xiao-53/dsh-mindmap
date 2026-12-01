@@ -22,6 +22,13 @@ export type ReadingLatestSnapshot = {
   visible: boolean
 }
 
+export interface RecoveryPromptState {
+  canForceUnlock: boolean
+  message: string
+  affectedPaths?: string[]
+  workspaceKey: string
+}
+
 export function useMapDocument({
   sessionId,
   offline,
@@ -36,7 +43,13 @@ export function useMapDocument({
 }: {
   sessionId: string
   offline?: boolean
-  host: Pick<HostAdapter, 'read' | 'list'> & Partial<Pick<HostAdapter, 'watch' | 'cleanupOrphanAssets' | 'readResources' | 'migrateLegacy'>>
+  host: Pick<HostAdapter, 'read' | 'list'> &
+    Partial<
+      Pick<
+        HostAdapter,
+        'watch' | 'cleanupOrphanAssets' | 'readResources' | 'migrateLegacy' | 'readIfChanged' | 'recoverMap'
+      >
+    >
   mapId?: string
   actions: PropsStore<ReturnType<typeof createReadingStore>>['actions']
   latestRef: MutableRefObject<ReadingLatestSnapshot>
@@ -51,6 +64,7 @@ export function useMapDocument({
   const [error, setError] = useState('')
   const [watchError, setWatchError] = useState('')
   const [saveError, setSaveError] = useState('')
+  const [recoveryState, setRecoveryState] = useState<RecoveryPromptState>()
   const [leaveAction, setLeaveAction] = useState<() => void>()
   const [leaving, setLeaving] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -60,7 +74,10 @@ export function useMapDocument({
   const unsubscribeEditor = useRef<() => void>()
   const leaveCancel = useRef<HTMLButtonElement>(null)
   const loader = useRef(new SnapshotLoader())
-  const refreshRef = useRef<() => Promise<void>>(async () => {})
+  const watchRefreshController = useRef<AbortController>()
+  const watchRefreshRef = useRef<() => Promise<void>>(async () => {})
+  const listingRef = useRef(listing)
+  listingRef.current = listing
   const attemptedResources = useRef<Set<string>>(new Set())
   const attemptedMigrations = useRef<Set<string>>(new Set())
   const exporting = useRef(false)
@@ -74,6 +91,7 @@ export function useMapDocument({
       unsubscribeEditor.current?.()
       editor.current?.detach()
       loader.current.cancel()
+      watchRefreshController.current?.abort()
     }
   }, [])
 
@@ -95,26 +113,19 @@ export function useMapDocument({
       })
   }, [host])
 
-  const load = useCallback(async () => {
-    const currentId = latestRef.current.mapId
-    if (!currentId || lifetime.current.signal.aborted) return
-    setLoading(true)
-    const result = await loader.current.load(signal =>
-      host.read(
-        currentId,
-        signal,
-        latestRef.current.reference?.workspaceKey ?? latestRef.current.snapshot?.workspaceKey,
-      ),
-    )
-    if (!result || latestRef.current.mapId !== currentId || lifetime.current.signal.aborted) return
-    if (result.snapshot) {
-      if (latestRef.current.reference && !sameWorkspaceKey(result.snapshot.workspaceKey, latestRef.current.reference.workspaceKey)) {
+  const applyLoadedSnapshot = useCallback(
+    (nextSnapshot: MapSnapshot, currentId: string): boolean => {
+      if (
+        latestRef.current.reference &&
+        !sameWorkspaceKey(nextSnapshot.workspaceKey, latestRef.current.reference.workspaceKey)
+      ) {
         setError('来源工作区已变化，引用原文已保留。')
         setLoading(false)
-        return
+        return false
       }
+      setRecoveryState(undefined)
       if (!offline) {
-        const active = editSession(sessionId, host as HostAdapter, result.snapshot)
+        const active = editSession(sessionId, host as HostAdapter, nextSnapshot)
         if (editor.current !== active) {
           unsubscribeEditor.current?.()
           editor.current?.detach()
@@ -125,6 +136,16 @@ export function useMapDocument({
             setIsSaving(active.status === 'saving')
             const blocked = ['failed', 'conflict', 'recovery_required', 'readonly'].includes(active.status)
             setSaveError(blocked ? active.message : '')
+            if (active.status === 'recovery_required' && active.manualUnlockRequired) {
+              setRecoveryState({
+                canForceUnlock: true,
+                message: active.message,
+                affectedPaths: active.affectedPaths,
+                workspaceKey: active.baseline.workspaceKey,
+              })
+            } else if (active.status !== 'recovery_required') {
+              setRecoveryState(undefined)
+            }
             if (active.message && !blocked) notify(active.message)
             renderEditor(n => n + 1)
           })
@@ -133,20 +154,16 @@ export function useMapDocument({
         const blocked = ['failed', 'conflict', 'recovery_required', 'readonly'].includes(active.status)
         setSaveError(blocked ? active.message : '')
         if (active.message && !blocked) notify(active.message)
-        if (
-          !blocked &&
-          !active.dirty &&
-          result.snapshot.writable !== false &&
-          host.migrateLegacy
-        ) {
-          const migrationKey = `${result.snapshot.workspaceKey}\0${result.snapshot.map.id}\0${result.snapshot.fingerprint}`
+        if (!blocked && !active.dirty && nextSnapshot.writable !== false && host.migrateLegacy) {
+          const migrationKey = `${nextSnapshot.workspaceKey}\0${nextSnapshot.map.id}\0${nextSnapshot.fingerprint}`
           if (!attemptedMigrations.current.has(migrationKey)) {
-            const plan = planLegacyMapMigration(result.snapshot, isValidNormalizedPlot)
+            const plan = planLegacyMapMigration(nextSnapshot, isValidNormalizedPlot)
             if (plan.needsMigration) {
               attemptedMigrations.current.add(migrationKey)
-              const targetMapId = result.snapshot.map.id
+              const targetMapId = nextSnapshot.map.id
               const signal = lifetime.current.signal
-              void host.migrateLegacy(result.snapshot, signal)
+              void host
+                .migrateLegacy(nextSnapshot, signal)
                 .then(res => {
                   if (signal.aborted || latestRef.current.mapId !== targetMapId || !res.migrated) return
                   if (editor.current && !editor.current.dirty) {
@@ -158,39 +175,224 @@ export function useMapDocument({
                   const brief = res.changes.slice(0, 2).join('、')
                   notify(brief ? `已自动转化旧格式：${brief}` : '已自动转化旧格式数据')
                 })
-                .catch(() => { /* 只读会话或并发冲突时静默保持内存无损兼容 */ })
+                .catch(() => {
+                  /* 只读会话或并发冲突时静默保持内存无损兼容 */
+                })
             }
           }
         }
       } else {
-        setSnapshot(result.snapshot)
+        setSnapshot(nextSnapshot)
       }
-      const currentKey = readingKey(result.snapshot.workspaceKey, currentId)
+      const currentKey = readingKey(nextSnapshot.workspaceKey, currentId)
       const state = latestRef.current.reading
-      if (state && state.mapId === currentId && sameWorkspaceKey(state.workspaceKey, result.snapshot.workspaceKey)) {
-        const reconciled = reconcileReading(state, result.snapshot.map)
+      if (state && state.mapId === currentId && sameWorkspaceKey(state.workspaceKey, nextSnapshot.workspaceKey)) {
+        const reconciled = reconcileReading(state, nextSnapshot.map)
         actions.setReading(currentKey, reconciled.state)
         latestRef.current.reading = reconciled.state
         if (reconciled.notice) notify(reconciled.notice)
       }
+      return true
+    },
+    [host, actions, offline, sessionId],
+  )
+
+  const resolveWorkspaceKey = useCallback(async (signal: AbortSignal): Promise<string | undefined> => {
+    const known =
+      latestRef.current.reference?.workspaceKey ??
+      latestRef.current.snapshot?.workspaceKey ??
+      editor.current?.baseline.workspaceKey ??
+      listingRef.current.library?.workspaceKey
+    if (known) return known
+    try {
+      const freshList = await host.list(signal)
+      if (!signal.aborted) setListing(freshList)
+      return freshList.library?.workspaceKey
+    } catch {
+      return undefined
+    }
+  }, [host])
+
+  const attemptAutoRecover = useCallback(
+    async (currentId: string, signal: AbortSignal): Promise<{ recovered: boolean; error?: string }> => {
+      if (offline || !host.recoverMap) return { recovered: false }
+      const wsKey = await resolveWorkspaceKey(signal)
+      if (!wsKey || signal.aborted || latestRef.current.mapId !== currentId) return { recovered: false }
+      try {
+        const res = await host.recoverMap(currentId, wsKey, signal, 'safe')
+        if (signal.aborted || latestRef.current.mapId !== currentId) return { recovered: false }
+        if (res.outcome === 'manual_unlock_required') {
+          setRecoveryState({
+            canForceUnlock: res.canForceUnlock ?? true,
+            message: res.message,
+            affectedPaths: res.affectedPaths,
+            workspaceKey: wsKey,
+          })
+          return { recovered: false, error: res.message }
+        }
+        setRecoveryState(undefined)
+        if (res.snapshot) {
+          loader.current.snapshot = res.snapshot
+          applyLoadedSnapshot(res.snapshot, currentId)
+          if (res.outcome !== 'already_clean') notify(res.message)
+          return { recovered: true }
+        }
+        if (res.purgePending) {
+          return { recovered: false, error: res.message }
+        }
+        const reread = await host.read(currentId, signal, wsKey)
+        if (signal.aborted || latestRef.current.mapId !== currentId) return { recovered: false }
+        loader.current.snapshot = reread
+        applyLoadedSnapshot(reread, currentId)
+        if (res.outcome !== 'already_clean') notify(res.message)
+        return { recovered: true }
+      } catch (e) {
+        const code = typeof e === 'object' && e !== null && 'code' in e ? String((e as { code?: unknown }).code) : ''
+        if (code === 'permission_denied') {
+          setRecoveryState(undefined)
+          return {
+            recovered: false,
+            error: '导图存在未完结的保存锁定；当前会话为只读，无法自动恢复，请切换到允许工作区写入的会话后重新打开。',
+          }
+        }
+        return { recovered: false, error: e instanceof Error ? e.message : String(e) }
+      }
+    },
+    [offline, host, resolveWorkspaceKey, applyLoadedSnapshot],
+  )
+
+  const load = useCallback(async () => {
+    const currentId = latestRef.current.mapId
+    if (!currentId || lifetime.current.signal.aborted) return
+    watchRefreshController.current?.abort()
+    setLoading(true)
+    const result = await loader.current.load(signal =>
+      host.read(
+        currentId,
+        signal,
+        latestRef.current.reference?.workspaceKey ?? latestRef.current.snapshot?.workspaceKey,
+      ),
+    )
+    if (!result || latestRef.current.mapId !== currentId || lifetime.current.signal.aborted) return
+    if (result.errorCode === 'recovery_required' && !offline && host.recoverMap) {
+      const auto = await attemptAutoRecover(currentId, lifetime.current.signal)
+      if (latestRef.current.mapId !== currentId || lifetime.current.signal.aborted) return
+      if (auto.recovered) {
+        setError('')
+        setLoading(false)
+        return
+      }
+      setError(auto.error ?? result.error ?? '')
+      setLoading(false)
+      return
+    }
+    if (result.snapshot) {
+      if (!applyLoadedSnapshot(result.snapshot, currentId)) return
     }
     setError(result.error ?? '')
     setLoading(false)
-  }, [host, actions, offline, sessionId])
+  }, [host, offline, applyLoadedSnapshot, attemptAutoRecover])
 
-  refreshRef.current = load
+  const refreshFromWatch = useCallback(async () => {
+    const currentId = latestRef.current.mapId
+    if (!currentId || lifetime.current.signal.aborted) return
+    const knownFp = editor.current?.baseline.fingerprint || latestRef.current.snapshot?.fingerprint
+    if (!offline && host.readIfChanged && knownFp) {
+      watchRefreshController.current?.abort()
+      const controller = new AbortController()
+      watchRefreshController.current = controller
+      const onLifetimeAbort = () => controller.abort()
+      lifetime.current.signal.addEventListener('abort', onLifetimeAbort, { once: true })
+      try {
+        const res = await host.readIfChanged(
+          currentId,
+          knownFp,
+          controller.signal,
+          latestRef.current.reference?.workspaceKey ?? latestRef.current.snapshot?.workspaceKey,
+        )
+        if (controller.signal.aborted || latestRef.current.mapId !== currentId || lifetime.current.signal.aborted) return
+        if (res.notModified) {
+          // 自身保存回声或未变化：静默跳过，零闪烁、零重绘。
+          return
+        }
+        loader.current.snapshot = res.snapshot
+        applyLoadedSnapshot(res.snapshot, currentId)
+        setError('')
+        return
+      } catch (e) {
+        if (controller.signal.aborted || latestRef.current.mapId !== currentId || lifetime.current.signal.aborted) return
+        const code = typeof e === 'object' && e !== null && 'code' in e ? String((e as { code?: unknown }).code) : ''
+        if (code === 'recovery_required' && host.recoverMap) {
+          const auto = await attemptAutoRecover(currentId, lifetime.current.signal)
+          if (latestRef.current.mapId !== currentId || lifetime.current.signal.aborted) return
+          if (auto.recovered) {
+            setError('')
+            return
+          }
+          setError(auto.error ?? (e instanceof Error ? e.message : String(e)))
+          return
+        }
+        setError(e instanceof Error ? e.message : String(e))
+        return
+      } finally {
+        lifetime.current.signal.removeEventListener('abort', onLifetimeAbort)
+      }
+    }
+    await load()
+  }, [host, offline, applyLoadedSnapshot, attemptAutoRecover, load])
+
+  watchRefreshRef.current = refreshFromWatch
+
+  const forceUnlock = useCallback(async () => {
+    const currentId = latestRef.current.mapId
+    if (!currentId || offline || !host.recoverMap || lifetime.current.signal.aborted) return
+    const wsKey = recoveryState?.workspaceKey ?? (await resolveWorkspaceKey(lifetime.current.signal))
+    if (!wsKey) {
+      setError('无法确认工作区身份，请先刷新后再试。')
+      return
+    }
+    try {
+      const res = await host.recoverMap(currentId, wsKey, lifetime.current.signal, 'force_unlock')
+      if (lifetime.current.signal.aborted || latestRef.current.mapId !== currentId) return
+      setRecoveryState(undefined)
+      setError('')
+      setSaveError('')
+      if (res.snapshot) {
+        loader.current.snapshot = res.snapshot
+        if (editor.current && editor.current.baseline.map.id === currentId) {
+          editor.current.applyRecoveredSnapshot(res.snapshot)
+        }
+        applyLoadedSnapshot(res.snapshot, currentId)
+        notify(res.message)
+      } else if (res.purgePending) {
+        setError(res.message)
+      } else {
+        notify(res.message)
+        await load()
+      }
+    } catch (e) {
+      if (!lifetime.current.signal.aborted) {
+        setError(e instanceof Error ? e.message : String(e))
+      }
+    }
+  }, [offline, host, recoveryState?.workspaceKey, resolveWorkspaceKey, applyLoadedSnapshot, load])
 
   useEffect(() => {
     loader.current.cancel()
     loader.current.snapshot = undefined
+    watchRefreshController.current?.abort()
     attemptedResources.current.clear()
     setSnapshot(undefined)
     setError('')
     setWatchError('')
     setSaveError('')
+    setRecoveryState(undefined)
     onResetUiRef.current()
     if (mapId) void load()
-    return () => loader.current.cancel()
+    return () => {
+      loader.current.cancel()
+      watchRefreshController.current?.abort()
+    }
   }, [mapId, host])
 
   const dependencies = snapshot ? snapshot.files.map(f => f.path).join('\n') : ''
@@ -199,7 +401,9 @@ export function useMapDocument({
     setWatchError('')
     return host.watch(
       snapshot,
-      () => { void refreshRef.current() },
+      () => {
+        void watchRefreshRef.current()
+      },
       setWatchError,
       lifetime.current.signal,
     )
@@ -213,8 +417,19 @@ export function useMapDocument({
       if (done) {
         clearDraftRef.current()
         setSaveError('')
+        setRecoveryState(undefined)
+        return true
       }
-      return done
+      if (active.status === 'recovery_required' && !offline && host.recoverMap) {
+        const auto = await attemptAutoRecover(active.baseline.map.id, lifetime.current.signal)
+        if (auto.recovered) {
+          clearDraftRef.current()
+          setSaveError('')
+          return true
+        }
+        if (auto.error) setSaveError(auto.error)
+      }
+      return false
     } catch (e) {
       setSaveError(String(e))
       return false
@@ -239,16 +454,29 @@ export function useMapDocument({
 
   const cleanupAssets = host.cleanupOrphanAssets
     ? async () => {
-      const baseline = editor.current?.baseline ?? latestRef.current.snapshot
-      if (!baseline) return
-      const res = await host.cleanupOrphanAssets!(baseline.map.id, baseline.fingerprint, baseline.workspaceKey, lifetime.current.signal)
-      notify(res.deletedAssetIds.length ? `已清理 ${res.deletedAssetIds.length} 项未引用图片` : '没有可清理的未引用图片')
-      void load()
-    }
+        const baseline = editor.current?.baseline ?? latestRef.current.snapshot
+        if (!baseline) return
+        const res = await host.cleanupOrphanAssets!(
+          baseline.map.id,
+          baseline.fingerprint,
+          baseline.workspaceKey,
+          lifetime.current.signal,
+        )
+        notify(res.deletedAssetIds.length ? `已清理 ${res.deletedAssetIds.length} 项未引用图片` : '没有可清理的未引用图片')
+        void load()
+      }
     : undefined
 
   const exportOfflineMap = async (viewId: string) => {
     if (exporting.current) return
+    if (!offline && editor.current && (editor.current.dirty || editor.current.uncertain || editor.current.status === 'failed')) {
+      const flushed = await editor.current.flush()
+      if (lifetime.current.signal.aborted) return
+      if (!flushed) {
+        notify(editor.current.message || '修改尚未保存，无法导出最新版本，请先处理保存异常后再导出。')
+        return
+      }
+    }
     const saved = editor.current?.baseline ?? latestRef.current.snapshot
     if (!saved || saved.writable === false) {
       notify('资源不完整，不能导出完整地图')
@@ -309,6 +537,8 @@ export function useMapDocument({
     setError,
     watchError,
     saveError,
+    recoveryState,
+    forceUnlock,
     leaveAction,
     setLeaveAction,
     leaving,
@@ -363,7 +593,8 @@ export function useLazyNodeResources({
     attemptedResources.current.add(fetchKey)
     const controller = new AbortController()
     let completed = false
-    void host.readResources(targetMapId, [selectedNodeId], controller.signal, targetWsKey)
+    void host
+      .readResources(targetMapId, [selectedNodeId], controller.signal, targetWsKey)
       .then(res => {
         completed = true
         if (controller.signal.aborted || lifetime.current.signal.aborted || latestRef.current.mapId !== targetMapId) return
@@ -371,9 +602,11 @@ export function useLazyNodeResources({
           if (editor.current && editor.current.baseline.map.id === targetMapId) {
             editor.current.mergeResources(res.resources)
           } else {
-            setSnapshot(prev => prev && prev.map.id === targetMapId
-              ? { ...prev, resources: { ...prev.resources, ...res.resources } }
-              : prev)
+            setSnapshot(prev =>
+              prev && prev.map.id === targetMapId
+                ? { ...prev, resources: { ...prev.resources, ...res.resources } }
+                : prev,
+            )
           }
         }
         if (res.diagnostics.length) {

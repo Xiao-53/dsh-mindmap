@@ -4,10 +4,13 @@ import {
   createHostFiles,
   readNodeResources,
   readSnapshot,
+  readSnapshotWithMeta,
   listMaps,
   saveLayout,
   localPath,
 } from '../../src/server/map-files.ts'
+import { readMapWithConditional } from '../../src/server/edit-service.ts'
+import { posix } from 'node:path'
 import { MemoryFiles } from '../support/files.ts'
 import { sampleMap } from '../support/maps.ts'
 import { fillLayout } from '../../src/shared/layout.ts'
@@ -181,4 +184,124 @@ test('omitResources 快照保留一致指纹并支持 readNodeResources 按节�
   assert.equal(onlyA.resources['b:../assets/b.png'], undefined)
   const all = await readNodeResources(port, 'map-a')
   assert.deepEqual({ ...all.resources }, { ...full.resources })
+})
+
+test('016 US1: 45 节点并发 readSnapshotWithMeta 走轻量 verify 不双读，且 ifNoneMatch 命中零读盘、外部修改准确穿透', async () => {
+  const files = new Map<string, { text: string; version: string }>()
+  let rev = 0
+  let readBytesCount = 0
+  let statCount = 0
+  const missing = () => Object.assign(new Error('not found'), { code: 'FS_NOT_FOUND' })
+  const put = (rel: string, text: string) => {
+    files.set(posix.normalize(`/ws-fast/${rel}`), { text, version: `v${++rev}` })
+  }
+  const nodes = Array.from({ length: 45 }, (_, i) => ({
+    id: `n${i}`,
+    title: `节点 ${i}`,
+    summary: `摘要 ${i}`,
+    category: 'blue' as const,
+    icon: 'book' as const,
+    notePath: `notes/n${i}.md`,
+  }))
+  const map = {
+    schemaVersion: 1 as const,
+    id: 'big-map',
+    title: '45 节点导图',
+    rootViewId: 'root',
+    nodes,
+    views: [{
+      id: 'root',
+      title: '总览',
+      parentViewId: null,
+      groups: [],
+      occurrences: nodes.map(n => ({ nodeId: n.id })),
+      relationIds: [],
+    }],
+    relations: [],
+  }
+  put('dsh-knowledge-maps/big-map/map.json', JSON.stringify(map))
+  for (const n of nodes) put(`dsh-knowledge-maps/big-map/${n.notePath}`, `# ${n.title}\n内容 ${n.id}`)
+
+  const ctx: any = {
+    sessions: new Map([['s-fast', { header: { cwd: '/ws-fast' }, mode: 'workspace-write' }]]),
+    sandboxPolicy: { resolve: () => ({ mode: 'workspace-write', workspaceRoot: '/ws-fast' }) },
+    fs: {
+      resolve: async (p: string, o?: any) => ({
+        targetKey: posix.normalize(p.startsWith('/') ? p : `${o?.cwd ?? '/ws-fast'}/${p}`),
+      }),
+      contains: (a: any, b: any) => b.targetKey === a.targetKey || b.targetKey.startsWith(a.targetKey + '/'),
+      lstat: async (p: string, o?: any) => {
+        const full = posix.normalize(p.startsWith('/') ? p : `${o?.cwd ?? '/ws-fast'}/${p}`)
+        return files.has(full) ? { type: 'file' } : undefined
+      },
+      stat: async (t: any) => {
+        const f = files.get(t.targetKey)
+        return f ? { type: 'file', version: f.version } : undefined
+      },
+      readText: async (t: any) => {
+        const f = files.get(t.targetKey)
+        if (!f) throw missing()
+        return f.text
+      },
+    },
+    workspaceFiles: {
+      stat: async (s: any, p: string) => {
+        statCount++
+        const f = files.get(posix.normalize(`${s.workspaceRoot}/${p}`))
+        if (!f) throw missing()
+        return { version: f.version }
+      },
+      readBytes: async (s: any, p: string, o: any) => {
+        readBytesCount++
+        const f = files.get(posix.normalize(`${s.workspaceRoot}/${p}`))
+        if (!f) throw missing()
+        const all = new TextEncoder().encode(f.text)
+        return {
+          data: all.slice(o.range.offset, o.range.offset + o.range.length),
+          version: f.version,
+          eof: o.range.offset + o.range.length >= all.length,
+        }
+      },
+      list: async () => ({ entries: [{ name: 'big-map', type: 'directory' }], truncated: false }),
+    },
+  }
+  const scope = { workspaceRoot: '/ws-fast', sessionId: 's-fast' } as any
+  const port = createHostFiles(ctx, scope, new AbortController().signal)
+
+  // 1) readSnapshotWithMeta: 46 文件只各读 1 次 readBytes（不再整图双读），且顺序严格确定
+  const meta = await readSnapshotWithMeta(port, 'big-map', false, { omitResources: true })
+  assert.equal(meta.snapshot.files.length, 46)
+  assert.equal(readBytesCount, 46, 'port.verify 存在时不应执行第二遍全量 readBytes')
+  assert.equal(meta.identities.size, 46)
+  assert.equal(meta.layoutAbsent, true)
+  assert.equal(meta.snapshot.files[0].path, 'dsh-knowledge-maps/big-map/map.json')
+  assert.equal(meta.snapshot.files[1].path, 'dsh-knowledge-maps/big-map/notes/n0.md')
+  assert.equal(meta.snapshot.files[45].path, 'dsh-knowledge-maps/big-map/notes/n44.md')
+
+  // 2) readMapWithConditional 暖缓存 + ifNoneMatch 条件读取零 readBytes
+  const callRead = async (ifNoneMatch?: string) =>
+    readMapWithConditional(
+      createHostFiles(ctx, scope, new AbortController().signal),
+      scope.workspaceRoot,
+      'big-map',
+      { omitResources: true, ...(ifNoneMatch ? { ifNoneMatch } : {}) },
+    )
+  const first = await callRead()
+  assert.equal('notModified' in first, false)
+  if ('notModified' in first) throw new Error('unexpected')
+  assert.equal(first.fingerprint, meta.snapshot.fingerprint)
+  readBytesCount = 0
+  statCount = 0
+  const hit = await callRead(first.fingerprint)
+  assert.deepEqual(hit, { notModified: true, fingerprint: first.fingerprint })
+  assert.equal(readBytesCount, 0, 'ifNoneMatch 命中缓存时不应触发任何 readBytes')
+  assert.ok(statCount >= 46, '命中缓存前仍须执行全文件轻量 stat 复核')
+
+  // 3) 外部直接修改磁盘笔记文件后，ifNoneMatch 必须穿透并返回最新完整快照
+  put('dsh-knowledge-maps/big-map/notes/n10.md', '# 节点 10\n外部已修改')
+  const updated = await callRead(first.fingerprint)
+  assert.equal('notModified' in updated, false)
+  if ('notModified' in updated) throw new Error('unexpected')
+  assert.equal(updated.notes.n10, '# 节点 10\n外部已修改')
+  assert.notEqual(updated.fingerprint, first.fingerprint)
 })

@@ -14,7 +14,7 @@ for (const [k, v] of [['window', bootDom.window], ['document', bootDom.window.do
   bootOriginals.set(k, Object.getOwnPropertyDescriptor(globalThis, k))
   Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true })
 }
-const { AtlasPane, ReadingPane, RenderNote, Icon, createOfflineHtml, NeighborPills, computeViewNeighbors, classifyEdgeFocus, MapScene } = await import(
+const { AtlasPane, ReadingPane, RenderNote, Icon, createOfflineHtml, NeighborPills, computeViewNeighbors, classifyEdgeFocus, MapScene, SaveStatus, MapLibrary } = await import(
   pathToFileURL(resolve('node_modules/.cache/dsh-mindmap/ui.mjs')).href
 )
 await import('react-dom/client')
@@ -1167,6 +1167,286 @@ test('全部导图管理页采用类文件管理器交互：单击选中、再�
     for (const [key, original] of originals) {
       if (original) Object.defineProperty(globalThis, key, original)
       else Reflect.deleteProperty(globalThis, key)
+    }
+    dom.window.close()
+  }
+})
+
+test('016 US2: 异常态图内点击零弹窗死循环，冲突隐藏无效重试，readonly 显示重新读取，空标题点完成禁空提示并留在编辑态', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://atlas.test' })
+  const originals = new Map<string, PropertyDescriptor | undefined>()
+  class Observer {
+    callback: (entries: unknown[]) => void
+    constructor(callback: (entries: unknown[]) => void) { this.callback = callback }
+    observe() { this.callback([{ contentRect: { width: 480, height: 600 } }]) }
+    disconnect() {}
+  }
+  const replacements: Record<string, unknown> = {
+    window: dom.window,
+    document: dom.window.document,
+    Element: dom.window.Element,
+    HTMLElement: dom.window.HTMLElement,
+    Node: dom.window.Node,
+    NodeFilter: dom.window.NodeFilter,
+    ResizeObserver: Observer,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  }
+  for (const [k, v] of Object.entries(replacements)) {
+    originals.set(k, Object.getOwnPropertyDescriptor(globalThis, k))
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value: v })
+  }
+  Object.defineProperty(dom.window, 'matchMedia', { value: () => ({ matches: true }) })
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'getBoundingClientRect', {
+    value: () => ({ width: 236, height: 100, x: 0, y: 0, top: 0, left: 0, bottom: 100, right: 236 }),
+  })
+  for (const name of ['setPointerCapture', 'releasePointerCapture'])
+    Object.defineProperty(dom.window.HTMLElement.prototype, name, { value: () => {} })
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'hasPointerCapture', { value: () => true })
+
+  const snapshot = await readSnapshot(new MemoryFiles(), 'map-a')
+  let state: any = { maps: {}, pending: {}, selectedMapId: 'map-a' }
+  const listeners = new Set<() => void>()
+  const update = (next: any) => { state = next; listeners.forEach(fn => fn()) }
+  const actions = {
+    selectMap: (id: string) => update({ ...state, selectedMapId: id }),
+    setReading: (key: string, reading: any) => update({ ...state, maps: { ...state.maps, [key]: reading } }),
+    setPending: (key: string, pending: any) => update({ ...state, pending: { ...state.pending, [key]: pending } }),
+    setCamera: () => {},
+  }
+  const host: any = {
+    list: async () => ({ maps: [{ id: 'map-a', title: '知识地图' }], diagnostics: [] }),
+    read: async () => snapshot,
+    commitEdit: async () => {
+      throw Object.assign(new Error('磁盘已被外部修改'), { code: 'version_conflict' })
+    },
+    watch: () => () => {},
+  }
+  const tab: any = { visible: true, navigation: { revision: 0 }, actions: { close: () => {} } }
+  const useStore = (selector: (v: any) => any) =>
+    selector(useSyncExternalStore(fn => { listeners.add(fn); return () => listeners.delete(fn) }, () => state))
+  const StubBodyEditor: any = ({ markdown, onMarkdown }: any) =>
+    createElement('textarea', {
+      'aria-label': '正文编辑',
+      value: markdown,
+      onChange: (e: any) => onMarkdown(e.target.value, [], false),
+    })
+  StubBodyEditor.Field = ({ ariaLabel, value, onChange }: any) =>
+    createElement('input', {
+      'aria-label': ariaLabel,
+      value,
+      onChange: (e: any) => onChange(e.target.value, false),
+    })
+
+  const { createRoot } = await import('react-dom/client')
+  const container = dom.window.document.querySelector('#root')!
+  const root = createRoot(container)
+  try {
+    await act(async () => {
+      root.render(createElement(ReadingPane, {
+        host,
+        sessionId: 's-us2',
+        actions,
+        useStore,
+        useTabInfo: () => ({ tab }),
+        onLibrary: () => {},
+        inputActions: { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }) },
+        insertReference: () => true,
+        bodyEditor: StubBodyEditor,
+      }))
+    })
+    const nodeB = container.querySelector<HTMLElement>('[data-node="b"]')!
+    const nodeA = container.querySelector<HTMLElement>('[data-node="a"]')!
+    await act(async () => { nodeB.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+    const editBtn = () => Array.from(container.querySelectorAll<HTMLButtonElement>('.detail-footer button')).find(b => b.textContent === '编辑' || b.textContent === '完成')!
+    await act(async () => { editBtn().click() })
+    assert.equal(editBtn().textContent, '完成')
+
+    // 1) 清空标题后点“完成”：弹出禁空提示且停留在编辑态
+    const titleInput = container.querySelector<HTMLInputElement>('input[aria-label="节点标题"]')!
+    const setVal = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setVal.call(titleInput, '   ')
+      titleInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    })
+    await act(async () => { editBtn().click() })
+    assert.equal(editBtn().textContent, '完成', '标题为空点完成必须留在编辑态')
+    assert.ok(container.textContent?.includes('标题不能为空'), '必须弹出明确禁空提示')
+
+    // 2) 填入有效标题并点“完成”：立即退出编辑态，后台保存触发 version_conflict
+    await act(async () => {
+      setVal.call(titleInput, '更新标题')
+      titleInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    })
+    await act(async () => { editBtn().click() })
+    assert.equal(editBtn().textContent, '编辑', '合法标题点完成应立即退出编辑态')
+
+    // 3) 冲突异常态下图内点击其他节点、关闭详情均零阻断弹窗
+    await act(async () => { nodeA.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+    assert.equal(container.querySelector('[aria-label="处理未保存修改"]'), null, '异常态图内点击节点不得弹出阻断框')
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="关闭笔记"]')!.click() })
+    assert.equal(container.querySelector('[aria-label="处理未保存修改"]'), null, '异常态关闭详情不得弹出阻断框')
+
+    // 4) SaveStatus 弹层在冲突态隐藏无效“重试保存”，保留“放弃并重载”
+    await act(async () => { container.querySelector<HTMLButtonElement>('.layout-save-status')!.click() })
+    const popoverText = container.querySelector('.layout-save-popover')?.textContent ?? ''
+    assert.ok(!popoverText.includes('重试保存'), '冲突态不得展示假死重试按钮')
+    assert.ok(popoverText.includes('放弃并重载'))
+
+    // 5) 跨图离开“全部导图”弹出离开框，同样隐藏无效“重试保存并继续”
+    await act(async () => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent === '全部导图')!.click()
+    })
+    const leaveDialog = container.querySelector('[aria-label="处理未保存修改"]')!
+    assert.ok(leaveDialog)
+    assert.ok(!leaveDialog.textContent?.includes('重试保存并继续'), '冲突态离开框不得展示无效重试')
+    assert.ok(leaveDialog.textContent?.includes('放弃修改并继续'))
+    assert.ok(leaveDialog.textContent?.includes('保留并取消离开'))
+
+    // 6) SaveStatus 只读（缺失资源）态展示“重新读取”，不误报保存死锁
+    let reloaded = false
+    await act(async () => {
+      root.render(createElement(SaveStatus, {
+        status: {
+          state: 'readonly',
+          detail: '本地图片缺失，当前只读',
+          discard: () => {},
+          canDiscard: false,
+          reload: () => { reloaded = true },
+        },
+      }))
+    })
+    await act(async () => { container.querySelector<HTMLButtonElement>('.layout-save-status')!.click() })
+    const roText = container.querySelector('.layout-save-popover')?.textContent ?? ''
+    assert.ok(roText.includes('只读（资源缺失）'))
+    assert.ok(roText.includes('重新读取'))
+    assert.ok(!roText.includes('重试保存'))
+    await act(async () => {
+      Array.from(container.querySelectorAll<HTMLButtonElement>('.layout-save-popover button')).find(b => b.textContent === '重新读取')!.click()
+    })
+    assert.equal(reloaded, true)
+  } finally {
+    await act(async () => root.unmount())
+    for (const [k, orig] of originals) {
+      if (orig) Object.defineProperty(globalThis, k, orig)
+      else Reflect.deleteProperty(globalThis, k)
+    }
+    dom.window.close()
+  }
+})
+
+test('016 US3: 读取遇锁自动静默 safe 自愈直接展示画布；损坏锁定提供单按钮确认解锁并自动重载', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://atlas.test' })
+  const originals = new Map<string, PropertyDescriptor | undefined>()
+  class Observer {
+    callback: (entries: unknown[]) => void
+    constructor(callback: (entries: unknown[]) => void) { this.callback = callback }
+    observe() { this.callback([{ contentRect: { width: 480, height: 600 } }]) }
+    disconnect() {}
+  }
+  const replacements: Record<string, unknown> = {
+    window: dom.window,
+    document: dom.window.document,
+    Element: dom.window.Element,
+    HTMLElement: dom.window.HTMLElement,
+    Node: dom.window.Node,
+    NodeFilter: dom.window.NodeFilter,
+    ResizeObserver: Observer,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  }
+  for (const [k, v] of Object.entries(replacements)) {
+    originals.set(k, Object.getOwnPropertyDescriptor(globalThis, k))
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value: v })
+  }
+  Object.defineProperty(dom.window, 'matchMedia', { value: () => ({ matches: true }) })
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'getBoundingClientRect', {
+    value: () => ({ width: 236, height: 100, x: 0, y: 0, top: 0, left: 0, bottom: 100, right: 236 }),
+  })
+  for (const name of ['setPointerCapture', 'releasePointerCapture'])
+    Object.defineProperty(dom.window.HTMLElement.prototype, name, { value: () => {} })
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'hasPointerCapture', { value: () => true })
+
+  const snapshot = await readSnapshot(new MemoryFiles(), 'map-a')
+  const { createRoot } = await import('react-dom/client')
+  const container = dom.window.document.querySelector('#root')!
+  const root = createRoot(container)
+  const makeEnv = (host: any) => {
+    let state: any = { maps: {}, pending: {}, selectedMapId: 'map-a' }
+    const listeners = new Set<() => void>()
+    const update = (next: any) => { state = next; listeners.forEach(fn => fn()) }
+    const actions = {
+      selectMap: (id: string) => update({ ...state, selectedMapId: id }),
+      setReading: (key: string, reading: any) => update({ ...state, maps: { ...state.maps, [key]: reading } }),
+      setPending: (key: string, pending: any) => update({ ...state, pending: { ...state.pending, [key]: pending } }),
+      setCamera: () => {},
+    }
+    const useStore = (selector: (v: any) => any) =>
+      selector(useSyncExternalStore(fn => { listeners.add(fn); return () => listeners.delete(fn) }, () => state))
+    const tab: any = { visible: true, navigation: { revision: 0 }, actions: { close: () => {} } }
+    return { actions, useStore, tab, host }
+  }
+  try {
+    // 场景 A：合法中断锁 -> 客户端遇 recovery_required 自动静默 safe 恢复，无需点击直接打开画布
+    const modesA: string[] = []
+    const envA = makeEnv({
+      list: async () => ({ maps: [{ id: 'map-a', title: '知识地图' }], diagnostics: [], library: { version: 'v1', workspaceKey: snapshot.workspaceKey, data: { schemaVersion: 1, folders: [], mapFolders: {} } } }),
+      read: async () => { throw Object.assign(new Error('地图存在待恢复操作'), { code: 'recovery_required' }) },
+      recoverMap: async (_id: string, _ws: string, _sig: AbortSignal, mode = 'safe') => {
+        modesA.push(mode)
+        return { outcome: 'rolled_back', message: '已自动无损回退至提交前状态。', snapshot }
+      },
+      watch: () => () => {},
+    })
+    await act(async () => {
+      root.render(createElement(ReadingPane, {
+        host: envA.host, sessionId: 's-us3-a', actions: envA.actions, useStore: envA.useStore,
+        useTabInfo: () => ({ tab: envA.tab }), onLibrary: () => {},
+        inputActions: { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }) }, insertReference: () => true,
+      }))
+    })
+    assert.deepEqual(modesA, ['safe'])
+    assert.equal(container.querySelectorAll('.map-scene').length, 1, '合法锁自动恢复后应直接显示导图画布')
+
+    // 场景 B：损坏锁 -> safe 返回 manual_unlock_required，错误区呈现单按钮确认解锁 -> force_unlock 后自动载入
+    const modesB: string[] = []
+    const envB = makeEnv({
+      list: async () => ({ maps: [], diagnostics: [], library: { version: 'v1', workspaceKey: snapshot.workspaceKey, data: { schemaVersion: 1, folders: [], mapFolders: {} } } }),
+      read: async () => { throw Object.assign(new Error('地图存在待恢复操作'), { code: 'recovery_required' }) },
+      recoverMap: async (_id: string, _ws: string, _sig: AbortSignal, mode = 'safe') => {
+        modesB.push(mode)
+        if (mode === 'safe') {
+          return {
+            outcome: 'manual_unlock_required',
+            message: '异常锁定记录已损坏，无法自动无损回退',
+            affectedPaths: ['.transactions/active.json'],
+            canForceUnlock: true,
+          }
+        }
+        return { outcome: 'unlocked', message: '已解除异常锁定并保留当前磁盘内容。', snapshot }
+      },
+      watch: () => () => {},
+    })
+    await act(async () => {
+      root.render(createElement(ReadingPane, {
+        key: 'corrupt-case',
+        host: envB.host, sessionId: 's-us3-b', actions: envB.actions, useStore: envB.useStore,
+        useTabInfo: () => ({ tab: envB.tab }), onLibrary: () => {},
+        inputActions: { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }) }, insertReference: () => true,
+      }))
+    })
+    assert.deepEqual(modesB, ['safe'])
+    const unlockBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('.status-region button')).find(b => b.textContent?.includes('解除异常锁定（保留当前磁盘内容）'))
+    assert.ok(unlockBtn, '损坏锁应展示单个兜底解锁按钮')
+    await act(async () => { unlockBtn!.click() })
+    const confirmBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('.status-region button')).find(b => b.textContent?.includes('确认解除异常锁定'))
+    assert.ok(confirmBtn, '应要求二次确认')
+    await act(async () => { confirmBtn!.click() })
+    assert.deepEqual(modesB, ['safe', 'force_unlock'])
+    assert.equal(container.querySelectorAll('.map-scene').length, 1, 'force_unlock 后应自动重载并展示导图')
+  } finally {
+    await act(async () => root.unmount())
+    for (const [k, orig] of originals) {
+      if (orig) Object.defineProperty(globalThis, k, orig)
+      else Reflect.deleteProperty(globalThis, k)
     }
     dom.window.close()
   }

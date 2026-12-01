@@ -246,6 +246,17 @@ export function useLibraryCatalog({
     setListing(old => ({ ...old, library }))
   }
 
+  const recoverMap = host.recoverMap
+    ? async (mapId: string, mode: 'safe' | 'force_unlock' = 'safe') => {
+        if (!listing.library || !host.recoverMap) throw new Error('目录尚未就绪，请刷新后重试')
+        const res = await host.recoverMap(mapId, listing.library.workspaceKey, lifetime.current.signal, mode)
+        if (res.outcome !== 'manual_unlock_required') {
+          await refresh(true)
+        }
+        return res
+      }
+    : undefined
+
   return {
     page,
     selected,
@@ -264,5 +275,6 @@ export function useLibraryCatalog({
     purge,
     rename,
     saveLibrary,
+    recoverMap,
   }
 }

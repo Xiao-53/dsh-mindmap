@@ -232,6 +232,8 @@ export function NoteInspector({
             else if (editSession?.finishInput()) {
               void editSession.save()
               finish()
+            } else if (editSession) {
+              notify(editSession.message || '节点标题不能为空，请补填标题后再完成编辑。')
             }
           } else {
             setMenu(false)

@@ -10,7 +10,7 @@ export class SnapshotLoader {
   async load(
     read: (signal: AbortSignal) => Promise<MapSnapshot>,
   ): Promise<
-    { snapshot?: MapSnapshot; error?: string; stale?: boolean } | undefined
+    { snapshot?: MapSnapshot; error?: string; errorCode?: string; stale?: boolean } | undefined
   > {
     this.controller?.abort()
     const controller = new AbortController()
@@ -26,6 +26,7 @@ export class SnapshotLoader {
       return {
         snapshot: this.snapshot,
         error: e instanceof Error ? e.message : String(e),
+        errorCode: typeof e === 'object' && e !== null && 'code' in e ? String((e as { code?: unknown }).code) : undefined,
         stale: !!this.snapshot,
       }
     }

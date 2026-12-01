@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode, DragEvent, MouseEvent } from 'react'
-import type { MapListing } from '../../shared/map-types.ts'
+import type { MapListing, RecoverMapResult } from '../../shared/map-types.ts'
 import type { MapLibrary as Library } from '../../shared/library.ts'
 import { emptyLibrary } from '../../shared/library.ts'
 import {
@@ -31,7 +31,7 @@ function pointerPosition(event: DragEvent, element: HTMLElement): 'before' | 'af
   return event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
 }
 
-export function MapLibrary({ listing, loading, error, refresh, open, rename, save, purge, cleanupCreate, compactRetired, trash, setTrash }: {
+export function MapLibrary({ listing, loading, error, refresh, open, rename, save, purge, cleanupCreate, compactRetired, recoverMap, trash, setTrash }: {
   listing: MapListing; loading: boolean; error: string
   refresh: () => void; open: (id: string) => void
   rename: (id: string, title: string, previousTitle: string) => Promise<void>
@@ -39,6 +39,7 @@ export function MapLibrary({ listing, loading, error, refresh, open, rename, sav
   purge: (ids: string[]) => Promise<void>
   cleanupCreate: (mapId: string, operationId: string) => Promise<void>
   compactRetired?: () => Promise<void>
+  recoverMap?: (mapId: string, mode?: 'safe' | 'force_unlock') => Promise<RecoverMapResult>
   trash: boolean; setTrash: (trash: boolean) => void
 }) {
   const [query, setQuery] = useState('')
@@ -56,6 +57,7 @@ export function MapLibrary({ listing, loading, error, refresh, open, rename, sav
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [draggingKeys, setDraggingKeys] = useState<Set<string>>(new Set())
   const [dropIndicator, setDropIndicator] = useState<DropIndicator>()
+  const [confirmUnlockIds, setConfirmUnlockIds] = useState<Set<string>>(new Set())
   const dragEntriesRef = useRef<Entry[]>([])
   const renameTimerRef = useRef<ReturnType<typeof setTimeout>>()
   const lastClickRef = useRef<{ key: string; time: number }>()
@@ -482,7 +484,30 @@ export function MapLibrary({ listing, loading, error, refresh, open, rename, sav
       {notice && <p className="library-notice" role="status">{notice}</p>}
       {loading ? <p role="status">正在读取目录…</p> : trash && showIncomplete ? <ul className="library-tree">{visibleIncomplete.map(item => <li key={item.mapId} className="library-incomplete-row"><LibraryGlyph file /><div><span>{item.operationId}</span><small>{item.state === 'cleanup_pending' ? '清理未完成，可继续清理' : item.state === 'failed' ? '创建失败，尚未生成地图' : '尚未生成地图'} · {item.mapId}</small></div><button type="button" className="library-text-button danger" disabled={disabled} title="清理记录并作废原创建请求" aria-label={`清理未完成创建 ${item.operationId}`} onClick={() => { void run(() => cleanupCreate(item.mapId,item.operationId)) }}>{item.state === 'cleanup_pending' ? '继续清理' : '清理'}</button></li>)}{!visibleIncomplete.length && <li className="library-folder-empty">{needle ? '没有匹配的创建记录' : '没有未完成创建'}</li>}</ul> : trash ? <ul className="library-tree">{visibleMaps.map(m => mapRow(m, null))}{!visibleMaps.length && <li className="library-folder-empty">{needle ? '没有匹配的导图' : '回收站为空'}</li>}</ul> : <div className={`library-tree-root ${dropIndicator?.kind === 'root-into' ? 'library-drop-target' : ''}`} onDragLeave={e => { if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) setDropIndicator(undefined) }} {...(canDrag ? rootDropProps : {})}>{activeTree()}{needle && !visibleMaps.length && !visibleFolders.size && <p className="library-folder-empty">没有匹配的导图或文件夹</p>}</div>}
       {!loading && !needle && !trash && !activeMaps.length && !data.folders.length && <section className="library-empty"><LibraryGlyph /><h2>暂无思维导图</h2><p>在输入框选择 /mindmap skill，填写创建需求后手动发送，导图会显示在这里。</p></section>}
-      {!!listing.diagnostics.length && <details className="library-diagnostics"><summary>有 {listing.diagnostics.length} 项未能载入</summary>{listing.diagnostics.map(d => <p key={d.path}>{d.path}：{d.message}</p>)}</details>}
+      {!!listing.diagnostics.length && <details className="library-diagnostics"><summary>有 {listing.diagnostics.length} 项未能载入</summary>{listing.diagnostics.map(d => {
+        const diagMapId = d.code === 'recovery_required' && d.path.startsWith('dsh-knowledge-maps/')
+          ? d.path.slice('dsh-knowledge-maps/'.length)
+          : undefined
+        const awaitingConfirm = !!diagMapId && confirmUnlockIds.has(diagMapId)
+        return <p key={d.path}>{d.path}：{d.message}{diagMapId && recoverMap && <> <button type="button" className="library-text-button" disabled={disabled} onClick={() => {
+          void run(async () => {
+            if (!awaitingConfirm) {
+              const res = await recoverMap(diagMapId, 'safe')
+              if (res.outcome === 'manual_unlock_required') {
+                setConfirmUnlockIds(old => new Set([...old, diagMapId]))
+                setFailure(res.message)
+              } else {
+                setConfirmUnlockIds(old => { const next = new Set(old); next.delete(diagMapId); return next })
+                setNotice(res.message)
+              }
+            } else {
+              const res = await recoverMap(diagMapId, 'force_unlock')
+              setConfirmUnlockIds(old => { const next = new Set(old); next.delete(diagMapId); return next })
+              setNotice(res.message)
+            }
+          })
+        }}>{awaitingConfirm ? '解除异常锁定（保留当前磁盘内容）' : '恢复/解锁'}</button></>}</p>
+      })}</details>}
     </div>
   </div>
 }

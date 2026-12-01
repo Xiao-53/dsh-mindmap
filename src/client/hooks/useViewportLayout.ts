@@ -76,13 +76,23 @@ export function useViewportLayout({
     setMeasured('')
   }, [mapId, host])
 
+  const contentSignature = useMemo(() => {
+    if (!snapshot) return ''
+    return JSON.stringify([
+      snapshot.map.id,
+      snapshot.map.views.map(v => [v.id, v.occurrences.map(o => [o.nodeId, o.groupId])]),
+      snapshot.map.nodes.map(n => [n.id, n.title, n.summary, n.category, n.icon, Boolean(n.childViewId)]),
+      snapshot.layout?.views.map(v => [v.viewId, v.nodes.map(n => [n.nodeId, n.width])]) ?? [],
+    ])
+  }, [snapshot?.map, snapshot?.layout])
+
   useLayoutEffect(() => {
     const container = measurements.current
-    if (!snapshot || !container) return
+    if (!snapshot || !container || !contentSignature) return
     const measure = () => {
       const next = measureNodes(container)
       setHeights(old => (JSON.stringify(old) === JSON.stringify(next) ? old : next))
-      setMeasured(snapshot.fingerprint)
+      setMeasured(contentSignature)
     }
     measure()
     const observer = new ResizeObserver(measure)
@@ -95,7 +105,7 @@ export function useViewportLayout({
       alive = false
       observer.disconnect()
     }
-  }, [snapshot?.fingerprint, snapshot?.map])
+  }, [contentSignature])
 
   const layout = useMemo(
     () => draft?.layout ?? (snapshot ? fillLayout(snapshot.map, snapshot.layout, heights) : undefined),
@@ -149,7 +159,7 @@ export function useViewportLayout({
 
   const changeLayout = (mode: LayoutMode, reset = false) => {
     const current = layoutRef.current
-    if (!snapshot || !reading || !current || measured !== snapshot.fingerprint || navigationBusy.current) return
+    if (!snapshot || !reading || !current || measured !== contentSignature || navigationBusy.current) return
     const old = current.views.find(view => view.viewId === reading.viewId)
     if (!reset && (old?.mode ?? 'vertical') === mode) return
     const active = editor.current
@@ -170,7 +180,7 @@ export function useViewportLayout({
 
   const relayoutPartial = (options: PartialRelayoutOptions) => {
     const current = layoutRef.current
-    if (!snapshot || !reading || !current || measured !== snapshot.fingerprint || navigationBusy.current) return
+    if (!snapshot || !reading || !current || measured !== contentSignature || navigationBusy.current) return
     const old = current.views.find(view => view.viewId === reading.viewId)
     if (!old) return
     const active = editor.current

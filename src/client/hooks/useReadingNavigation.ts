@@ -56,6 +56,7 @@ export function useReadingNavigation({
   navigationBusy,
   leaveAction,
   guard,
+  inMapAction,
   load,
   restoreReading,
   onMap,
@@ -84,6 +85,7 @@ export function useReadingNavigation({
   navigationBusy: MutableRefObject<boolean>
   leaveAction?: () => void
   guard: (action: () => void) => Promise<void>
+  inMapAction?: (action: () => void) => void
   load: () => Promise<void>
   restoreReading?: boolean
   onMap?: (id: string) => void
@@ -226,7 +228,10 @@ export function useReadingNavigation({
     // 动画完成前忽略重复侧键。
     if (navigationBusy.current) return
     const target = historyReading(current.reading, current.snapshot.map, direction)
-    if (target) void guard(() => navigate(target.viewId, target.selectedNodeId, direction))
+    if (target) {
+      const run = inMapAction ?? (action => { void guard(action) })
+      run(() => navigate(target.viewId, target.selectedNodeId, direction))
+    }
     else if (!offline) {
       setReference(undefined)
       void guard(() => {
@@ -242,7 +247,10 @@ export function useReadingNavigation({
     if (processedReference.current === token) return
     processedReference.current = token
     const target = resolveReference(reference, snapshot)
-    if (target.nodeId && target.viewId) void guard(() => navigate(target.viewId!, target.nodeId))
+    if (target.nodeId && target.viewId) {
+      const run = inMapAction ?? (action => { void guard(action) })
+      run(() => navigate(target.viewId!, target.nodeId))
+    }
     if (target.message) notify(target.message)
   }, [snapshot, reference, tab.navigation.revision])
 
@@ -386,7 +394,8 @@ export function useReadingNavigation({
   }
 
   const openSearch = () => {
-    void guard(() => {
+    const run = inMapAction ?? (action => { void guard(action) })
+    run(() => {
       focus.current = document.activeElement as HTMLElement
       setSearchOpen(true)
     })

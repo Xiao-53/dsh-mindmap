@@ -79,6 +79,7 @@ export function AtlasPane(props: AtlasPaneProps) {
           setTrash={trash => catalog.visitPage({ kind: trash ? 'trash' : 'library' })}
           cleanupCreate={catalog.cleanupCreate}
           compactRetired={catalog.compactRetired}
+          recoverMap={catalog.recoverMap}
           purge={catalog.purge}
           rename={catalog.rename}
           save={catalog.saveLibrary}
@@ -111,6 +112,8 @@ export function ReadingPane(props: ReadingPaneProps) {
   const [notice, setNotice] = useState('')
   const [noticeFading, setNoticeFading] = useState(false)
   const [noticeRevision, setNoticeRevision] = useState(0)
+  const [confirmUnlock, setConfirmUnlock] = useState(false)
+  const [unlocking, setUnlocking] = useState(false)
   const notify = (text: string) => {
     setNotice(text)
     setNoticeRevision(value => value + 1)
@@ -183,6 +186,23 @@ export function ReadingPane(props: ReadingPaneProps) {
   })
   clearDraftRef.current = vp.clearDraft
 
+  useEffect(() => {
+    setConfirmUnlock(false)
+    setUnlocking(false)
+  }, [mapId, doc.recoveryState?.canForceUnlock])
+
+  const runInMapAction = (action: () => void) => {
+    const active = doc.editor.current
+    if (active && !active.finishInput()) {
+      notify(active.message || '节点标题不能为空，请补填标题后再继续。')
+      return
+    }
+    if (active && active.dirty && active.status === 'dirty') {
+      void active.save()
+    }
+    action()
+  }
+
   const nav = useReadingNavigation({
     sessionId,
     offline: props.offline,
@@ -202,6 +222,7 @@ export function ReadingPane(props: ReadingPaneProps) {
     navigationBusy,
     leaveAction: doc.leaveAction,
     guard: doc.guard,
+    inMapAction: runInMapAction,
     load: doc.load,
     restoreReading: props.restoreReading,
     onMap: props.onMap,
@@ -288,7 +309,7 @@ export function ReadingPane(props: ReadingPaneProps) {
       setInspectorSheet(prev => (prev && !prev.open ? undefined : prev))
     }, 380)
     return clearScheduled
-  }, [wantsInspector, node?.id, view?.id, snapshot?.fingerprint])
+  }, [wantsInspector, node?.id, view?.id])
 
   const inspectorNode = inspectorSheet && snapshot
     ? (snapshot.map.nodes.find(n => n.id === inspectorSheet.node.id) ?? inspectorSheet.node)
@@ -296,6 +317,14 @@ export function ReadingPane(props: ReadingPaneProps) {
   const inspectorDrillDest = inspectorNode && inspectorSheet
     ? nodeDestination(inspectorNode, inspectorSheet.viewId ?? view?.id ?? '')
     : undefined
+
+  const editorStatus = doc.editor.current?.status
+  const editorErrorCode = doc.editor.current?.errorCode ?? ''
+  const isReadonlyMap = editorStatus === 'readonly' || snapshot?.writable === false
+  const isConflict = editorStatus === 'conflict'
+  const isRecoveryRequired = editorStatus === 'recovery_required'
+  const isLostMap = isConflict && ['workspace_changed', 'map_deleted'].includes(editorErrorCode)
+  const canRetrySave = !isConflict && !isRecoveryRequired && !isReadonlyMap
 
   return (
     <AtlasThemeProvider value={theme}>
@@ -366,8 +395,8 @@ export function ReadingPane(props: ReadingPaneProps) {
             } else if (node) {
               e.preventDefault()
               e.stopPropagation()
-              if (reading?.detailHidden) nav.clearSelection()
-              else void doc.guard(nav.closeNote)
+              if (reading?.detailHidden) runInMapAction(nav.clearSelection)
+              else runInMapAction(nav.closeNote)
             }
           }
         }}
@@ -382,18 +411,26 @@ export function ReadingPane(props: ReadingPaneProps) {
             onTidyUnlocked={props.offline ? undefined : () => vp.relayoutPartial({ scope: 'unlocked' })}
             offline={props.offline}
             saveStatus={props.offline ? undefined : {
-              state: doc.isSaving ? 'saving' : doc.saveError ? 'error' : vp.nodeDragging || vp.draft || doc.editor.current?.dirty ? 'unsaved' : 'saved',
+              state: doc.isSaving ? 'saving' : isReadonlyMap ? 'readonly' : doc.saveError ? 'error' : vp.nodeDragging || vp.draft || doc.editor.current?.dirty ? 'unsaved' : 'saved',
               detail: doc.isSaving ? undefined : doc.saveError || undefined,
-              save: () => { void vp.saveLayoutNow() },
-              discard: () => { void doc.discardChanges() },
-              canDiscard: !!doc.editor.current?.dirty || !!doc.saveError,
+              canRetry: canRetrySave,
+              save: canRetrySave ? () => { void vp.saveLayoutNow() } : undefined,
+              discard: () => {
+                void doc.discardChanges().then(done => {
+                  if (done && isLostMap) props.onLibrary(snapshot.workspaceKey)
+                })
+              },
+              discardLabel: isLostMap ? '放弃并返回' : '放弃并重载',
+              canDiscard: !isReadonlyMap && !isRecoveryRequired && (!!doc.editor.current?.dirty || !!doc.saveError),
+              reload: isReadonlyMap ? () => { void doc.load() } : undefined,
+              unlock: isRecoveryRequired && doc.recoveryState?.canForceUnlock ? doc.forceUnlock : undefined,
               cleanupAssets: doc.cleanupAssets,
             }}
             exportMap={props.offline ? undefined : () => { void doc.exportOfflineMap(reading.viewId) }}
             view={view}
             maps={doc.listing.maps.filter(m => !doc.listing.library?.data.deletedMapIds?.includes(m.id))}
             selectMap={nav.chooseMap}
-            navigate={id => { void doc.guard(() => nav.navigate(id)) }}
+            navigate={id => { runInMapAction(() => nav.navigate(id)) }}
             search={nav.openSearch}
             refresh={() => {
               void doc.load()
@@ -460,24 +497,26 @@ export function ReadingPane(props: ReadingPaneProps) {
               <h3>修改尚未保存</h3>
               <p>{doc.saveError || '当前副本已保留。'}</p>
               <div className="editor-actions">
-                <button
-                  className="btn"
-                  disabled={doc.leaving}
-                  onClick={() => {
-                    doc.setLeaving(true)
-                    void (async () => {
-                      try {
-                        if (await doc.editor.current?.flush()) {
-                          const pendingAction = doc.leaveAction
-                          doc.setLeaveAction(undefined)
-                          pendingAction?.()
-                        }
-                      } finally { doc.setLeaving(false) }
-                    })()
-                  }}
-                >
-                  重试保存并继续
-                </button>
+                {canRetrySave && (
+                  <button
+                    className="btn"
+                    disabled={doc.leaving}
+                    onClick={() => {
+                      doc.setLeaving(true)
+                      void (async () => {
+                        try {
+                          if (await doc.editor.current?.flush()) {
+                            const pendingAction = doc.leaveAction
+                            doc.setLeaveAction(undefined)
+                            pendingAction?.()
+                          }
+                        } finally { doc.setLeaving(false) }
+                      })()
+                    }}
+                  >
+                    重试保存并继续
+                  </button>
+                )}
                 <button
                   className="btn"
                   disabled={doc.leaving}
@@ -494,7 +533,7 @@ export function ReadingPane(props: ReadingPaneProps) {
                     })()
                   }}
                 >
-                  放弃修改并继续
+                  {isLostMap ? '放弃并返回' : '放弃修改并继续'}
                 </button>
                 <button
                   className="btn"
@@ -513,13 +552,32 @@ export function ReadingPane(props: ReadingPaneProps) {
             {doc.error && <p>{snapshot ? '外部更新无效，正在阅读最近有效版本。' : '地图读取失败。'} {doc.error}</p>}
             {doc.watchError && <p>{doc.watchError}</p>}
             <button className="btn" onClick={() => { void doc.load() }}>重新读取</button>
+            {!props.offline && doc.recoveryState?.canForceUnlock && (!confirmUnlock ? (
+              <button className="btn" disabled={unlocking} onClick={() => setConfirmUnlock(true)}>
+                解除异常锁定（保留当前磁盘内容）
+              </button>
+            ) : (
+              <button
+                className="btn"
+                disabled={unlocking}
+                onClick={() => {
+                  setUnlocking(true)
+                  void doc.forceUnlock().finally(() => {
+                    setUnlocking(false)
+                    setConfirmUnlock(false)
+                  })
+                }}
+              >
+                {unlocking ? '正在解除锁定…' : '确认解除异常锁定'}
+              </button>
+            ))}
           </div>
         )}
         <div className="content-area">
           {snapshot && view && viewLayout && reading ? (
             <MapViewport
               key={view.id}
-              onClearSelection={() => { if (reading.selectedNodeId) void doc.guard(nav.clearSelection) }}
+              onClearSelection={() => { if (reading.selectedNodeId) runInMapAction(nav.clearSelection) }}
               centerNodeId={view.centerNodeId}
               inspectorInset={wantsInspector ? nav.inspectorWidth + 16 : 0}
               camera={reading.cameras[view.id]}
@@ -546,13 +604,13 @@ export function ReadingPane(props: ReadingPaneProps) {
                 onDragStart={() => vp.startDrag(viewLayout, () => { nav.setNodeMenu(undefined); nav.setSearchOpen(false) })}
                 onDragEnd={() => vp.endDrag(root.current)}
                 onMenu={props.offline ? undefined : nav.openNodeMenu}
-                onSelect={id => { void doc.guard(() => nav.selectNode(id)) }}
-                onNote={id => { void doc.guard(() => nav.openNodeDetail(id)) }}
+                onSelect={id => { runInMapAction(() => nav.selectNode(id)) }}
+                onNote={id => { runInMapAction(() => nav.openNodeDetail(id)) }}
                 onOpen={id => {
                   const targetNode = snapshot.map.nodes.find(n => n.id === id)!
                   const dest = nodeDestination(targetNode, view.id)
                   nav.focus.current = root.current?.querySelector<HTMLElement>(`[data-node="${id}"]`) ?? null
-                  void doc.guard(() => { if (dest) nav.drillFromNode(id, dest); else nav.openNodeDetail(id) })
+                  runInMapAction(() => { if (dest) nav.drillFromNode(id, dest); else nav.openNodeDetail(id) })
                 }}
               />
             </MapViewport>
@@ -589,7 +647,7 @@ export function ReadingPane(props: ReadingPaneProps) {
               }}
               onEnterSubgraph={inspectorDrillDest ? () => {
                 nav.focus.current = root.current?.querySelector<HTMLElement>(`[data-node="${inspectorNode.id}"]`) ?? null
-                void doc.guard(() => nav.drillFromNode(inspectorNode.id, inspectorDrillDest))
+                runInMapAction(() => nav.drillFromNode(inspectorNode.id, inspectorDrillDest))
               } : undefined}
               width={nav.inspectorWidth}
               onWidth={nav.setInspectorWidth}
@@ -602,9 +660,9 @@ export function ReadingPane(props: ReadingPaneProps) {
                   actions.setReading(key, next)
                 }
               }}
-              onSelectNeighbor={id => { void doc.guard(() => nav.focusNodeInView(id)) }}
-              onClose={() => { void doc.guard(nav.closeNote) }}
-              onFinishEdit={finish => { void doc.guard(finish) }}
+              onSelectNeighbor={id => { runInMapAction(() => nav.focusNodeInView(id)) }}
+              onClose={() => { runInMapAction(nav.closeNote) }}
+              onFinishEdit={finish => { runInMapAction(finish) }}
               onInsert={props.offline ? undefined : selection => nav.insert(selection)}
               onPlotReference={props.offline ? undefined : plot =>
                 nav.insert({ text: plotText(plot), before: '', after: '' }, inspectorNode.id, 'plot', plot)}
@@ -621,7 +679,7 @@ export function ReadingPane(props: ReadingPaneProps) {
               snapshot={snapshot}
               close={nav.closeSearch}
               choose={result => {
-                void doc.guard(() => nav.navigate(result.viewId, result.nodeId))
+                runInMapAction(() => nav.navigate(result.viewId, result.nodeId))
               }}
             />
           )}

@@ -129,3 +129,20 @@ export interface MapListing {
 }
 
 export type ReadResult = MapSnapshot & { writable: boolean; diagnostics: Diagnostic[] }
+export type RecoverMapOutcome =
+  | 'already_clean'
+  | 'rolled_back'
+  | 'finalized'
+  | 'unlocked'
+  | 'manual_unlock_required'
+export interface RecoverMapResult {
+  outcome: RecoverMapOutcome
+  message: string
+  snapshot?: MapSnapshot
+  affectedPaths?: string[]
+  canForceUnlock?: boolean
+  purgePending?: boolean
+}
+export type ConditionalReadResult =
+  | { notModified: true; fingerprint: string }
+  | { notModified: false; snapshot: MapSnapshot }
