@@ -16,7 +16,7 @@
 - 使用最小、稳定的画布界面与独立文件数据，保持呈现风格一致，便于 AI 局部修改内容；不以每次生成整份 HTML 作为主工作模式。
 - HTML v17 仅供开发插件参考。插件维护完整界面模板，用 JSON 结构与 Markdown 内容填充并渲染侧栏，负责生成和维护 `layout.json`。DSH 提示词只包含内容格式与生成/修改规则，不要求模型读取原型、编写界面、计算坐标或完成视觉验收；省略角色宣告与目标口号。
 - 参考 Archify 的结构化数据、统一渲染及结构校验思路；不直接引入它的整套 CLI、Viewer 或交付流程。
-- 接入依据见 [侧栏调研](docs/sidebar-integration-research.md)，Archify参考结论见 [Archify调研](docs/archify-reference.md)。最新范围见 [知识图谱规范](specs/001-sidebar-knowledge-atlas/spec.md)，后续用户增量优先于早期分期描述。JSON/Markdown及字段职责见 [存储契约](docs/mindmap-storage-format.md)，内容规则见 [提示词](docs/mindmap-authoring-prompts.md)；当前工程沿用宿主React Slot、DOM/SVG和会话内状态，不额外引入图形库或全局状态库。
+- 接入依据见 [侧栏调研](docs/archive/early-research/sidebar-integration-research.md)，Archify参考结论见 [Archify调研](docs/archive/early-research/archify-reference.md)。最新范围见 [知识图谱规范](specs/001-sidebar-knowledge-atlas/spec.md)，后续用户增量优先于早期分期描述。JSON/Markdown及字段职责见 [存储契约](docs/mindmap-storage-format.md)，内容规则见 [提示词](docs/mindmap-authoring-prompts.md)；当前工程沿用宿主React Slot、DOM/SVG和会话内状态，不额外引入图形库或全局状态库。
 
 ## 开发约定
 
@@ -31,18 +31,18 @@
 
 - 使用 GitHub 官方 Spec Kit，Codex 集成为 `.agents/skills/speckit-*/SKILL.md`，辅助脚本使用 PowerShell（`pwsh`）。
 - 项目已执行 `$speckit-specify`、`$speckit-clarify` 和 `$speckit-constitution`；后续按任务需要手动调用相应步骤，包括 `$speckit-plan` → `$speckit-tasks` → `$speckit-analyze` → `$speckit-implement`，不自动推进。
-- [项目宪章](.specify/memory/constitution.md)版本为 `1.0.0`；`specs/001-sidebar-knowledge-atlas/` 已有规范、计划、任务和本地实现。任务编号唯一；实现完成和人工验收分别记录，当前人工交接见 [验收清单](docs/validation/current-candidate.md)。已撤回的五阶段开发顺序不恢复；未完成任务只按用户选择推进，不自动进入下一Spec Kit步骤。
+- [项目宪章](.specify/memory/constitution.md)版本为 `1.0.0`；`specs/001-sidebar-knowledge-atlas/` 已有规范、计划、任务和本地实现。任务编号唯一；实现完成和人工验收分别记录，当前人工交接见 [验收清单](docs/archive/validation/current-candidate.md)。已撤回的五阶段开发顺序不恢复；未完成任务只按用户选择推进，不自动进入下一Spec Kit步骤。
 - 开始和结束工作时检查 Git 状态；不覆盖已有用户修改，不自行推送或发布。
 - 已有 `.specify/` 时先运行 `specify integration status`；修复或升级使用 `specify integration install codex` / `specify integration upgrade codex`，不要重复执行 `specify init`。
 - 初始化检查使用 `specify check`、`specify integration status`；不为了验证工具而生成产品规范或执行实现命令。
 
 ## 2026-11-15 最新实施
 
-- 0.3.11将创建完整校验前置；失败占位由插件受控释放并保留请求指纹。回收站标题右侧新增“未完成创建”二级清理入口，DSH新增atlas_cleanup_create，共用服务并保留作废标记防止旧请求复活；不删除完整地图、未知内容或活动恢复记录，不递归删目录。仅静态核对及构建，人工/内部失败边界均待相应验证，见docs/validation/0.3.11.md；本轮不运行自主测试或故障注入。
-- 0.3.10按真实反馈优化skill创建契约与完整参数示例：新建无需先列图，读图用于任务内容或用户指定参考；明确中心节点不必出现在自身子图画布。已构建打包，实际工具选择及生成效果待人工验收，见docs/validation/0.3.10.md。仅静态核对和构建，不运行自主测试或浏览器检查。
-- 0.3.9按用户最新选择改为DSH原生`/mindmap` skill入口，旧`/minimap`及其恢复子命令完全删除；skill新增内容组织与局部修改规则。用户手动发送后执行；2026-11-15用户确认人工验收通过，T139完成，含原生输入框引用及模型实际效果，见docs/validation/0.3.9.md。人工编辑器、撤销和显式重排暂缓；下条0.3.0命令说明为历史记录。
+- 0.3.11将创建完整校验前置；失败占位由插件受控释放并保留请求指纹。回收站标题右侧新增“未完成创建”二级清理入口，DSH新增atlas_cleanup_create，共用服务并保留作废标记防止旧请求复活；不删除完整地图、未知内容或活动恢复记录，不递归删目录。仅静态核对及构建，人工/内部失败边界均待相应验证，见docs/archive/validation/0.3.11.md；本轮不运行自主测试或故障注入。
+- 0.3.10按真实反馈优化skill创建契约与完整参数示例：新建无需先列图，读图用于任务内容或用户指定参考；明确中心节点不必出现在自身子图画布。已构建打包，实际工具选择及生成效果待人工验收，见docs/archive/validation/0.3.10.md。仅静态核对和构建，不运行自主测试或浏览器检查。
+- 0.3.9按用户最新选择改为DSH原生`/mindmap` skill入口，旧`/minimap`及其恢复子命令完全删除；skill新增内容组织与局部修改规则。用户手动发送后执行；2026-11-15用户确认人工验收通过，T139完成，含原生输入框引用及模型实际效果，见docs/archive/validation/0.3.9.md。人工编辑器、撤销和显式重排暂缓；下条0.3.0命令说明为历史记录。
 - 产品定位扩展为通用思维导图，包括架构设计、流程与学习知识；不强制学习专用笔记章节。
-- 0.3.0已实现下阶段工具及保存保护，DSH命令为`/minimap`（内嵌skill名mindmap）；不自动发起模型请求。人工验收见docs/validation/0.3.0.md。
+- 0.3.0已实现下阶段工具及保存保护，DSH命令为`/minimap`（内嵌skill名mindmap）；不自动发起模型请求。人工验收见docs/archive/validation/0.3.0.md。
 - 本轮用户单独授权仅运行保存/恢复内部故障注入测试，不扩展到界面、浏览器或视觉检查；未来自主测试仍遵守原约定。
 
 ## 2026-11-20 自动化 E2E 验证工作流

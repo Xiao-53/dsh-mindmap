@@ -4,7 +4,7 @@
 
 atlas_create先校验完整候选，再写`.transactions/<operationId>/reservation.json`。进入占位后的可安全清理失败，先持久化`failed.json`（kind为failed_create，包含operationId/request哈希/code），再按版本删除reservation；事务回退仍负责内容文件。失败请求记录保留同ID不同请求拒绝，成功结果仍由result.json重放。完整校验未通过的新请求不创建目录，也不建立请求预留。
 
-管理页与atlas_list通过严格目录清单、operationId派生mapId和请求哈希识别无地图的创建记录，单列incompleteCreates，不把它们当可读取地图。历史只有reservation的记录保留，用户可在回收站二级入口或通过atlas_cleanup_create显式清理：先持久化`.transactions/discarded-create.json`（kind为discarded_create，mapId/operationId/request），再按版本删除reservation/failed文件；保留作废标记拒绝旧请求重试，清理完成不再列出，中途失败为cleanup_pending可重试。活动、待恢复、未知内容和成功结果缺失地图的情况不作纯占位处理。文件服务不提供目录删除，本版不递归清除目录，保留必要标记/空目录。真实失败边界尚未进行本轮故障注入验证，详见[0.3.11](validation/0.3.11.md)。下方旧状态描述为历史规划，当前状态见release-status。
+管理页与atlas_list通过严格目录清单、operationId派生mapId和请求哈希识别无地图的创建记录，单列incompleteCreates，不把它们当可读取地图。历史只有reservation的记录保留，用户可在回收站二级入口或通过atlas_cleanup_create显式清理：先持久化`.transactions/discarded-create.json`（kind为discarded_create，mapId/operationId/request），再按版本删除reservation/failed文件；保留作废标记拒绝旧请求重试，清理完成不再列出，中途失败为cleanup_pending可重试。活动、待恢复、未知内容和成功结果缺失地图的情况不作纯占位处理。文件服务不提供目录删除，本版不递归清除目录，保留必要标记/空目录。真实失败边界尚未进行本轮故障注入验证，详见[0.3.11](archive/validation/0.3.11.md)。下方旧状态描述为历史规划，当前状态见release-status。
 
 状态：JSON + Markdown已确认，当前候选已接入读取、校验、单文件布局/目录保存、空白建图和全图HTML下载，人工验收待完成；多文件事务与原生AI工具仍未实现。本文定义v1数据契约，不代表完整能力已经通过验证。产品范围以 [spec.md](../specs/001-sidebar-knowledge-atlas/spec.md) 为准，呈现直接遵循 [HTML v17](knowledge_atlas_demo_v17.html)。
 
@@ -145,7 +145,7 @@ library.json在原schemaVersion:1下增加可选字段：deletedMapTitles为mapI
 
 工作副本、800ms 编辑批次、最多 30 步历史和资源池仅在插件会话内。正常切图/关闭清历史；宿主直接关闭保留未保存副本并由协调器继续处理，重开先复核版本；应用退出或插件卸载不承诺恢复。公开模型工具不接收布局、图片编码或任意路径。
 
-0.4.0-preview.2 已启用自动保存，保存专项结果见 [内部记录](validation/edit-layout-history-internal.md)。
+0.4.0-preview.2 已启用自动保存，保存专项结果见 [内部记录](archive/validation/edit-layout-history-internal.md)。
 
 ## 0.4.0-preview.6 节点笔记只读图块
 

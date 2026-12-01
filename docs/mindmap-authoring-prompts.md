@@ -1,22 +1,22 @@
 # 运行时提示词编辑入口
 
-0.3.11补充：失败占位由插件处理；skill提醒模型不扫描或删除地图及事务文件，不把atlas_list.incompleteCreates当成可读取地图。仅用户明确要求时调用atlas_cleanup_create清理指定mapId/operationId并由宿主授权；手动入口在回收站标题右侧“未完成创建”。清理会作废旧请求，不自动重新建图。具体规则见[交付说明](validation/0.3.11.md)。
+0.3.11补充：失败占位由插件处理；skill提醒模型不扫描或删除地图及事务文件，不把atlas_list.incompleteCreates当成可读取地图。仅用户明确要求时调用atlas_cleanup_create清理指定mapId/operationId并由宿主授权；手动入口在回收站标题右侧“未完成创建”。清理会作废旧请求，不自动重新建图。具体规则见[交付说明](archive/validation/0.3.11.md)。
 
 插件内嵌的 mindmap skill 源文件位于标准 Markdown 文件 `src/server/prompts/SKILL.md`（带 YAML frontmatter：`name`、`description`、`whenToUse`），由 `src/server/prompts/authoring.ts` 在构建期经 esbuild 内联进 `lib/index.js`（开发/测试态直读文件），同目录 `register.ts` 通过 DSH 原生 `ctx.skills.register` 注册为 `/mindmap` 虚拟 skill。0.3.9 起使用 DSH 原生 `/mindmap` skill 入口，旧 `/minimap` 指令及其恢复子命令完全删除。编辑 `src/server/prompts/SKILL.md` 后需重新构建安装包并在 DSH 更新插件。工具参数由 `src/server/tools/schemas.ts` 校验，修改文案不会改变 schema。
 
 ## v0.4.1 节点详情与单页组织
 
-`/mindmap` 可根据实际工具说明如何开启详情编辑、原位改公式、移动图片或整张图表，以及何时通过图表和正文位置引用让 DSH 修改内容。新建和扩展时预估每个视图的 `occurrences`，提交前逐页复核默认 20 个以内，并通过子图和详情保留材料覆盖。侧栏交互、自动保存和离线显示按实际观察验收。参见 [本轮可复制验收提示词](validation/dsh-regression-prompt.md#v041-定向验收提示词)。
+`/mindmap` 可根据实际工具说明如何开启详情编辑、原位改公式、移动图片或整张图表，以及何时通过图表和正文位置引用让 DSH 修改内容。新建和扩展时预估每个视图的 `occurrences`，提交前逐页复核默认 20 个以内，并通过子图和详情保留材料覆盖。侧栏交互、自动保存和离线显示按实际观察验收。参见 [本轮可复制验收提示词](archive/validation/dsh-regression-prompt.md#v041-定向验收提示词)。
 
 ## 0.3.9 使用流程与内容规则
 
-0.3.10补充：运行时skill已将新建与已有图阅读/修改拆成独立路径，明确新建无需列图查重；已有图身份未知时才列图定位，读图限于本次所需内容或用户指定参考。新增完整创建参数示例和字段语义：nodes/occurrences、relations/relationIds、notes正文映射及子图双向关联；centerNodeId不要求同时出现在子图画布。格式由skill及工具schema提供，不为学习格式读取其他地图、搜索源码或试建地图；用户明确要求复用已有内容时仍可读取。示例只在运行时正文维护，本文件不复制，实际效果见[0.3.10人工场景](validation/0.3.10.md)。
+0.3.10补充：运行时skill已将新建与已有图阅读/修改拆成独立路径，明确新建无需列图查重；已有图身份未知时才列图定位，读图限于本次所需内容或用户指定参考。新增完整创建参数示例和字段语义：nodes/occurrences、relations/relationIds、notes正文映射及子图双向关联；centerNodeId不要求同时出现在子图画布。格式由skill及工具schema提供，不为学习格式读取其他地图、搜索源码或试建地图；用户明确要求复用已有内容时仍可读取。示例只在运行时正文维护，本文件不复制，实际效果见[0.3.10人工场景](archive/validation/0.3.10.md)。
 
 在输入框输入`/`并选择`mindmap`，或直接填写`/mindmap 根据这些材料创建项目架构图`，继续编辑后手动发送。原生skill引用保留在草稿中，由宿主技能界面识别显示；选择或输入skill本身不调用模型，随需求发送时由宿主加载正文。输入框的引用表示已选择，实际创建/修改是否成功以atlas工具结果为准。目标DSH v0.2.2-rc.3的宿主需启用原生`dsh-client-ui-skill`与`dsh-tool-skill`；插件不自造同名命令或第二套输入框标记。当前内嵌skill无文件路径，宿主不会提供SKILL.md文件预览。
 
 本次规则重点：按任务定位地图，按需分页读取正文；区分节点、同层分组和子图；按架构/流程/知识主题组织内容；复用共享节点和已有子图；局部修改保留无关字段，正文补充先读完整目标笔记；区分移除出现位置与全图删除，删除沿用宿主预览/授权。精确布局、背景尺寸和对齐尚未开放工具时如实说明，不生成坐标或改界面文件。
 
-例如`/mindmap 给「服务架构」中的缓存节点补充失效策略，保留其他正文`、`/mindmap 展开订单处理节点的子图`、`/mindmap 只从总览移除缓存节点，保留其他视图`。只有`/mindmap`而没有任务时仅说明可用能力，不新建空图。要求明确时直接执行，目标或删除范围有实质歧义时再询问。真实使用效果交人工验证，见[0.3.9交付](validation/0.3.9.md)。
+例如`/mindmap 给「服务架构」中的缓存节点补充失效策略，保留其他正文`、`/mindmap 展开订单处理节点的子图`、`/mindmap 只从总览移除缓存节点，保留其他视图`。只有`/mindmap`而没有任务时仅说明可用能力，不新建空图。要求明确时直接执行，目标或删除范围有实质歧义时再询问。真实使用效果交人工验证，见[0.3.9交付](archive/validation/0.3.9.md)。
 
 仓库`.agents/skills/`是Codex/Spec Kit开发技能，与DSH运行时mindmap skill不同。下文为内容格式与示例参考，不会由插件自动读取。关系label为可选，只有必要时才填写；默认可不带解释文字，图中不会补造关系标签。
 
@@ -133,11 +133,11 @@ map.json 字段（? 表示可选，无值时省略）：
 
 移除单个出现位置：`[{op:"remove_occurrence",viewId:"视图ID",nodeId:"节点ID"}]`，全图节点和笔记保留。全图删除使用delete_node；有子图时先明确解除关联并处理视图，禁止悬空引用。删除先atlas_preview，再将返回previewToken原样传atlas_apply；宿主确认影响，模型不能自填授权字段。previewToken绑定工作区/地图/版本/完整changes，插件重载后需重新预览。
 
-所有修改回传atlas_read返回的expectedFingerprint（读取结果字段名为fingerprint），apply还需operationId；version_conflict时重读并重新评估。恢复要求及人工案例见[0.3.0交付](validation/0.3.0.md)。
+所有修改回传atlas_read返回的expectedFingerprint（读取结果字段名为fingerprint），apply还需operationId；version_conflict时重读并重新评估。恢复要求及人工案例见[0.3.0交付](archive/validation/0.3.0.md)。
 
 ## 0.4.0 编辑预览边界
 
-本增量没有新增模型工具或改变 `/mindmap` 入口。模型仍只组织知识结构和 Markdown，不计算坐标、不改 layout.json、不生成图片封装或任意文件路径。手动编辑预览不自动提交聊天草稿；AI 修改经原工具写入后视为外部更新，插件载入该版本时清空旧手动撤销历史。预览的手动保存门槛及验收状态见 [交接记录](validation/edit-layout-history.md)。
+本增量没有新增模型工具或改变 `/mindmap` 入口。模型仍只组织知识结构和 Markdown，不计算坐标、不改 layout.json、不生成图片封装或任意文件路径。手动编辑预览不自动提交聊天草稿；AI 修改经原工具写入后视为外部更新，插件载入该版本时清空旧手动撤销历史。预览的手动保存门槛及验收状态见 [交接记录](archive/validation/edit-layout-history.md)。
 
 ## 0.4.0-preview.6 节点笔记图块
 
