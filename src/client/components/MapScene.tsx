@@ -6,6 +6,8 @@ import { nodeHeight, viewBounds } from '../../shared/layout.ts'
 import type { Heights } from '../../shared/layout.ts'
 import { createConnections, PORT_RADIUS, INPUT_PORT_STROKE, OUTPUT_PORT_STROKE } from '../../shared/edge-geometry.ts'
 import type { EdgeRouteHint } from '../../shared/edge-geometry.ts'
+import { inlineVisualText } from '../../shared/inline-visual.ts'
+import { InlineRichText } from './InlineRichText.tsx'
 import { NodeCard, palette } from './NodeCard.tsx'
 interface SceneHandlers {
   open: (id:string)=>void; select?:(id:string)=>void; note:(id:string)=>void; menu?:(id:string,x:number,y:number)=>void
@@ -44,13 +46,15 @@ const SceneEdge = memo(function SceneEdge({relation:r,d,arrow,stem,focusRole}: {
     <path className="edge-arrow" d={arrow} style={{fill:color,stroke:'none'}} />
   </g>
 })
-// 关系名称为卡片之上、端口之下的 HTML 胶囊；位置由路由沿线避卡计算，悬停仅显示完整标题。
+// 关系名称为卡片之上、端口之下的 HTML 胶囊；位置由路由沿线避卡计算，悬停仅显示完整纯文本标题。
 const ScenePill = memo(function ScenePill({relation:r,x,y,maxWidth,focusRole}: {
   focusRole: FocusRole; relation: EdgeRelation;x:number;y:number;maxWidth?:number
 }) {
   const focused = focusRole !== 'default' && focusRole !== 'dimmed'
   const className = ['edge-pill', r.type==='supplement' && 'secondary', focused && 'is-focused', focusRole === 'dimmed' && 'is-dimmed', focused && `edge-focus-${focusRole}`].filter(Boolean).join(' ')
-  return <span className={className} data-relation={r.id} data-focus={focusRole === 'default' ? undefined : focusRole} title={r.label} style={maxWidth !== undefined ? {left:x,top:y,maxWidth} : {left:x,top:y}}>{r.label}</span>
+  const labelText = r.label ?? ''
+  const titleText = labelText ? inlineVisualText(labelText) || labelText : undefined
+  return <span className={className} data-relation={r.id} data-focus={focusRole === 'default' ? undefined : focusRole} title={titleText} style={maxWidth !== undefined ? {left:x,top:y,maxWidth} : {left:x,top:y}}><InlineRichText text={labelText} /></span>
 })
 export function MapScene({ map, view, layout, heights, selected, onOpen, onSelect, onNote, onMenu, onMove, onCommit, onDragStart, onDragEnd, locked = false }: {
   map: KnowledgeMap; view: View; layout: ViewLayout; heights: Heights; selected?: string

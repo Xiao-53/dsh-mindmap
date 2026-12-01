@@ -1,4 +1,5 @@
 import type { Port, Rect } from './edge-geometry.ts'
+import { inlineVisualText } from './inline-visual.ts'
 
 // 精简连线路由：局部 O(E) 几何，不做全局采样避让；一般斜向连线允许从无关卡片下层穿过。
 export const SINGLE_SIDE_TOP_OFFSET = 43
@@ -612,8 +613,9 @@ export function pickPillAnchor(
 ): PillPlacement {
   const text = labelText?.trim()
   if (!text || !curve.segments.length) return sanitizePoint(curve.defaultLabel)
+  const visualText = inlineVisualText(text) || text
   let estWidth = 0
-  for (const ch of text) estWidth += (ch.codePointAt(0) ?? 0) > 0xff ? 11 : 6.5
+  for (const ch of visualText) estWidth += (ch.codePointAt(0) ?? 0) > 0xff ? 11 : 6.5
   const cards: Box[] = rects.map(r => ({
     x0: r.x - PILL_CARD_MARGIN,
     y0: r.y - PILL_CARD_MARGIN,

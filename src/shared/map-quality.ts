@@ -1,7 +1,10 @@
 import { walkTokens } from 'marked'
 import type { Group, KnowledgeMap, KnowledgeNode, Relation, View } from './map-types.ts'
+import { visualCharWidth } from './inline-visual.ts'
 import { inlineFormulaSpans, isFormula, lexNote, notePlots } from './note-markdown.ts'
 import { mathMarkup } from './note-math.ts'
+
+export { visualCharWidth }
 
 export type WarningSeverity = 'P0' | 'P1' | 'P2'
 
@@ -85,128 +88,6 @@ export interface Tier3BatchReport {
 export const MAX_WARNINGS = 12
 
 const SEVERITY_ORDER: Record<WarningSeverity, number> = { P0: 0, P1: 1, P2: 2 }
-
-const WIDE_CHAR_RE =
-  /[\u3001-\u303F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF01-\uFF60\uFFE0-\uFFE6]/
-
-function readBracedGroup(source: string, start: number): { content: string; end: number } | undefined {
-  let cursor = start
-  while (cursor < source.length && /\s/.test(source[cursor])) cursor++
-  if (source[cursor] !== '{') return undefined
-  let depth = 0
-  const bodyStart = cursor + 1
-  for (let i = cursor; i < source.length; i++) {
-    const ch = source[i]
-    if (ch === '\\') {
-      i++
-      continue
-    }
-    if (ch === '{') depth++
-    else if (ch === '}') {
-      depth--
-      if (depth === 0) {
-        return { content: source.slice(bodyStart, i), end: i + 1 }
-      }
-    }
-  }
-  return undefined
-}
-
-function replaceLatexCommandWithArgs(tex: string): string {
-  let out = tex
-  for (let pass = 0; pass < 4; pass++) {
-    let changed = false
-    let next = ''
-    for (let i = 0; i < out.length; ) {
-      if (out.startsWith('\\frac', i) && !/[A-Za-z]/.test(out[i + 5] ?? '')) {
-        const num = readBracedGroup(out, i + 5)
-        const den = num ? readBracedGroup(out, num.end) : undefined
-        if (num && den) {
-          next += `${num.content}/${den.content}`
-          i = den.end
-          changed = true
-          continue
-        }
-      }
-      if (out.startsWith('\\sqrt', i) && !/[A-Za-z]/.test(out[i + 5] ?? '')) {
-        let pos = i + 5
-        while (pos < out.length && /\s/.test(out[pos])) pos++
-        if (out[pos] === '[') {
-          const closeBracket = out.indexOf(']', pos + 1)
-          if (closeBracket >= 0) pos = closeBracket + 1
-        }
-        const arg = readBracedGroup(out, pos)
-        if (arg) {
-          next += `√${arg.content}`
-          i = arg.end
-          changed = true
-          continue
-        }
-      }
-      next += out[i]
-      i++
-    }
-    out = next
-    if (!changed) break
-  }
-  return out
-}
-
-function normalizeFormulaForVisual(tex: string): string {
-  let s = replaceLatexCommandWithArgs(tex)
-  s = s.replace(/\\(?:lvert|rvert|mid)\b/g, '|')
-  s = s.replace(/\\(?:lVert|rVert)\b/g, '‖')
-  s = s.replace(
-    /\\(?:left|right|big|Big|bigg|Bigg|bigl|bigr|Bigl|Bigr|text|textrm|textbf|textit|mathrm|mathbf|mathit|mathcal|mathbb|mathsf|mathtt|operatorname)\b/g,
-    '',
-  )
-  s = s.replace(/\\[A-Za-z]+/g, 'x')
-  s = s.replace(/\\[^A-Za-z\s]/g, 'x')
-  s = s.replace(/[{}_^]/g, '')
-  return s
-}
-
-function stripInlineMarkdownForVisual(segment: string): string {
-  return segment
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\*\*|__|~~|`/g, '')
-    .replace(/\*/g, '')
-    .replace(/(^|[\s(\[{"'‘“，。；：！？、])_|_(?=$|[\s)\]}"'’”，。；：！？、])/g, '$1')
-}
-
-/**
- * 计算行内文本（含 Markdown 与行内 LaTeX）的视觉等效汉字宽度：
- * CJK/全角字符计 1.0，ASCII/半角计 0.5，连续空白折叠计 0.5。
- */
-export function visualCharWidth(text: string): number {
-  if (!text) return 0
-  const spans = inlineFormulaSpans(text)
-  let rendered = ''
-  if (spans.length === 0) {
-    rendered = stripInlineMarkdownForVisual(text)
-  } else {
-    let cursor = 0
-    for (const span of spans) {
-      if (span.start > cursor) {
-        rendered += stripInlineMarkdownForVisual(text.slice(cursor, span.start))
-      }
-      rendered += normalizeFormulaForVisual(span.token.tex)
-      cursor = span.end
-    }
-    if (cursor < text.length) {
-      rendered += stripInlineMarkdownForVisual(text.slice(cursor))
-    }
-  }
-  const collapsed = rendered.replace(/\s+/g, ' ').trim()
-  if (!collapsed) return 0
-  let width = 0
-  for (const ch of collapsed) {
-    if (ch === ' ') width += 0.5
-    else if (WIDE_CHAR_RE.test(ch)) width += 1
-    else width += 0.5
-  }
-  return width
-}
 
 /**
  * 对原始软告警按 `(code, scope)` 去重、按 `P0 → P1 → P2` 稳定排序，
@@ -390,6 +271,21 @@ function checkNodeP0Warnings(
     })
   }
   return warnings
+}
+
+function checkRelationP0Warning(rel: Relation): AtlasWarning | undefined {
+  const label = rel.label?.trim()
+  if (!label) return undefined
+  const invalid = findInvalidKatexInInline(label)
+  if (invalid.length === 0) return undefined
+  const snippet = truncateSnippet(invalid[0].source, 60)
+  return {
+    code: 'invalid_katex_syntax',
+    severity: 'P0',
+    scope: `relation:${rel.id}`,
+    message: `连线 ${rel.fromNodeId} -> ${rel.toNodeId} 的标签包含无法渲染的 LaTeX 公式片段（共 ${invalid.length} 处，首个：${snippet}）。`,
+    fixHint: '请修正出错的 LaTeX 语法（核对括号匹配、命令拼写与定界符），或精简为普通短语。',
+  }
 }
 
 function buildViewRelations(view: View, relById: ReadonlyMap<string, Relation>): Relation[] {
@@ -610,6 +506,10 @@ export function collectWarningsWithContext(
     for (const node of map.nodes) {
       raw.push(...checkNodeP0Warnings(node, notes[node.id] ?? '', true, context.hasNotesDir))
     }
+    for (const rel of map.relations) {
+      const w = checkRelationP0Warning(rel)
+      if (w) raw.push(w)
+    }
   } else if (context.mode === 'structural') {
     const checkSet = new Set([...context.touchedNodeIds, ...context.touchedNoteNodeIds])
     for (const nodeId of checkSet) {
@@ -623,6 +523,12 @@ export function collectWarningsWithContext(
           context.touchedNoteNodeIds.has(nodeId),
         ),
       )
+    }
+    for (const relId of context.touchedRelationIds) {
+      const rel = relById.get(relId)
+      if (!rel) continue
+      const w = checkRelationP0Warning(rel)
+      if (w) raw.push(w)
     }
   } else {
     // notes_only / insert_note：仅对受影响正文节点跑 P0 正文检查
@@ -737,6 +643,9 @@ export function computeTier1Metrics(map: KnowledgeMap, notes: Record<string, str
       findInvalidKatexInInline(node.title).length +
       findInvalidKatexInInline(node.summary).length +
       findInvalidKatexInNote(md).length
+  }
+  for (const rel of map.relations) {
+    if (rel.label?.trim()) invalidKatexCount += findInvalidKatexInInline(rel.label).length
   }
 
   let healthyViews = 0

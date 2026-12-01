@@ -170,7 +170,7 @@
 }
 
 .dsh-atlas[data-atlas-theme="dark"] .edge-pill {
-  background: rgba(37, 35, 31, 0.94);
+  background: rgba(37, 35, 31, 0.96);
   border-color: #443e35;
   color: #cfc4b3;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
