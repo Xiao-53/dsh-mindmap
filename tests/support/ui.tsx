@@ -1,5 +1,7 @@
 export { AtlasPane, ReadingPane } from '../../src/client/AtlasPane.tsx'
-export { RenderNote } from '../../src/client/render-note.tsx'
+export { NodeEditor } from '../../src/client/components/NodeEditor.tsx'
+export { NoteVisual } from '../../src/client/components/NoteVisual.tsx'
+export { loadRichNote, safeHref } from '../../src/client/note-rich-text.ts'
 export { MapScene } from '../../src/client/components/MapScene.tsx'
 export { Icon } from '../../src/client/components/Icon.tsx'
 export { createOfflineHtml } from '../../src/client/export-html.ts'

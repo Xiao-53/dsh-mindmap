@@ -14,7 +14,7 @@ for (const [k, v] of [['window', bootDom.window], ['document', bootDom.window.do
   bootOriginals.set(k, Object.getOwnPropertyDescriptor(globalThis, k))
   Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true })
 }
-const { AtlasPane, ReadingPane, RenderNote, Icon, createOfflineHtml, NeighborPills, computeViewNeighbors, classifyEdgeFocus, MapScene, SaveStatus, MapLibrary } = await import(
+const { AtlasPane, ReadingPane, NodeEditor, loadRichNote, Icon, createOfflineHtml, NeighborPills, computeViewNeighbors, classifyEdgeFocus, MapScene, SaveStatus, MapLibrary } = await import(
   pathToFileURL(resolve('node_modules/.cache/dsh-mindmap/ui.mjs')).href
 )
 await import('react-dom/client')
@@ -45,48 +45,262 @@ test('所有 14 个节点 SVG 与 v17 元素一致；离线导出不泄露工作
   assert.equal(document.title, snapshot.map.title)
   const embedded = JSON.parse(document.querySelector('#atlas-data')!.textContent!)
   assert.equal(embedded.notes.quantum, snapshot.notes.quantum)
-  assert.deepEqual(embedded.layout, snapshot.layout)
+  assert.deepEqual(embedded.layout, JSON.parse(layoutBeforeExport))
   assert.ok(!exported.includes('test-only'))
   assert.ok(!exported.includes('src="http'))
 })
 
-test('笔记原始 HTML、脚本、事件及危险协议不执行，合法本地图片经白名单显示，非图片本地链接显示只读提示', () => {
-  const markup = renderToStaticMarkup(
-    createElement(RenderNote, {
-      nodeId: 'a',
-      resources: { 'a:../assets/a.png': 'data:image/png;base64,aGVsbG8=' },
-      markdown:
-        '## 核心理解\n<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n[坏链接](javascript:alert%281%29)\n\n[本地文档](../assets/doc.pdf)\n\n![本地图](../assets/a.png)\n\nE = mc²',
-    }),
-  )
-  assert.ok(!markup.includes('<script'))
-  assert.ok(!markup.includes('<img src="x"'))
-  assert.ok(!markup.includes('href="javascript:'))
-  assert.ok(!markup.includes('data:application/pdf'))
-  assert.ok(markup.includes('<span>本地文档</span>（仅支持网络链接与本地图片）'))
-  assert.ok(markup.includes('&lt;script&gt;'))
-  assert.ok(markup.includes('data:image/png;base64'))
-  assert.ok(markup.includes('E = mc²'))
+test('生产路径 loadRichNote 与 NodeEditor 阻止原始 HTML、脚本、事件、危险协议及恶意 SVG 载荷', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://atlas.test' })
+  const originals = new Map<string, PropertyDescriptor | undefined>()
+  for (const [k, v] of [
+    ['window', dom.window],
+    ['document', dom.window.document],
+    ['Element', dom.window.Element],
+    ['HTMLElement', dom.window.HTMLElement],
+    ['HTMLOListElement', dom.window.HTMLOListElement],
+    ['Node', dom.window.Node],
+    ['NodeFilter', dom.window.NodeFilter],
+    ['IS_REACT_ACT_ENVIRONMENT', true],
+  ] as const) {
+    originals.set(k, Object.getOwnPropertyDescriptor(globalThis, k))
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value: v })
+  }
+
+  const xssMarkdown = [
+    '## 核心理解',
+    '<script>alert(1)</script>',
+    '',
+    '<img src=x onerror=alert(1)>',
+    '',
+    '<svg onload="alert(1)"><script>alert(2)</script></svg>',
+    '',
+    '[坏链接](javascript:alert%281%29)',
+    '',
+    '[大小写坏链接](JaVaScRiPt:alert(1))',
+    '',
+    '[本地文档](../assets/doc.pdf)',
+    '',
+    '![本地图](../assets/a.png)',
+    '',
+    '![坏资源图](../assets/bad.svg)',
+    '',
+    '```dsh-svg id="evil-svg" title="恶意 SVG"',
+    '<svg viewBox="0 0 100 100" onload="alert(1)">',
+    '  <script>alert(3)</script>',
+    '  <foreignObject><iframe src="https://evil.example"></iframe></foreignObject>',
+    '  <rect x="0" y="0" width="10" height="10" onclick="alert(4)"/>',
+    '</svg>',
+    '```',
+    '',
+    'E = mc²',
+  ].join('\n')
+
+  const resources = {
+    'a:../assets/a.png': 'data:image/png;base64,aGVsbG8=',
+    'a:../assets/doc.pdf': 'data:application/pdf;base64,JVBERi0=',
+    'a:../assets/bad.svg': 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+  }
+
+  // 1) 直接验证生产 loadRichNote
+  const richHost = dom.window.document.createElement('div')
+  const loaded = loadRichNote(richHost, xssMarkdown, (href: string) => resources[`a:${href}` as keyof typeof resources])
+  assert.equal(richHost.querySelectorAll('script, iframe, foreignObject, object, embed').length, 0)
+  assert.equal(richHost.querySelectorAll('[onerror], [onload], [onclick]').length, 0)
+  assert.equal(richHost.querySelectorAll('a[href^="javascript:"], a[href^="data:"]').length, 0)
+  assert.equal(richHost.querySelectorAll('a').length, 0, '本地非网络链接不得生成可点击 <a>')
+  assert.ok(richHost.textContent?.includes('<script>alert(1)</script>'), '原始脚本标签应按纯文本转义保留')
+  assert.ok(richHost.textContent?.includes('本地文档'))
+  assert.equal(richHost.querySelectorAll('img').length, 1, '仅白名单光栅图片可渲染为 <img>')
+  assert.ok(richHost.querySelector('img')?.getAttribute('src')?.startsWith('data:image/png;base64,'))
+  assert.equal(loaded.plots.length, 1)
+  assert.ok(loaded.plots[0].token.error, '恶意 dsh-svg 必须被白名单净化器拒绝')
+  assert.equal(loaded.plots[0].token.artifact, undefined)
+
+  // 2) 验证真实 NodeEditor 挂载与 Portal 渲染（不含任何死代码路径）
+  const { createRoot } = await import('react-dom/client')
+  const container = dom.window.document.querySelector('#root')!
+  const root = createRoot(container)
+  const snapshot: any = {
+    map: {
+      schemaVersion: 1,
+      id: 'map-xss',
+      title: '安全测试',
+      rootViewId: 'v1',
+      nodes: [{ id: 'a', title: '节点 A', summary: '摘要', category: 'blue', icon: 'book', notePath: 'notes/a.md' }],
+      views: [{ id: 'v1', title: '总览', groups: [], occurrences: [{ nodeId: 'a' }], relationIds: [] }],
+      relations: [],
+    },
+    notes: { a: xssMarkdown },
+    resources,
+    files: [],
+    workspaceKey: 'ws',
+    fingerprint: 'fp',
+    writable: true,
+  }
+  try {
+    await act(async () => {
+      root.render(createElement(NodeEditor, {
+        node: snapshot.map.nodes[0],
+        snapshot,
+        editing: false,
+        viewport: { current: undefined },
+      }))
+    })
+    assert.equal(container.querySelectorAll('script, iframe, foreignObject, object, embed').length, 0)
+    assert.equal(container.querySelectorAll('[onerror], [onload], [onclick]').length, 0)
+    assert.equal(container.querySelectorAll('a[href^="javascript:"], a[href^="data:"]').length, 0)
+    assert.equal(container.querySelectorAll('svg').length, 0, '被拒绝的恶意 SVG 不得进入 DOM')
+    const invalidFig = container.querySelector('figure.note-plot.note-plot-invalid')
+    assert.ok(invalidFig, '恶意 SVG 应安全降级为错误图块卡片')
+    assert.ok(invalidFig.querySelector('code')?.textContent?.includes('<script>alert(3)</script>'))
+    assert.ok(container.textContent?.includes('E = mc²'))
+  } finally {
+    await act(async () => root.unmount())
+    for (const [k, orig] of originals) {
+      if (orig) Object.defineProperty(globalThis, k, orig)
+      else Reflect.deleteProperty(globalThis, k)
+    }
+    dom.window.close()
+  }
 })
 
-test('原生 SVG NotePlot 正确渲染 function/bar/line/area/scatter/pie/donut 且不依赖 JSXGraph', () => {
-  const blocks = [
+test('生产 NodeEditor + NoteVisual 统一渲染 7 类数据图与多行 dsh-svg（语义 CSS 变量、ID 隔离与右键引用）', async () => {
+  const dom = new JSDOM('<!doctype html><div id="root" class="dsh-atlas"></div>', { url: 'https://atlas.test' })
+  const originals = new Map<string, PropertyDescriptor | undefined>()
+  for (const [k, v] of [
+    ['window', dom.window],
+    ['document', dom.window.document],
+    ['Element', dom.window.Element],
+    ['HTMLElement', dom.window.HTMLElement],
+    ['HTMLOListElement', dom.window.HTMLOListElement],
+    ['Node', dom.window.Node],
+    ['NodeFilter', dom.window.NodeFilter],
+    ['IS_REACT_ACT_ENVIRONMENT', true],
+  ] as const) {
+    originals.set(k, Object.getOwnPropertyDescriptor(globalThis, k))
+    Object.defineProperty(globalThis, k, { configurable: true, writable: true, value: v })
+  }
+
+  const plotBlocks = [
     { version: 1, id: 'f1', kind: 'function', title: '二次函数', series: [{ expression: 'x^2' }] },
     { version: 1, id: 'b1', kind: 'bar', categories: ['甲', '乙'], series: [{ label: '数量', values: [3, 7] }] },
+    { version: 1, id: 'l1', kind: 'line', categories: ['T1', 'T2'], series: [{ label: '延迟', values: [12, 8] }] },
     { version: 1, id: 'a1', kind: 'area', categories: ['Q1', 'Q2', 'Q3'], series: [{ label: '趋势', values: [2, 6, 4] }] },
     { version: 1, id: 's1', kind: 'scatter', xLabel: 'X', yLabel: 'Y', series: [{ label: '采样', points: [[1, 2], [3, 5]] }] },
+    { version: 1, id: 'p1', kind: 'pie', title: '构成', items: [{ label: 'A', value: 40 }, { label: 'B', value: 60 }] },
     { version: 1, id: 'd1', kind: 'donut', title: '结构占比', unit: '%', items: [{ label: '核心', value: 75 }, { label: '辅助', value: 25 }] },
   ]
-  const markdown = blocks.map(block => '```dsh-plot\n' + JSON.stringify(block) + '\n```').join('\n\n')
-  const markup = renderToStaticMarkup(createElement(RenderNote, { nodeId: 'n1', resources: {}, markdown }))
-  const doc = new JSDOM(markup).window.document
-  assert.equal(doc.querySelectorAll('figure.note-plot').length, blocks.length)
-  assert.equal(doc.querySelectorAll('figure.note-plot svg.note-plot-svg').length, blocks.length)
-  assert.ok(doc.querySelector('[data-note-plot="f1"] path'))
-  assert.ok(doc.querySelector('[data-note-plot="b1"] path'))
-  assert.ok(doc.querySelector('[data-note-plot="a1"] linearGradient'))
-  assert.ok(doc.querySelector('[data-note-plot="s1"] circle'))
-  assert.ok(doc.querySelector('[data-note-plot="d1"]')?.textContent?.includes('75.0%'))
+  const svgBlock1 = [
+    '```dsh-svg id="pipe-1" title="流水线一"',
+    '<svg viewBox="0 0 320 90">',
+    '  <defs>',
+    '    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">',
+    '      <path d="M0 1 L10 5 L0 9 Z" fill="var(--atlas-subtle)"/>',
+    '    </marker>',
+    '  </defs>',
+    '',
+    '  <rect x="10" y="20" width="90" height="40" rx="6" fill="var(--atlas-accent-soft)" stroke="var(--atlas-accent)"/>',
+    '  <line x1="100" y1="40" x2="170" y2="40" stroke="var(--atlas-ink)" marker-end="url(#arrow)"/>',
+    '  <text x="55" y="44" text-anchor="middle" fill="var(--atlas-ink)">输入</text>',
+    '</svg>',
+    '```',
+  ].join('\n')
+  const svgBlock2 = [
+    '```dsh-svg id="pipe-2" title="流水线二"',
+    '<svg viewBox="0 0 320 90">',
+    '  <defs>',
+    '    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">',
+    '      <path d="M0 1 L10 5 L0 9 Z" fill="var(--atlas-ok)"/>',
+    '    </marker>',
+    '  </defs>',
+    '',
+    '  <line x1="10" y1="40" x2="120" y2="40" stroke="var(--atlas-ok)" marker-end="url(#arrow)"/>',
+    '</svg>',
+    '```',
+  ].join('\n')
+
+  const markdown = [
+    ...plotBlocks.map(block => '```dsh-plot\n' + JSON.stringify(block) + '\n```'),
+    svgBlock1,
+    svgBlock2,
+  ].join('\n\n')
+
+  const { createRoot } = await import('react-dom/client')
+  const container = dom.window.document.querySelector('#root')!
+  const root = createRoot(container)
+  const referenced: any[] = []
+  const snapshot: any = {
+    map: {
+      schemaVersion: 1,
+      id: 'map-vis',
+      title: '视觉测试',
+      rootViewId: 'v1',
+      nodes: [{ id: 'n1', title: '视觉节点', summary: '摘要', category: 'blue', icon: 'book', notePath: 'notes/n1.md' }],
+      views: [{ id: 'v1', title: '总览', groups: [], occurrences: [{ nodeId: 'n1' }], relationIds: [] }],
+      relations: [],
+    },
+    notes: { n1: markdown },
+    resources: {},
+    files: [],
+    workspaceKey: 'ws',
+    fingerprint: 'fp',
+    writable: true,
+  }
+  try {
+    await act(async () => {
+      root.render(createElement(NodeEditor, {
+        node: snapshot.map.nodes[0],
+        snapshot,
+        editing: false,
+        viewport: { current: undefined },
+        onPlotReference: (artifact: any) => referenced.push(artifact),
+      }))
+    })
+
+    assert.equal(container.querySelectorAll('figure.note-plot').length, plotBlocks.length + 2)
+    assert.equal(container.querySelectorAll('figure.note-plot svg.note-plot-svg').length, plotBlocks.length + 2)
+    assert.ok(container.querySelector('[data-note-plot="f1"] path')?.getAttribute('stroke')?.includes('var(--atlas-series-1)'))
+    assert.ok(container.querySelector('[data-note-plot="b1"] path'))
+    assert.ok(container.querySelector('[data-note-plot="l1"] path'))
+    assert.ok(container.querySelector('[data-note-plot="a1"] linearGradient'))
+    assert.ok(container.querySelector('[data-note-plot="s1"] circle'))
+    assert.ok(container.querySelector('[data-note-plot="p1"] path'))
+    assert.ok(container.querySelector('[data-note-plot="d1"]')?.textContent?.includes('75.0%'))
+
+    // 验证两张同页 dsh-svg 内部同名 #arrow 互不冲突且 marker-end 精确指向自身前缀
+    const fig1 = container.querySelector<HTMLElement>('[data-note-plot="pipe-1"]')!
+    const fig2 = container.querySelector<HTMLElement>('[data-note-plot="pipe-2"]')!
+    assert.equal(fig1.dataset.visualKind, 'svg')
+    assert.equal(fig2.dataset.visualKind, 'svg')
+    const id1 = fig1.querySelector('marker')!.getAttribute('id')!
+    const id2 = fig2.querySelector('marker')!.getAttribute('id')!
+    assert.ok(id1.startsWith('dshv-') && id1.endsWith('-arrow'))
+    assert.ok(id2.startsWith('dshv-') && id2.endsWith('-arrow'))
+    assert.notEqual(id1, id2, '同页多张 SVG 内部 ID 必须带独立命名空间前缀')
+    assert.equal(fig1.querySelector('line')!.getAttribute('marker-end'), `url(#${id1})`)
+    assert.equal(fig2.querySelector('line')!.getAttribute('marker-end'), `url(#${id2})`)
+
+    // 验证 dsh-svg 右键引用走统一 SafeThemedSvgArtifact seam
+    await act(async () => {
+      fig1.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    })
+    const refBtn = fig1.querySelector<HTMLButtonElement>('.note-plot-menu button')
+    assert.ok(refBtn)
+    await act(async () => { refBtn.click() })
+    assert.equal(referenced.length, 1)
+    assert.equal(referenced[0].id, 'pipe-1')
+    assert.equal(referenced[0].kind, 'svg')
+    assert.equal(referenced[0].title, '流水线一')
+    assert.ok(referenced[0].plainText.includes('输入'))
+  } finally {
+    await act(async () => root.unmount())
+    for (const [k, orig] of originals) {
+      if (orig) Object.defineProperty(globalThis, k, orig)
+      else Reflect.deleteProperty(globalThis, k)
+    }
+    dom.window.close()
+  }
 })
 test('空选区不会沿用历史目标，选区限制在详情内，公式字符与上下文完整', () => {
   const dom = new JSDOM(
@@ -722,9 +936,9 @@ test('014 MapScene 单击选中挂载高亮光晕、悬停不提层，水平短�
     assert.equal(container.querySelector('.edges-focus'), null)
     assert.equal(container.querySelector('.edge-focus-halo'), null)
 
-    // 91px 水平短边胶囊渲染自适应内联 maxWidth（91 - 18 = 73px）
+    // 91px 水平短边胶囊渲染自适应内联 maxWidth（扣除右侧箭头与端口净空后 91 - 26 = 65px）
     const pill = container.querySelector<HTMLElement>('.edge-labels .edge-pill[data-relation="ab"]')!
-    assert.equal(pill.style.maxWidth, '73px')
+    assert.equal(pill.style.maxWidth, '65px')
 
     // 单击选中节点后，.edges-focus 挂载 .edge-focus-halo 且位于主连线路径之前
     await act(async () => {
@@ -962,7 +1176,7 @@ test('详情面板 100ms 防抖、滑入滑出动效、100ms 内双击取消打�
   class Observer {
     callback: (entries: unknown[]) => void
     constructor(callback: (entries: unknown[]) => void) { this.callback = callback }
-    observe() { this.callback([{ contentRect: { width: 900, height: 600 } }]) }
+    observe() { this.callback([{ contentRect: { width: 640, height: 600 } }]) }
     disconnect() {}
   }
   const replacements: Record<string, unknown> = {
@@ -990,7 +1204,7 @@ test('详情面板 100ms 防抖、滑入滑出动效、100ms 内双击取消打�
   }
   Object.defineProperty(dom.window, 'matchMedia', { value: () => ({ matches: false }) })
   Object.defineProperty(dom.window.HTMLElement.prototype, 'getBoundingClientRect', {
-    value: () => ({ width: 900, height: 600, x: 0, y: 0, top: 0, left: 0, bottom: 600, right: 900 }),
+    value: () => ({ width: 640, height: 600, x: 0, y: 0, top: 0, left: 0, bottom: 600, right: 640 }),
   })
   for (const name of ['setPointerCapture', 'releasePointerCapture']) {
     Object.defineProperty(dom.window.HTMLElement.prototype, name, { value: () => {} })
@@ -1083,7 +1297,6 @@ test('详情面板 100ms 防抖、滑入滑出动效、100ms 内双击取消打�
 })
 
 test('全部导图管理页采用类文件管理器交互：单击选中、再单击重命名、双击打开', async () => {
-  const { MapLibrary } = await import('../../src/client/components/MapLibrary.tsx')
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/' })
   const originals = new Map<string, PropertyDescriptor | undefined>()
   for (const [key, value] of [

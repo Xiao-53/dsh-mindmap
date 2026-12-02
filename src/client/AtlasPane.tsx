@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReferenceInsert, TokenSpan } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
-import { plotText } from '../shared/note-plot.ts'
 import { sameWorkspaceKey } from '../shared/workspace-path.ts'
 import { MapHeader } from './components/MapHeader.tsx'
 import { MapLibrary } from './components/MapLibrary.tsx'
@@ -664,8 +663,8 @@ export function ReadingPane(props: ReadingPaneProps) {
               onClose={() => { runInMapAction(nav.closeNote) }}
               onFinishEdit={finish => { runInMapAction(finish) }}
               onInsert={props.offline ? undefined : selection => nav.insert(selection)}
-              onPlotReference={props.offline ? undefined : plot =>
-                nav.insert({ text: plotText(plot), before: '', after: '' }, inspectorNode.id, 'plot', plot)}
+              onPlotReference={props.offline ? undefined : visual =>
+                nav.insert({ text: visual.plainText, before: '', after: '' }, inspectorNode.id, 'plot', visual)}
               onPositionReference={props.offline ? undefined : (anchor, text) =>
                 nav.insert({ text, before: '', after: '' }, inspectorNode.id, 'note-position', undefined, anchor)}
               offline={props.offline}

@@ -7,6 +7,26 @@
   --line: #e5dfd2;
   --shadow:
     0 14px 42px rgba(77, 59, 35, 0.06), 0 2px 8px rgba(65, 52, 33, 0.035);
+  /* 统一视觉与图表语义变量（供 7 类数据图与通用 dsh-svg 共享，自动适配亮/暗与离线导出） */
+  --atlas-ink: #3a342c;
+  --atlas-muted: #766c5f;
+  --atlas-subtle: #9a8f7f;
+  --atlas-surface: #fcfaf4;
+  --atlas-surface-alt: #f3ede1;
+  --atlas-border: #e6dfd1;
+  --atlas-grid: #e7e0d3;
+  --atlas-band: rgba(90, 74, 52, 0.045);
+  --atlas-accent: #557b97;
+  --atlas-accent-soft: #e4edf2;
+  --atlas-ok: #5d876f;
+  --atlas-warn: #b38b4d;
+  --atlas-danger: #b56b4d;
+  --atlas-series-1: #557b97;
+  --atlas-series-2: #b56b4d;
+  --atlas-series-3: #5d876f;
+  --atlas-series-4: #8e7396;
+  --atlas-series-5: #b38b4d;
+  --atlas-series-6: #6b858e;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1237,19 +1257,21 @@
   min-width: 0;
   margin: 12px 0;
   padding: 11px 12px 10px;
-  border: 1px solid #e6dfd1;
+  border: 1px solid var(--atlas-border);
   border-radius: 12px;
-  background: #fcfaf4;
-  color: #3a342c;
+  background: var(--atlas-surface);
+  color: var(--atlas-ink);
   overflow-wrap: anywhere;
 }
 .dsh-atlas .note-plot:focus-visible {
-  outline: 2px solid #a96649;
+  outline: 2px solid var(--atlas-danger);
   outline-offset: 2px;
 }
-.dsh-atlas .note-plot figcaption { font-weight: 660; font-size: 13px; color: #3d362e; }
+.dsh-atlas .note-plot figcaption { font-weight: 660; font-size: 13px; color: var(--atlas-ink); }
 .dsh-atlas .note-plot-surface { position: relative; margin-top: 6px; user-select: none; }
+.dsh-atlas .note-visual-svg-surface { overflow: hidden; border-radius: 8px; }
 .dsh-atlas .note-plot-svg { display: block; width: 100%; height: auto; overflow: visible; }
+.dsh-atlas .note-visual-svg { overflow: hidden; }
 .dsh-atlas .note-plot-svg-pie { max-width: 260px; margin: 0 auto; }
 .dsh-atlas .note-plot-tick, .dsh-atlas .note-plot-donut-main { font-variant-numeric: tabular-nums; }
 .dsh-atlas .note-plot-tooltip {

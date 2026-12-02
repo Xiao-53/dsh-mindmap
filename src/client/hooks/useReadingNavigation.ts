@@ -5,8 +5,8 @@ import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
 import type { Heights } from '../../shared/layout.ts'
 import { nodeHeight } from '../../shared/layout.ts'
 import type { MapLayout, MapSnapshot } from '../../shared/map-types.ts'
-import { notePlots } from '../../shared/note-markdown.ts'
-import { plotContent, type PlotData } from '../../shared/note-plot.ts'
+import { noteVisuals } from '../../shared/note-markdown.ts'
+import type { SafeThemedSvgArtifact } from '../../shared/note-visual.ts'
 import type { NoteAnchor } from '../../shared/note-position.ts'
 import { sameWorkspaceKey } from '../../shared/workspace-path.ts'
 import type { EditSession } from '../edit-session.ts'
@@ -472,7 +472,7 @@ export function useReadingNavigation({
     selected: SelectionSnapshot,
     nodeId = latestRef.current.reading?.selectedNodeId,
     kind: 'node' | 'selection' | 'plot' | 'note-position' = 'selection',
-    plot?: PlotData,
+    visual?: SafeThemedSvgArtifact,
     anchor?: NoteAnchor,
   ) => {
     const snapshot = latestRef.current.snapshot
@@ -481,14 +481,14 @@ export function useReadingNavigation({
     const saved = kind === 'plot' || kind === 'note-position' ? editor.current?.baseline ?? snapshot : snapshot
     const node = saved.map.nodes.find(n => n.id === nodeId)
     if (!node || (anchor && (anchor.mapId !== saved.map.id || anchor.nodeId !== nodeId))) return
-    const content = plot && plotContent(plot)
+    const content = visual?.canonicalContent
     if (kind === 'plot') {
-      const actual = notePlots(saved.notes[nodeId] ?? '').find(token => token.data?.id === plot?.id)
+      const actual = noteVisuals(saved.notes[nodeId] ?? '').find(token => token.artifact?.id === visual?.id)
       if (
         saved.map.id !== snapshot.map.id ||
         !sameWorkspaceKey(saved.workspaceKey, snapshot.workspaceKey) ||
-        !actual?.data ||
-        plotContent(actual.data) !== content
+        !actual?.artifact ||
+        actual.artifact.canonicalContent !== content
       ) {
         notify('已保存的笔记中找不到此图块，请重新打开笔记后再引用。')
         return
@@ -507,7 +507,7 @@ export function useReadingNavigation({
       nodeTitle: node.title,
       sessionId,
       workspaceKey: saved.workspaceKey,
-      ...(plot && { plotId: plot.id, plotContent: content }),
+      ...(visual && { plotId: visual.id, plotContent: content }),
       ...(anchor && { anchor }),
       resourceAddress: safeFileAddress(sessionId, `dsh-knowledge-maps/${saved.map.id}/map.json`),
     }

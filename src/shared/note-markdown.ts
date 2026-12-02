@@ -1,6 +1,7 @@
 import { Marked, walkTokens } from 'marked'
 import type { Token, Tokens, TokenizerExtension } from 'marked'
-import { isPlot, parsePlotData, type PlotToken } from './note-plot.ts'
+import { compileVisualBlock, isVisual, type NoteVisualToken, type PlotToken } from './note-visual.ts'
+import { hasVisualFence, matchVisualFenceAt } from './visual-fence.ts'
 
 export type FormulaToken = {
   type: 'formulaInline' | 'formulaBlock'
@@ -83,53 +84,55 @@ const inline: TokenizerExtension = {
 }
 const sourceOffsets = new WeakMap<object, {
   source: string
+  normalized: string
   length: number
   originalOffset: (offset: number) => number
 }>()
-const plotBlock: TokenizerExtension = {
+function lineNumberAt(normalized: string, offset: number): number {
+  let line = 1
+  for (let i = 0; i < offset && i < normalized.length; i++) {
+    if (normalized.charCodeAt(i) === 10) line++
+  }
+  return line
+}
+const visualBlock: TokenizerExtension = {
   name: 'notePlot',
   level: 'block',
   tokenizer(src, tokens) {
     // Marked 给列表与引用正文使用各自的 token 数组。
     if (tokens !== this.lexer.tokens) return
-    const opening = /^ {0,3}(\x60{3,})dsh-plot[ \t]*(?:\n|$)/.exec(src)
     const input = sourceOffsets.get(this.lexer)
-    if (!opening || !input) return
-    const begin = opening[0].length
-    let end = begin
-    let closing = begin - Number(opening[0].endsWith('\n'))
-    let closed = false
-    for (let cursor = begin; cursor < src.length;) {
-      const next = src.indexOf('\n', cursor)
-      end = next === -1 ? src.length : next
-      const line = src.slice(cursor, end)
-      const ticks = /^ {0,3}(\x60{3,})[ \t]*$/.exec(line)
-      if (ticks && ticks[1].length >= opening[1].length) {
-        closing = cursor
-        closed = true
-        break
-      }
-      if (!line.trim() || /^ {0,3}(?:\x60{3,}|~{3,})/.test(line)) {
-        end = closing
-        break
-      }
-      closing = end
-      cursor = end + 1
-    }
-    // Tokenize a missing closer locally so it cannot consume the following note.
-    end = closed ? end : closing
+    if (!input) return
+    const fence = matchVisualFenceAt(src, 0)
+    if (!fence) return
     const offset = input.length - src.length
     const start = input.originalOffset(offset)
-    const finish = input.originalOffset(offset + end)
-    const token: PlotToken = {
-      type: 'notePlot', raw: src.slice(0, end), source: input.source.slice(start, finish),
-      start, end: finish,
-      ...(closed ? parsePlotData(src.slice(begin, closing)) : { error: '图块缺少结束围栏' }),
+    const finish = input.originalOffset(offset + fence.endOffset)
+    const startLine = lineNumberAt(input.normalized, offset)
+    const endLine = startLine + (fence.endLine - fence.startLine)
+    const compiled = compileVisualBlock({
+      ...fence,
+      startLine,
+      endLine,
+      startOffset: start,
+      endOffset: finish,
+      source: input.source.slice(start, finish),
+    })
+    const token: NoteVisualToken = {
+      type: 'notePlot',
+      visualKind: fence.kind,
+      raw: src.slice(0, fence.endOffset),
+      source: input.source.slice(start, finish),
+      start,
+      end: finish,
+      startLine,
+      endLine,
+      ...compiled,
     }
     return token
   },
 }
-const markdown = new Marked({ gfm: true, breaks: true, extensions: [block, inline, plotBlock] })
+const markdown = new Marked({ gfm: true, breaks: true, extensions: [block, inline, visualBlock] })
 const plainMarkdown = new Marked({ gfm: true, breaks: true })
 
 function createOriginalOffset(source: string) {
@@ -187,35 +190,42 @@ export function inlineFormulaSpans(source: string): { start: number; end: number
 }
 
 export function lexNote(source: string) {
-  if (!source.includes('dsh-plot') && !source.includes('$') && !source.includes('\\(') && !source.includes('\\[')) return plainMarkdown.lexer(source)
-  if (!source.includes('dsh-plot')) return markdown.lexer(source)
+  const visual = hasVisualFence(source)
+  if (!visual && !source.includes('$') && !source.includes('\\(') && !source.includes('\\[')) return plainMarkdown.lexer(source)
+  if (!visual) return markdown.lexer(source)
   const lexer = new markdown.Lexer(markdown.defaults)
+  const normalized = source.replace(/\r\n?/g, '\n')
   const originalOffset = createOriginalOffset(source)
   sourceOffsets.set(lexer, {
     source,
-    length: source.length - [...source.matchAll(/\r\n/g)].length,
+    normalized,
+    length: normalized.length,
     originalOffset,
   })
   const tokens = lexer.lex(source)
-  const plots = tokens.filter(isPlot)
+  const visuals = tokens.filter(isVisual)
   const ids = new Set<string>()
   const duplicates = new Set<string>()
-  for (const { id } of plots) if (id) {
+  for (const { id } of visuals) if (id) {
     if (ids.has(id)) duplicates.add(id)
     ids.add(id)
   }
-  for (const token of plots) if (token.id && duplicates.has(token.id)) {
+  for (const token of visuals) if (token.id && duplicates.has(token.id)) {
     token.error = '图块 ID 重复'
+    token.diagnostics = [{ code: 'duplicate_visual_id', message: '图块 ID 重复', line: token.startLine }]
+    delete token.artifact
     delete token.data
     delete token.expressions
   }
   return tokens
 }
-export const notePlots = (source: string) => source.includes('dsh-plot') ? lexNote(source).filter(isPlot) : []
-export function sameNotePlots(before: string, after: string, previous = notePlots(before), next = notePlots(after)): boolean {
+export const noteVisuals = (source: string): NoteVisualToken[] => hasVisualFence(source) ? lexNote(source).filter(isVisual) : []
+export const notePlots = noteVisuals
+export function sameNoteVisuals(before: string, after: string, previous = noteVisuals(before), next = noteVisuals(after)): boolean {
   if (before === after) return true
-  return previous.length === next.length && previous.every((plot, i) => plot.source === next[i].source)
+  return previous.length === next.length && previous.every((visual, i) => visual.source === next[i].source)
 }
+export const sameNotePlots = sameNoteVisuals
 export const isFormula = (token: {type: string}): token is FormulaToken =>
   token.type === 'formulaInline' || token.type === 'formulaBlock'
 
@@ -333,7 +343,7 @@ export function notePreviewSpans(source: string, tokens = lexNote(source), index
   function scan(items: Token[]) {
     for (const token of items) {
       const range = indexed.positions.get(token)
-      if (isPlot(token)) {
+      if (isVisual(token)) {
         if (token.end > token.start && source.slice(token.start, token.end) === token.source)
           spans.push({ start: token.start, end: token.end, token })
         continue
@@ -406,13 +416,13 @@ export function moveNoteImage(markdown: string, start: number, end: number, dest
     return moved
 }
 
-export function changeNotePlot(markdown: string, id: string, destination?: number) {
+export function changeNoteVisual(markdown: string, id: string, destination?: number) {
   const { blocks } = noteBlocks(markdown)
-  const plot = blocks.find(({ token }) => isPlot(token) && token.data?.id === id)
-  if (!plot || !isPlot(plot.token)) return
-  const { start, end, source } = plot.token
+  const visual = blocks.find(({ token }) => isVisual(token) && token.artifact?.id === id)
+  if (!visual || !isVisual(visual.token)) return
+  const { start, end, source } = visual.token
   const rest = markdown.slice(0, start) + markdown.slice(end)
-  const expected = blocks.filter(block => block !== plot)
+  const expected = blocks.filter(block => block !== visual)
   let result = rest
   if (destination !== undefined) {
     if (destination !== 0 && destination !== markdown.length &&
@@ -420,8 +430,8 @@ export function changeNotePlot(markdown: string, id: string, destination?: numbe
     if (destination >= start && destination <= end) return
     const index = expected.findIndex(block => block.start >= destination)
     const order = index === -1 ? expected.length : index
-    if (order === blocks.indexOf(plot)) return
-    expected.splice(order, 0, plot)
+    if (order === blocks.indexOf(visual)) return
+    expected.splice(order, 0, visual)
     result = insertNoteBlock(rest, destination > end ? destination - (end - start) : destination, source).markdown
   }
   const next = noteBlocks(result).blocks
@@ -431,17 +441,19 @@ export function changeNotePlot(markdown: string, id: string, destination?: numbe
   })) return
   return result
 }
+export const changeNotePlot = changeNoteVisual
 
-export function manualPlotDelta(before: string, after: string) {
-  const previous = notePlots(before), next = notePlots(after)
-  const invalid = (items: PlotToken[]) => items.filter(plot => !plot.data).map(plot => plot.source)
+export function manualVisualDelta(before: string, after: string) {
+  const previous = noteVisuals(before), next = noteVisuals(after)
+  const invalid = (items: PlotToken[]) => items.filter(visual => !visual.artifact).map(visual => visual.source)
   const oldInvalid = invalid(previous), newInvalid = invalid(next)
   if (oldInvalid.length !== newInvalid.length || oldInvalid.some((source, index) => source !== newInvalid[index])) return
-  const prior = new Map(previous.flatMap(plot => plot.data ? [[plot.data.id, plot.source] as const] : []))
-  const current = new Map(next.flatMap(plot => plot.data ? [[plot.data.id, plot.source] as const] : []))
+  const prior = new Map(previous.flatMap(visual => visual.artifact ? [[visual.artifact.id, visual.source] as const] : []))
+  const current = new Map(next.flatMap(visual => visual.artifact ? [[visual.artifact.id, visual.source] as const] : []))
   for (const [id, source] of current) if (prior.has(id) && prior.get(id) !== source) return
   return {
     removed: [...prior].filter(([id]) => !current.has(id)),
     restored: [...current].filter(([id]) => !prior.has(id)),
   }
 }
+export const manualPlotDelta = manualVisualDelta

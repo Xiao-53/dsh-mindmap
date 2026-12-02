@@ -9,55 +9,50 @@ import type {
   Relation,
 } from './map-types.ts'
 import {
-  HEAD_ON_ENTER_DEPTH,
-  MAX_ARCH_HANDLE,
-  MAX_BEZIER_HANDLE,
-  MIN_STRAIGHT_SPAN,
-  OUTER_SPAN_MARGIN,
-  PORT_INSET_X,
-  PORT_INSET_Y,
-  SINGLE_SIDE_TOP_OFFSET,
-  STRAIGHT_DEADZONE,
+  evaluateProxyEdge,
+  segmentHitsInsetRect,
+  segmentsProperlyCross,
+  type ProxyEdgeSample,
+  type Rect,
 } from './edge-routing.ts'
 
 export type Heights = Record<string, number>
 
+/** 卡片默认几何尺寸（单源导出，供排版求解器与客户端视图共用）。 */
 export const CARD_WIDTH = 236
-export const COL_STEP = 327
-export const ROW_GAP = 32
-export const GROUP_PAD_X = 24
-export const GROUP_PAD_TOP = 62
-export const GROUP_PAD_BOTTOM = 24
-export const MIN_ROW_CARD_GAP = 60
-export const MIN_ROW_STEP = CARD_WIDTH + MIN_ROW_CARD_GAP
-export const DEPENDENCY_WEIGHT = 1.0
-export const SUPPLEMENT_WEIGHT = 0.6
-export const SNAP_STRAIGHT_THRESHOLD = 48
+export const DEFAULT_CARD_HEIGHT = 130
 
-// 014 全局实高评分、回路牵引与局部整理常量
-export const OUTER_FEEDBACK_BONUS = -75
-export const INTRA_SCC_COHESION_WEIGHT = 18
-export const BOUNDARY_PROXIMITY_WEIGHT = 14
-export const PIERCE_INNER_VERT_PENALTY = 750
-export const PIERCE_HORIZ_PENALTY = 620
-export const PIERCE_DIAG_PENALTY = 520
-export const LEGAL_OUTER_ARCH_PENALTY = 115
-export const STRAIGHT_PROXY_BONUS = -42
-export const PROXY_CROSS_PENALTY = 260
-export const SAME_COL_VERT_OVERLAP_PENALTY = 800
-export const SAME_ROW_HORIZ_OVERLAP_PENALTY = 600
-export const SAME_SIDE_ARCH_OVERLAP_PENALTY = 140
-export const OUT_OF_GROUP_PENALTY = 420
-export const PINNED_OVERLAP_PENALTY = 5000
-export const DIRTY_BBOX_EXPAND = 24
+const COL_STEP = 327
+const ROW_GAP = 32
+const GROUP_PAD_X = 24
+const GROUP_PAD_TOP = 62
+const GROUP_PAD_BOTTOM = 24
+const DEPENDENCY_WEIGHT = 1.0
+const SUPPLEMENT_WEIGHT = 0.6
+const SNAP_STRAIGHT_THRESHOLD = 48
+
+// 014 全局实高评分、回路牵引与局部整理常量（内部求解权重）
+const OUTER_FEEDBACK_BONUS = -75
+const INTRA_SCC_COHESION_WEIGHT = 18
+const BOUNDARY_PROXIMITY_WEIGHT = 14
+const PIERCE_INNER_VERT_PENALTY = 750
+const PIERCE_HORIZ_PENALTY = 620
+const PIERCE_DIAG_PENALTY = 520
+const LEGAL_OUTER_ARCH_PENALTY = 115
+const STRAIGHT_PROXY_BONUS = -42
+const PROXY_CROSS_PENALTY = 260
+const SAME_COL_VERT_OVERLAP_PENALTY = 800
+const SAME_ROW_HORIZ_OVERLAP_PENALTY = 600
+const SAME_SIDE_ARCH_OVERLAP_PENALTY = 140
+const OUT_OF_GROUP_PENALTY = 420
+const PINNED_OVERLAP_PENALTY = 5000
+const DIRTY_BBOX_EXPAND = 24
 
 const CARD_PIERCE_INSET = 4
-const ARROW_RETRACT = 15
-const DEFAULT_CARD_HEIGHT = 130
 const GRID_GROUP_GAP = 48
 
 /** 跨分组或同视图已定位节点的参考锚点。 */
-export interface AnchorPoint {
+interface AnchorPoint {
   x: number
   y: number
   width: number
@@ -65,7 +60,7 @@ export interface AnchorPoint {
 }
 
 /** 分桶排布的可选上下文：支持跨分组连线距离感知。 */
-export interface BucketPlacementOptions {
+interface BucketPlacementOptions {
   anchors?: ReadonlyMap<string, AnchorPoint>
   allRelations?: readonly Relation[]
 }
@@ -85,18 +80,6 @@ export const nodeHeight = (h: Heights, viewId: string, nodeId: string) =>
 
 const clamp = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(max, value))
-
-interface Point {
-  x: number
-  y: number
-}
-
-interface Rect {
-  x: number
-  y: number
-  width: number
-  height: number
-}
 
 interface IntraEdge {
   from: number
@@ -119,14 +102,7 @@ interface CycleDecomposition {
   intraFeedbackIndices: Set<number>
 }
 
-interface ProxyEdgeGeometry {
-  isStraight: boolean
-  isArch: boolean
-  archSide?: 'left' | 'right' | 'top' | 'bottom'
-  /** [P0, Q0.25, Q0.75, P3] 或直线段三等/四分点折线 */
-  points: [Point, Point, Point, Point]
-  bbox: { x0: number; y0: number; x1: number; y1: number }
-  blockedCards: number
+interface ProxyEdgeGeometry extends ProxyEdgeSample {
   pierceCost: number
   straightBonus: number
   vertColX: number
@@ -451,73 +427,6 @@ function decomposeCyclesWeighted(
   }
 }
 
-// ---------- O(1) 解析几何工具：Liang-Barsky 线段穿卡与 AABB 剪枝交叉检测（T350） ----------
-
-function segmentHitsInsetRect(
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-  rx: number,
-  ry: number,
-  rw: number,
-  rh: number,
-  inset = CARD_PIERCE_INSET,
-): boolean {
-  const ix = rw > inset * 2 ? inset : 0
-  const iy = rh > inset * 2 ? inset : 0
-  const x0 = rx + ix
-  const y0 = ry + iy
-  const x1 = rx + rw - ix
-  const y1 = ry + rh - iy
-  if (Math.max(ax, bx) < x0 || Math.min(ax, bx) > x1 || Math.max(ay, by) < y0 || Math.min(ay, by) > y1) {
-    return false
-  }
-  let t0 = 0
-  let t1 = 1
-  const dx = bx - ax
-  const dy = by - ay
-  const clip = (p: number, q: number): boolean => {
-    if (Math.abs(p) < 1e-12) return q >= 0
-    const r = q / p
-    if (p < 0) {
-      if (r > t1) return false
-      if (r > t0) t0 = r
-    } else {
-      if (r < t0) return false
-      if (r < t1) t1 = r
-    }
-    return true
-  }
-  return clip(-dx, ax - x0) && clip(dx, x1 - ax) && clip(-dy, ay - y0) && clip(dy, y1 - ay) && t0 <= t1
-}
-
-function segmentsProperlyCross(
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-  cx: number,
-  cy: number,
-  dx: number,
-  dy: number,
-): boolean {
-  if (
-    Math.max(ax, bx) < Math.min(cx, dx) ||
-    Math.min(ax, bx) > Math.max(cx, dx) ||
-    Math.max(ay, by) < Math.min(cy, dy) ||
-    Math.min(ay, by) > Math.max(cy, dy)
-  ) {
-    return false
-  }
-  const d1 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
-  const d2 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax)
-  if (d1 * d2 >= -1e-6) return false
-  const d3 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx)
-  const d4 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx)
-  return d3 * d4 < -1e-6
-}
-
 function rectsOverlapWithMargin(a: Rect, b: Rect, margin: number): boolean {
   return (
     a.x < b.x + b.width + margin &&
@@ -527,26 +436,7 @@ function rectsOverlapWithMargin(a: Rect, b: Rect, margin: number): boolean {
   )
 }
 
-// ---------- 闭式四分位曲线代理 evalProxyQ25Q75（T351） ----------
-
-function sideNormalVec(side: 'left' | 'right' | 'top' | 'bottom'): [number, number] {
-  switch (side) {
-    case 'left':
-      return [-1, 0]
-    case 'right':
-      return [1, 0]
-    case 'top':
-      return [0, -1]
-    case 'bottom':
-      return [0, 1]
-  }
-}
-
-function estimatedCrossAxis(r: Rect, horizontal: boolean): number {
-  if (!horizontal) return r.x + r.width / 2
-  const inset = Math.min(r.height / 4, PORT_INSET_Y)
-  return r.y + clamp(SINGLE_SIDE_TOP_OFFSET, inset, r.height - inset)
-}
+// ---------- 基于 EdgeRouting 共享原语的代理边评分（T351） ----------
 
 function evalProxyQ25Q75(
   fromIdx: number,
@@ -555,267 +445,17 @@ function evalProxyQ25Q75(
   rects: readonly Rect[],
   allCount: number,
 ): ProxyEdgeGeometry {
+  const sample = evaluateProxyEdge(fromIdx, toIdx, rects, allCount)
   const rA = rects[fromIdx]
   const rB = rects[toIdx]
-  const axC = rA.x + rA.width / 2
-  const ayC = rA.y + rA.height / 2
-  const bxC = rB.x + rB.width / 2
-  const byC = rB.y + rB.height / 2
-  const cdx = bxC - axC
-  const cdy = byC - ayC
-  const vertical = Math.abs(cdy) > Math.abs(cdx) * 0.55
+  const [p0, q25, q75, p3] = sample.points
 
-  let sourceSide: 'left' | 'right' | 'top' | 'bottom' = vertical
-    ? cdy >= 0
-      ? 'bottom'
-      : 'top'
-    : cdx >= 0
-      ? 'right'
-      : 'left'
-  let targetSide: 'left' | 'right' | 'top' | 'bottom' = vertical
-    ? cdy >= 0
-      ? 'top'
-      : 'bottom'
-    : cdx >= 0
-      ? 'left'
-      : 'right'
-
-  // 1) 与 edge-routing.ts 数学同构的单趟跨度感知直挡拱桥检测
-  let isArch = false
-  let archSide: 'left' | 'right' | 'top' | 'bottom' | undefined
-  let archClearance = 0
-  let blockedCards = 0
-
-  const horizFacing = sourceSide === 'left' || sourceSide === 'right'
-  const aM0 = horizFacing ? rA.x : rA.y
-  const aM1 = horizFacing ? rA.x + rA.width : rA.y + rA.height
-  const aC0 = horizFacing ? rA.y : rA.x
-  const aC1 = horizFacing ? rA.y + rA.height : rA.x + rA.width
-  const bM0 = horizFacing ? rB.x : rB.y
-  const bM1 = horizFacing ? rB.x + rB.width : rB.y + rB.height
-  const bC0 = horizFacing ? rB.y : rB.x
-  const bC1 = horizFacing ? rB.y + rB.height : rB.x + rB.width
-
-  const crossOverlap = Math.min(aC1, bC1) - Math.max(aC0, bC0)
-  const crossDiff = Math.abs((aC0 + aC1) / 2 - (bC0 + bC1) / 2)
-  if (crossOverlap >= 0 || crossDiff <= 0.5 * Math.min(aC1 - aC0, bC1 - bC0)) {
-    const aFirst = aM0 <= bM0
-    const lo = aFirst ? aM1 : bM1
-    const hi = aFirst ? bM0 : aM0
-    if (hi > lo) {
-      const cFirst = estimatedCrossAxis(aFirst ? rA : rB, horizFacing)
-      const cSecond = estimatedCrossAxis(aFirst ? rB : rA, horizFacing)
-      const lineAt = (m: number) => cFirst + ((cSecond - cFirst) * (clamp(m, lo, hi) - lo)) / (hi - lo)
-      const betweenC0: number[] = []
-      const betweenC1: number[] = []
-      let blocked = false
-      for (let k = 0; k < allCount; k++) {
-        if (k === fromIdx || k === toIdx) continue
-        const rk = rects[k]
-        const om0 = horizFacing ? rk.x : rk.y
-        const om1 = horizFacing ? rk.x + rk.width : rk.y + rk.height
-        const center = (om0 + om1) / 2
-        if (center <= lo || center >= hi) continue
-        const oc0 = horizFacing ? rk.y : rk.x
-        const oc1 = horizFacing ? rk.y + rk.height : rk.x + rk.width
-        betweenC0.push(oc0)
-        betweenC1.push(oc1)
-        let depth = 0
-        for (const m of [om0, center, om1]) {
-          const y = lineAt(m)
-          const d = Math.min(y - oc0, oc1 - y)
-          if (d > depth) depth = d
-        }
-        const enter = Math.min(HEAD_ON_ENTER_DEPTH, 0.25 * (oc1 - oc0))
-        if (depth >= enter) {
-          blocked = true
-          blockedCards++
-        }
-      }
-      if (blocked) {
-        const corridorMin = Math.min(aC0, bC0)
-        const corridorMax = Math.max(aC1, bC1)
-        const outerLo = Math.min(aM0, bM0) - OUTER_SPAN_MARGIN
-        const outerHi = Math.max(aM1, bM1) + OUTER_SPAN_MARGIN
-        const sides: readonly ('left' | 'right' | 'top' | 'bottom')[] = horizFacing
-          ? ['top', 'bottom']
-          : ['left', 'right']
-        let bestSide: 'left' | 'right' | 'top' | 'bottom' | undefined
-        let bestClear = 0
-        let bestScore = Infinity
-        for (const side of sides) {
-          const low = side === 'top' || side === 'left'
-          let hasOuter = false
-          for (let k = 0; k < allCount; k++) {
-            if (k === fromIdx || k === toIdx) continue
-            const rk = rects[k]
-            const om0 = horizFacing ? rk.x : rk.y
-            const om1 = horizFacing ? rk.x + rk.width : rk.y + rk.height
-            if (om1 < outerLo || om0 > outerHi) continue
-            const oc0 = horizFacing ? rk.y : rk.x
-            const oc1 = horizFacing ? rk.y + rk.height : rk.x + rk.width
-            const cMid = (oc0 + oc1) / 2
-            if (low ? cMid < corridorMin : cMid > corridorMax) {
-              hasOuter = true
-              break
-            }
-          }
-          if (hasOuter) continue
-          const portLevel = low ? corridorMin : corridorMax
-          let clear = 0
-          let protruding = 0
-          for (let i = 0; i < betweenC0.length; i++) {
-            if (low ? betweenC0[i] < portLevel : betweenC1[i] > portLevel) {
-              protruding++
-              const diff = low ? portLevel - betweenC0[i] : betweenC1[i] - portLevel
-              if (diff > clear) clear = diff
-            }
-          }
-          const score = clear + 16 * protruding
-          if (score < bestScore) {
-            bestScore = score
-            bestSide = side
-            bestClear = clear
-          }
-        }
-        if (bestSide) {
-          isArch = true
-          archSide = bestSide
-          archClearance = bestClear
-          sourceSide = bestSide
-          targetSide = bestSide
-        }
-      }
-    }
-  }
-
-  // 2) 端口锚点估算（同步 SINGLE_SIDE_TOP_OFFSET = 43 与单端口安全投影对齐）
-  let sx: number
-  let sy: number
-  let tx: number
-  let ty: number
-  if (!isArch) {
-    if (horizFacing) {
-      sx = sourceSide === 'right' ? rA.x + rA.width : rA.x
-      tx = targetSide === 'right' ? rB.x + rB.width : rB.x
-      const insetA = Math.min(rA.height / 4, PORT_INSET_Y)
-      const insetB = Math.min(rB.height / 4, PORT_INSET_Y)
-      sy = rA.y + clamp(SINGLE_SIDE_TOP_OFFSET, insetA, rA.height - insetA)
-      ty = rB.y + clamp(SINGLE_SIDE_TOP_OFFSET, insetB, rB.height - insetB)
-      if (sy >= rB.y + insetB && sy <= rB.y + rB.height - insetB) ty = sy
-      else if (ty >= rA.y + insetA && ty <= rA.y + rA.height - insetA) sy = ty
-    } else {
-      sy = sourceSide === 'bottom' ? rA.y + rA.height : rA.y
-      ty = targetSide === 'bottom' ? rB.y + rB.height : rB.y
-      const insetA = Math.min(rA.width / 4, PORT_INSET_X)
-      const insetB = Math.min(rB.width / 4, PORT_INSET_X)
-      sx = axC
-      tx = bxC
-      if (sx >= rB.x + insetB && sx <= rB.x + rB.width - insetB) tx = sx
-      else if (tx >= rA.x + insetA && tx <= rA.x + rA.width - insetA) sx = tx
-    }
-  } else {
-    if (sourceSide === 'left' || sourceSide === 'right') {
-      sx = sourceSide === 'right' ? rA.x + rA.width : rA.x
-      tx = targetSide === 'right' ? rB.x + rB.width : rB.x
-      const insetA = Math.min(rA.height / 4, PORT_INSET_Y)
-      const insetB = Math.min(rB.height / 4, PORT_INSET_Y)
-      sy = rA.y + clamp(SINGLE_SIDE_TOP_OFFSET, insetA, rA.height - insetA)
-      ty = rB.y + clamp(SINGLE_SIDE_TOP_OFFSET, insetB, rB.height - insetB)
-    } else {
-      sy = sourceSide === 'bottom' ? rA.y + rA.height : rA.y
-      ty = targetSide === 'bottom' ? rB.y + rB.height : rB.y
-      sx = axC
-      tx = bxC
-    }
-  }
-
-  const [usx, usy] = sideNormalVec(sourceSide)
-  const [utx, uty] = sideNormalVec(targetSide)
-
-  // 3) 直线拉直判定与闭式四分位折线生成
-  let isStraight = false
-  let p0: Point
-  let q25: Point
-  let q75: Point
-  let p3: Point
-  if (!isArch) {
-    const abx = tx - sx
-    const aby = ty - sy
-    const len = Math.hypot(abx, aby)
-    const along = abx * usx + aby * usy
-    const across = Math.abs(abx * -usy + aby * usx)
-    if (len > 1e-6 && along >= MIN_STRAIGHT_SPAN && across <= STRAIGHT_DEADZONE) {
-      isStraight = true
-      const dirX = abx / len
-      const dirY = aby / len
-      p0 = { x: sx, y: sy }
-      p3 = { x: tx - dirX * ARROW_RETRACT, y: ty - dirY * ARROW_RETRACT }
-      q25 = { x: p0.x + (p3.x - p0.x) * 0.25, y: p0.y + (p3.y - p0.y) * 0.25 }
-      q75 = { x: p0.x + (p3.x - p0.x) * 0.75, y: p0.y + (p3.y - p0.y) * 0.75 }
-    } else {
-      p0 = { x: sx, y: sy }
-      p3 = { x: tx + utx * ARROW_RETRACT, y: ty + uty * ARROW_RETRACT }
-      const dx = p3.x - p0.x
-      const dy = p3.y - p0.y
-      const dParallel = dx * usx + dy * usy
-      const dPerp = Math.abs(dx * -usy + dy * usx)
-      const h =
-        dParallel >= MIN_STRAIGHT_SPAN
-          ? clamp(dParallel * 0.42, 24, MAX_BEZIER_HANDLE)
-          : clamp(32 + Math.sqrt(Math.abs(dParallel) * 18) + dPerp * 0.15, 42, 120)
-      const c1x = p0.x + h * usx
-      const c1y = p0.y + h * usy
-      const c2x = p3.x + h * utx
-      const c2y = p3.y + h * uty
-      q25 = {
-        x: (27 * p0.x + 27 * c1x + 9 * c2x + p3.x) / 64,
-        y: (27 * p0.y + 27 * c1y + 9 * c2y + p3.y) / 64,
-      }
-      q75 = {
-        x: (p0.x + 9 * c1x + 27 * c2x + 27 * p3.x) / 64,
-        y: (p0.y + 9 * c1y + 27 * c2y + 27 * p3.y) / 64,
-      }
-    }
-  } else {
-    p0 = { x: sx, y: sy }
-    p3 = { x: tx + utx * ARROW_RETRACT, y: ty + uty * ARROW_RETRACT }
-    const dx = p3.x - p0.x
-    const dy = p3.y - p0.y
-    const dOut = dx * usx + dy * usy
-    const lPerp = Math.abs(dx * -usy + dy * usx)
-    const a0 = clamp(0.18 * lPerp + 26, 36, 92)
-    const baseH = Math.min(MAX_ARCH_HANDLE, Math.max(a0, (4 / 3) * (archClearance + 14)))
-    const hs = baseH + Math.max(0, dOut)
-    const he = baseH + Math.max(0, -dOut)
-    const c1x = p0.x + hs * usx
-    const c1y = p0.y + hs * usy
-    const c2x = p3.x + he * utx
-    const c2y = p3.y + he * uty
-    q25 = {
-      x: (27 * p0.x + 27 * c1x + 9 * c2x + p3.x) / 64,
-      y: (27 * p0.y + 27 * c1y + 9 * c2y + p3.y) / 64,
-    }
-    q75 = {
-      x: (p0.x + 9 * c1x + 27 * c2x + 27 * p3.x) / 64,
-      y: (p0.y + 9 * c1y + 27 * c2y + 27 * p3.y) / 64,
-    }
-  }
-
-  const points: [Point, Point, Point, Point] = [p0, q25, q75, p3]
-  const bbox = {
-    x0: Math.min(p0.x, q25.x, q75.x, p3.x),
-    y0: Math.min(p0.y, q25.y, q75.y, p3.y),
-    x1: Math.max(p0.x, q25.x, q75.x, p3.x),
-    y1: Math.max(p0.y, q25.y, q75.y, p3.y),
-  }
-
-  // 4) 解析穿卡惩罚与直线拉直奖励
+  // 解析穿卡惩罚与直线拉直奖励
   const isVertAxis = Math.abs(rA.x - rB.x) <= SNAP_STRAIGHT_THRESHOLD
   const isHorizAxis = Math.abs(rA.y - rB.y) <= SNAP_STRAIGHT_THRESHOLD
   let pierceCost = 0
-  if (isArch) {
-    pierceCost = LEGAL_OUTER_ARCH_PENALTY * Math.max(1, blockedCards)
+  if (sample.isArch) {
+    pierceCost = LEGAL_OUTER_ARCH_PENALTY * Math.max(1, sample.blockedCards)
   } else {
     const unitPenalty = isVertAxis
       ? PIERCE_INNER_VERT_PENALTY
@@ -826,36 +466,31 @@ function evalProxyQ25Q75(
       if (k === fromIdx || k === toIdx) continue
       const rk = rects[k]
       if (
-        rk.x + rk.width < bbox.x0 ||
-        rk.x > bbox.x1 ||
-        rk.y + rk.height < bbox.y0 ||
-        rk.y > bbox.y1
+        rk.x + rk.width < sample.bbox.x0 ||
+        rk.x > sample.bbox.x1 ||
+        rk.y + rk.height < sample.bbox.y0 ||
+        rk.y > sample.bbox.y1
       ) {
         continue
       }
       if (
-        segmentHitsInsetRect(p0.x, p0.y, q25.x, q25.y, rk.x, rk.y, rk.width, rk.height) ||
-        segmentHitsInsetRect(q25.x, q25.y, q75.x, q75.y, rk.x, rk.y, rk.width, rk.height) ||
-        segmentHitsInsetRect(q75.x, q75.y, p3.x, p3.y, rk.x, rk.y, rk.width, rk.height)
+        segmentHitsInsetRect(p0, q25, rk, CARD_PIERCE_INSET) ||
+        segmentHitsInsetRect(q25, q75, rk, CARD_PIERCE_INSET) ||
+        segmentHitsInsetRect(q75, p3, rk, CARD_PIERCE_INSET)
       ) {
         pierceCost += unitPenalty
       }
     }
   }
 
-  const straightBonus = isStraight ? STRAIGHT_PROXY_BONUS * weight : 0
+  const straightBonus = sample.isStraight ? STRAIGHT_PROXY_BONUS * weight : 0
   const vertY0 = Math.min(rA.y + rA.height, rB.y + rB.height)
   const vertY1 = Math.max(rA.y, rB.y)
   const horizX0 = Math.min(rA.x + rA.width, rB.x + rB.width)
   const horizX1 = Math.max(rA.x, rB.x)
 
   return {
-    isStraight,
-    isArch,
-    archSide,
-    points,
-    bbox,
-    blockedCards,
+    ...sample,
     pierceCost,
     straightBonus,
     vertColX: (rA.x + rB.x) / 2,
@@ -890,7 +525,7 @@ function computePairEdgeCost(
       for (let j = 0; j < 3; j++) {
         const q1 = b.points[j]
         const q2 = b.points[j + 1]
-        if (segmentsProperlyCross(p1.x, p1.y, p2.x, p2.y, q1.x, q1.y, q2.x, q2.y)) {
+        if (segmentsProperlyCross(p1, p2, q1, q2)) {
           crossed = true
           break
         }
@@ -2007,7 +1642,7 @@ function solveGlobalViewLayout(
  * 计算单个分组（或无分组区域）内节点的初始布局。
  * 保留纯孤立节点旧序直铺；有组内或跨组连线时，采用新版 SCC/FAS 与实高闭式代理求解。
  */
-export function placeBucketNodes(
+function placeBucketNodes(
   memberIds: readonly string[],
   relations: readonly Relation[],
   heights: Heights,
@@ -2607,7 +2242,7 @@ export function viewBounds(
   }
 }
 
-export function groupCount(view: View): number {
+function groupCount(view: View): number {
   return view.groups.length + (view.occurrences.some((o) => !o.groupId) ? 1 : 0)
 }
 

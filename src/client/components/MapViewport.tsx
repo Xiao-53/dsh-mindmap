@@ -2,7 +2,7 @@ import { useRef, useLayoutEffect, useState, useEffect } from 'react'
 import type { ReactNode } from 'react'
 import type { Camera } from '../reading-state.ts'
 import type { ViewLayout } from '../../shared/map-types.ts'
-import type { Heights } from '../../shared/layout.ts'
+import { nodeHeight, type Heights } from '../../shared/layout.ts'
 import { fitCameraForView, visibleViewportWidth } from '../navigation.ts'
 export function MapViewport({
   children,
@@ -161,8 +161,7 @@ export function MapViewport({
               visibleWidth / 2 - (position.x + position.width / 2) * current.zoom,
             y:
               (size.height - 64) / 2 -
-              (position.y +
-                (heights[`${layout.viewId}/${position.nodeId}`] ?? 130) / 2) *
+              (position.y + nodeHeight(heights, layout.viewId, position.nodeId) / 2) *
                 current.zoom,
           })
       }}

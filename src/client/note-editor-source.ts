@@ -1,7 +1,7 @@
-import { Annotation, StateField, type ChangeSet, type EditorState, type Transaction } from '@codemirror/state'
+import { Annotation, StateField, type ChangeSet, type EditorSelection, type EditorState, type Transaction } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
-import { lexNote } from '../shared/note-markdown.ts'
-import { isPlot } from '../shared/note-plot.ts'
+import { noteVisuals } from '../shared/note-markdown.ts'
+import { hasVisualFence } from '../shared/visual-fence.ts'
 
 const newline = /\r\n|\r|\n/
 export const normalizeMarkdown = (source: string) => source.replace(/\r\n?/g, '\n')
@@ -119,18 +119,54 @@ export function replaceNoteDocument(oldText: string, newText: string) {
 }
 
 export function copyEditorSelection(source: NoteEditorSource, state: EditorState) {
-  const plots = source.markdown.includes('dsh-plot') ? lexNote(source.markdown).filter(isPlot) : []
+  const visuals = hasVisualFence(source.markdown) ? noteVisuals(source.markdown) : []
   const ranged = state.selection.ranges.filter(range => !range.empty)
   const ranges = ranged.length ? ranged : state.selection.ranges.map(range => state.doc.lineAt(range.from))
   return ranges.map(range => {
     const start = source.originalAt(range.from), end = source.originalAt(range.to)
     let from = start, text = ''
-    for (const plot of plots) {
-      if (plot.end <= from) continue
-      if (plot.start >= end) break
-      text += source.markdown.slice(from, Math.max(from, plot.start))
-      from = Math.min(end, plot.end)
+    for (const visual of visuals) {
+      if (visual.end <= from) continue
+      if (visual.start >= end) break
+      text += source.markdown.slice(from, Math.max(from, visual.start))
+      from = Math.min(end, visual.end)
     }
     return text + source.markdown.slice(from, end)
   }).join('\n')
+}
+
+type BodyState = { markdown: string; selection: EditorSelection }
+type BodyAction = { before: BodyState; after: BodyState; kind: string; at: number }
+
+export class NoteEditorHistory {
+  private entries: BodyAction[] = []
+  private cursor = 0
+
+  record(before: BodyState, after: BodyState, kind: string) {
+    if (before.markdown === after.markdown) return
+    this.entries.splice(this.cursor)
+    const previous = this.entries.at(-1)
+    const at = performance.now()
+    if (kind === 'input.type' && previous?.kind === kind && at - previous.at < 650 &&
+        previous.after.selection.eq(before.selection) && before.selection.main.empty) {
+      previous.after = after
+      previous.at = at
+    } else {
+      this.entries.push({ before, after, kind, at })
+      if (this.entries.length > 30) this.entries.shift()
+    }
+    this.cursor = this.entries.length
+  }
+
+  travel(markdown: string, redo: boolean) {
+    const entry = this.entries[redo ? this.cursor : this.cursor - 1]
+    if (!entry || markdown !== (redo ? entry.before.markdown : entry.after.markdown)) return
+    this.cursor += redo ? 1 : -1
+    return redo ? entry.after : entry.before
+  }
+
+  clear() {
+    this.entries = []
+    this.cursor = 0
+  }
 }

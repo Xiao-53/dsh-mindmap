@@ -1,12 +1,12 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ComponentType, type MutableRefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { KnowledgeNode, MapSnapshot } from '../../shared/map-types.ts'
-import type { PlotData } from '../../shared/note-plot.ts'
+import type { SafeThemedSvgArtifact } from '../../shared/note-visual.ts'
 import type { NoteAnchor } from '../../shared/note-position.ts'
 import type { EditSession } from '../edit-session.ts'
 import type { SelectionSnapshot } from '../selection.ts'
 import { loadRichNote, type PlotHost } from '../note-rich-text.ts'
-import { NotePlot } from './NotePlot.tsx'
+import { NoteVisual } from './NoteVisual.tsx'
 import { InlineRichText } from './InlineRichText.tsx'
 import type { MarkdownNoteEditorProps } from './MarkdownNoteEditor.tsx'
 import type { InlineMarkdownFieldProps } from './InlineMarkdownField.tsx'
@@ -28,7 +28,7 @@ type NodeEditorProps = {
   viewId?: string
   editing: boolean
   viewport: MutableRefObject<NoteViewport | undefined>
-  onPlotReference?: (plot: PlotData) => void
+  onPlotReference?: (visual: SafeThemedSvgArtifact) => void
   onPositionReference?: (anchor: NoteAnchor, text: string) => void
   onSelectionReference?: (selection: SelectionSnapshot) => void
 }
@@ -101,7 +101,7 @@ export function NodeEditor({ session, editor: Editor, node, snapshot, viewId = '
 
 function ReadNoteBody({ nodeId, markdown, resources, viewport, onPlotReference }: {
   nodeId: string; markdown: string; resources: Readonly<Record<string, string>>
-  viewport: MutableRefObject<NoteViewport | undefined>; onPlotReference?: (plot: PlotData) => void
+  viewport: MutableRefObject<NoteViewport | undefined>; onPlotReference?: (visual: SafeThemedSvgArtifact) => void
 }) {
   const body = useRef<HTMLDivElement>(null)
   const [plots, setPlots] = useState<PlotHost[]>([])
@@ -136,6 +136,6 @@ function ReadNoteBody({ nodeId, markdown, resources, viewport, onPlotReference }
   return <>
     <div ref={body} className="detail-body note-rich-body"/>
     {plots.map(({ element, token }, index) => createPortal(
-      <NotePlot token={token} onReference={onPlotReference}/>, element, token.data?.id ?? 'invalid:' + index))}
+      <NoteVisual token={token} onReference={onPlotReference}/>, element, token.artifact?.id ?? 'invalid:' + index))}
   </>
 }

@@ -7,19 +7,20 @@ import { inlineFormulaSpans, type FormulaToken } from '../../shared/note-markdow
 import type { EditSession } from '../edit-session.ts'
 import {
   exactNoteSource,
+  NoteEditorHistory,
   noteSourceField,
   NoteEditorSource,
   publishExactNoteSource,
 } from '../note-editor-source.ts'
-import { NoteEditorHistory } from '../note-editor-history.ts'
 import {
+  decorateFormula,
   noteComposing,
   noteFormatExtension,
   notePresentation,
   notePresentationChanged,
+  revealFormulaInEditor,
   setNoteComposition,
 } from '../note-editor-format.ts'
-import { decorateFormula, revealFormulaInEditor } from '../note-editor-math.ts'
 
 export type InlineMarkdownFieldProps = {
   session: EditSession

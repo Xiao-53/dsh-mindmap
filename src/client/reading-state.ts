@@ -61,15 +61,16 @@ export function reconcileReading(
     back: state.history.back.filter(location => validReadingLocation(map, location)),
     forward: state.history.forward.filter(location => validReadingLocation(map, location)),
   }
+  const nextState: ReadingState = {
+    ...state,
+    viewId: viewRemoved ? map.rootViewId : state.viewId,
+    selectedNodeId: viewRemoved || nodeRemoved ? undefined : state.selectedNodeId,
+    detailScroll: viewRemoved || nodeRemoved ? 0 : state.detailScroll,
+    ...(history ? { history } : {}),
+  }
+  if (viewRemoved || nodeRemoved) delete nextState.detailHidden
   return {
-    state: {
-      ...state,
-      viewId: viewRemoved ? map.rootViewId : state.viewId,
-      selectedNodeId: viewRemoved || nodeRemoved ? undefined : state.selectedNodeId,
-      detailHidden: viewRemoved || nodeRemoved ? undefined : state.detailHidden,
-      detailScroll: viewRemoved || nodeRemoved ? 0 : state.detailScroll,
-      ...(history ? { history } : {}),
-    },
+    state: nextState,
     notice:
       viewRemoved || nodeRemoved
         ? '当前阅读对象已删除，已返回可用视图。'

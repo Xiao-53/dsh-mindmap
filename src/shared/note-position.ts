@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { Token, Tokens } from 'marked'
 import { digest } from './fingerprint.ts'
 import { formulaFromRaw, inlineSourcePoints, insertNoteBlock, isFormula, noteBlocks } from './note-markdown.ts'
-import { isPlot } from './note-plot.ts'
+import { isVisual } from './note-visual.ts'
 import { mathMarkup } from './note-math.ts'
 import { idSchema } from './validate-map.ts'
 
@@ -120,7 +120,7 @@ export async function insertAnchoredNote(source: string, anchor: NoteAnchor, kin
   const raw = fragment.trim()
   const token = kind === 'plot' ? noteBlocks(raw).blocks[0]?.token : formulaFromRaw(raw.replace(/\r\n?/g, '\n'))
   if (kind === 'plot') {
-    if (!token || !isPlot(token) || !token.data || token.source !== raw) throw new Error('请提供一张完整且有效的图表')
+    if (!token || !isVisual(token) || !token.artifact || token.source !== raw) throw new Error('请提供一张完整且有效的图表')
   } else if (!token || !isFormula(token) || (token.type === 'formulaInline') !== inline || mathMarkup(token.tex, !inline) === null) {
     throw new Error('请提供一个与插入位置匹配的有效公式')
   }
@@ -133,7 +133,7 @@ export async function insertAnchoredNote(source: string, anchor: NoteAnchor, kin
   const end = result.start + raw.length
   const matches = ({ token: item, start, end: finish }: Block) => item.type === token.type && start === result.start && finish === end
   if (!inline) {
-    if (!blocks.some(block => matches(block) && (!isPlot(block.token) || !!block.token.data)))
+    if (!blocks.some(block => matches(block) && (!isVisual(block.token) || !!block.token.artifact)))
       throw new Error('插入会改变周围正文解析，请重新选点')
   } else {
     const target = blocks.find(block => block.start <= result.start && block.end >= end)

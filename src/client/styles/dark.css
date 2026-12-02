@@ -46,6 +46,26 @@
   --port-in: #8699aa;
   --port-out: #b38c97;
   --port-out-fill: #26231f;
+  /* 统一视觉与图表语义变量（暗色） */
+  --atlas-ink: #e4ddd1;
+  --atlas-muted: #a79e90;
+  --atlas-subtle: #7c7265;
+  --atlas-surface: #22201c;
+  --atlas-surface-alt: #2b2823;
+  --atlas-border: #38332c;
+  --atlas-grid: #34302a;
+  --atlas-band: rgba(235, 230, 220, 0.05);
+  --atlas-accent: #7eb0d4;
+  --atlas-accent-soft: #23313b;
+  --atlas-ok: #7eb592;
+  --atlas-warn: #d7b06d;
+  --atlas-danger: #df9172;
+  --atlas-series-1: #7eb0d4;
+  --atlas-series-2: #df9172;
+  --atlas-series-3: #7eb592;
+  --atlas-series-4: #b996c2;
+  --atlas-series-5: #d7b06d;
+  --atlas-series-6: #8bb2be;
   background: var(--canvas);
   color: var(--ink);
 }
@@ -536,17 +556,17 @@
 }
 
 .dsh-atlas[data-atlas-theme="dark"] .note-plot {
-  border-color: #38332c;
-  background: #22201c;
-  color: #e4ddd1;
+  border-color: var(--atlas-border);
+  background: var(--atlas-surface);
+  color: var(--atlas-ink);
 }
 
 .dsh-atlas[data-atlas-theme="dark"] .note-plot figcaption {
-  color: #eee8dd;
+  color: var(--atlas-ink);
 }
 
 .dsh-atlas[data-atlas-theme="dark"] .note-plot:focus-visible {
-  outline-color: #cf8a6b;
+  outline-color: var(--atlas-danger);
 }
 
 .dsh-atlas[data-atlas-theme="dark"] .note-plot-tooltip {

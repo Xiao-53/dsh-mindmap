@@ -16,8 +16,8 @@ whenToUse: 当用户需要把知识体系、论文、系统架构、业务流程
    调用 `atlas_guide({ topics: ["create"] })`（对应 [references/create.md](./references/create.md)）。
 3. **读取或修改已有导图**（局部增改、节点/图表/正文位置引用、删除、清理未完成创建）
    调用 `atlas_guide({ topics: ["edit"] })`（对应 [references/edit.md](./references/edit.md)）。
-4. **配图（函数图 / 统计图）**
-   遇到明确解析函数关系、材料自带真实统计数据，或用户要求绘图时，调用 `atlas_guide({ topics: ["plots"] })`（对应 [references/plots.md](./references/plots.md)）插入原生 SVG `dsh-plot`。
+4. **配图（函数/统计图 `dsh-plot` 或原理/几何/架构示意图 `dsh-svg`）**
+   遇到明确解析函数、真实统计数据，或需要原理示意图/几何图/内存布局/局部架构图时，调用 `atlas_guide({ topics: ["plots"] })`（对应 [references/plots.md](./references/plots.md)）。
 
 ## 通用约束
 

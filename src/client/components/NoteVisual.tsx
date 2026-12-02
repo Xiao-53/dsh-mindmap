@@ -1,6 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type MouseEvent } from 'react'
 import {
-  plotExpressionTex,
   plotFraction,
   plotInterpolate,
   samplePlot,
@@ -8,90 +7,32 @@ import {
   type PlotRange,
 } from '../../shared/plot-expression.ts'
 import {
+  arcSectorPath,
+  formatPlotNumber,
+  nicePlotRange,
   plotKindTitle,
+  plotTicksFor,
+  roundedBarPath,
+  SERIES_COLOR_VARS,
+  VISUAL_LINE_DASHES,
   type FunctionPlot,
+  type NoteVisualToken,
   type PiePlot,
-  type PlotData,
-  type PlotToken,
+  type SafeThemedSvgArtifact,
   type ScatterPlot,
   type StatisticsPlot,
-} from '../../shared/note-plot.ts'
+} from '../../shared/note-visual.ts'
 import { mathMarkup } from '../note-math.ts'
-import { useAtlasThemeContext } from '../theme.ts'
+import { InlineRichText } from './InlineRichText.tsx'
 
-const LIGHT_COLORS = ['#557b97', '#b56b4d', '#5d876f', '#8e7396', '#b38b4d', '#6b858e'] as const
-const DARK_COLORS = ['#7eb0d4', '#df9172', '#7eb592', '#b996c2', '#d7b06d', '#8bb2be'] as const
-const LINE_DASHES = [undefined, '5 3', '2 2.5'] as const
-
-type ChartTheme = {
-  colors: readonly string[]
-  grid: string
-  axis: string
-  label: string
-  surface: string
-  band: string
-}
-
-function chartTheme(dark: boolean): ChartTheme {
-  return dark
-    ? {
-        colors: DARK_COLORS,
-        grid: '#34302a',
-        axis: '#7c7265',
-        label: '#a79e90',
-        surface: '#22201c',
-        band: 'rgba(235, 230, 220, 0.05)',
-      }
-    : {
-        colors: LIGHT_COLORS,
-        grid: '#e7e0d3',
-        axis: '#9a8f7f',
-        label: '#766c5f',
-        surface: '#fcfaf4',
-        band: 'rgba(90, 74, 52, 0.045)',
-      }
-}
-
-function formatNumber(value: number): string {
-  if (Object.is(value, -0) || value === 0) return '0'
-  const abs = Math.abs(value)
-  if (abs >= 1e5 || (abs > 0 && abs < 1e-2)) return value.toExponential(1)
-  return String(Number(value.toPrecision(4)))
-}
-
-function niceRange(lo: number, hi: number, includeZero = false): PlotRange {
-  let min = includeZero ? Math.min(0, lo) : lo
-  let max = includeZero ? Math.max(0, hi) : hi
-  if (min === max) {
-    if (min > 0) min = 0
-    else if (max < 0) max = 0
-    else return [0, 1]
-  }
-  const span = max - min
-  const pad = span * 0.08
-  if (!includeZero || min < 0) min -= pad
-  if (!includeZero || max > 0) max += pad
-  const rawStep = (max - min) / 4
-  const magnitude = 10 ** Math.floor(Math.log10(Math.max(rawStep, 1e-12)))
-  const norm = rawStep / magnitude
-  const niceStep = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10) * magnitude
-  const niceMin = Math.floor(min / niceStep) * niceStep
-  const niceMax = Math.ceil(max / niceStep) * niceStep
-  return niceMin < niceMax ? [niceMin, niceMax] : [min, max]
-}
-
-function ticksFor(range: PlotRange, steps = 4): number[] {
-  return Array.from({ length: steps + 1 }, (_, i) => plotInterpolate(range[0], range[1], i / steps))
-}
-
-function roundedBarPath(x: number, y: number, w: number, h: number, radius: number, roundTop: boolean): string {
-  const r = Math.min(radius, w / 2, h)
-  if (r <= 0.1) return `M${x},${y}h${w}v${h}h${-w}Z`
-  if (roundTop) {
-    return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`
-  }
-  return `M${x},${y}H${x + w}V${y + h - r}Q${x + w},${y + h} ${x + w - r},${y + h}H${x + r}Q${x},${y + h} ${x},${y + h - r}Z`
-}
+const CSS_THEME = {
+  colors: SERIES_COLOR_VARS,
+  grid: 'var(--atlas-grid)',
+  axis: 'var(--atlas-subtle)',
+  label: 'var(--atlas-muted)',
+  surface: 'var(--atlas-surface)',
+  band: 'var(--atlas-band)',
+} as const
 
 function markerShape(seriesIndex: number, cx: number, cy: number, r: number, color: string, fill: string) {
   const kind = seriesIndex % 3
@@ -148,12 +89,10 @@ function pointerFraction(event: MouseEvent<SVGSVGElement>): { vx: number; vy: nu
 function FunctionChart({
   plot,
   expressions,
-  theme,
   uid,
 }: {
   plot: FunctionPlot
-  expressions: NonNullable<PlotToken['expressions']>
-  theme: ChartTheme
+  expressions: NonNullable<NoteVisualToken['expressions']>
   uid: string
 }) {
   const W = 360
@@ -172,8 +111,8 @@ function FunctionChart({
   const [hoverX, setHoverX] = useState<number | null>(null)
   const [tip, setTip] = useState<TooltipState | null>(null)
 
-  const xTicks = ticksFor(plot.xRange, 4)
-  const yTicks = ticksFor(plot.yRange, 4)
+  const xTicks = plotTicksFor(plot.xRange, 4)
+  const yTicks = plotTicksFor(plot.yRange, 4)
   const zeroX = plot.xRange[0] <= 0 && plot.xRange[1] >= 0 ? sx(0) : pad.left
   const zeroY = plot.yRange[0] <= 0 && plot.yRange[1] >= 0 ? sy(0) : pad.top + ph
 
@@ -226,13 +165,13 @@ function FunctionChart({
       if (best && bestDist <= (plot.xRange[1] - plot.xRange[0]) * 0.04) {
         const s = plot.series[index]
         rows.push({
-          color: theme.colors[index % theme.colors.length],
+          color: CSS_THEME.colors[index % CSS_THEME.colors.length],
           label: s.label ?? `y = ${s.expression}`,
-          value: formatNumber(best[1]),
+          value: formatPlotNumber(best[1]),
         })
       }
     })
-    setTip(rows.length ? { xPct: pos.xPct, yPct: pos.yPct, title: `x = ${formatNumber(xVal)}`, rows } : null)
+    setTip(rows.length ? { xPct: pos.xPct, yPct: pos.yPct, title: `x = ${formatPlotNumber(xVal)}`, rows } : null)
   }
 
   return (
@@ -255,8 +194,8 @@ function FunctionChart({
             const y = sy(val)
             return (
               <g key={`y-${i}`}>
-                <line x1={pad.left} y1={y} x2={pad.left + pw} y2={y} stroke={theme.grid} strokeWidth={1} strokeDasharray={i === 0 ? undefined : '2.5 3'} />
-                <text x={pad.left - 7} y={y + 3.5} textAnchor="end" fontSize={9.5} fill={theme.label} className="note-plot-tick">{formatNumber(val)}</text>
+                <line x1={pad.left} y1={y} x2={pad.left + pw} y2={y} stroke={CSS_THEME.grid} strokeWidth={1} strokeDasharray={i === 0 ? undefined : '2.5 3'} />
+                <text x={pad.left - 7} y={y + 3.5} textAnchor="end" fontSize={9.5} fill={CSS_THEME.label} className="note-plot-tick">{formatPlotNumber(val)}</text>
               </g>
             )
           })}
@@ -264,19 +203,19 @@ function FunctionChart({
             const x = sx(val)
             return (
               <g key={`x-${i}`}>
-                <line x1={x} y1={pad.top} x2={x} y2={pad.top + ph} stroke={theme.grid} strokeWidth={1} strokeDasharray={i === 0 ? undefined : '2.5 3'} />
-                <text x={x} y={pad.top + ph + 15} textAnchor="middle" fontSize={9.5} fill={theme.label} className="note-plot-tick">{formatNumber(val)}</text>
+                <line x1={x} y1={pad.top} x2={x} y2={pad.top + ph} stroke={CSS_THEME.grid} strokeWidth={1} strokeDasharray={i === 0 ? undefined : '2.5 3'} />
+                <text x={x} y={pad.top + ph + 15} textAnchor="middle" fontSize={9.5} fill={CSS_THEME.label} className="note-plot-tick">{formatPlotNumber(val)}</text>
               </g>
             )
           })}
-          <line x1={pad.left} y1={zeroY} x2={pad.left + pw + 6} y2={zeroY} stroke={theme.axis} strokeWidth={1.25} />
-          <line x1={zeroX} y1={pad.top - 5} x2={zeroX} y2={pad.top + ph} stroke={theme.axis} strokeWidth={1.25} />
-          <text x={pad.left + pw + 11} y={zeroY + 3.5} textAnchor="middle" fontSize={10} fontStyle="italic" fill={theme.label}>x</text>
-          <text x={zeroX} y={pad.top - 9} textAnchor="middle" fontSize={10} fontStyle="italic" fill={theme.label}>y</text>
+          <line x1={pad.left} y1={zeroY} x2={pad.left + pw + 6} y2={zeroY} stroke={CSS_THEME.axis} strokeWidth={1.25} />
+          <line x1={zeroX} y1={pad.top - 5} x2={zeroX} y2={pad.top + ph} stroke={CSS_THEME.axis} strokeWidth={1.25} />
+          <text x={pad.left + pw + 11} y={zeroY + 3.5} textAnchor="middle" fontSize={10} fontStyle="italic" fill={CSS_THEME.label}>x</text>
+          <text x={zeroX} y={pad.top - 9} textAnchor="middle" fontSize={10} fontStyle="italic" fill={CSS_THEME.label}>y</text>
 
           <g clipPath={`url(#${uid}-clip)`}>
             {sampled.map((pieces, index) => {
-              const color = theme.colors[index % theme.colors.length]
+              const color = CSS_THEME.colors[index % CSS_THEME.colors.length]
               const pathParts: string[] = []
               const isolated: PlotPoint[] = []
               for (const piece of pieces) {
@@ -295,7 +234,7 @@ function FunctionChart({
                       fill="none"
                       stroke={color}
                       strokeWidth={2.2}
-                      strokeDasharray={LINE_DASHES[index % LINE_DASHES.length]}
+                      strokeDasharray={VISUAL_LINE_DASHES[index % VISUAL_LINE_DASHES.length]}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     />
@@ -307,14 +246,14 @@ function FunctionChart({
               )
             })}
             {hoverX !== null && (
-              <line x1={sx(hoverX)} y1={pad.top} x2={sx(hoverX)} y2={pad.top + ph} stroke={theme.axis} strokeWidth={1} strokeDasharray="3 3" opacity={0.75} />
+              <line x1={sx(hoverX)} y1={pad.top} x2={sx(hoverX)} y2={pad.top + ph} stroke={CSS_THEME.axis} strokeWidth={1} strokeDasharray="3 3" opacity={0.75} />
             )}
             {activeDots.map(dot => {
-              const color = theme.colors[dot.series % theme.colors.length]
+              const color = CSS_THEME.colors[dot.series % CSS_THEME.colors.length]
               return (
                 <g key={dot.series}>
                   <circle cx={sx(dot.x)} cy={sy(dot.y)} r={5.5} fill={color} opacity={0.2} />
-                  <circle cx={sx(dot.x)} cy={sy(dot.y)} r={3.2} fill={theme.surface} stroke={color} strokeWidth={2} />
+                  <circle cx={sx(dot.x)} cy={sy(dot.y)} r={3.2} fill={CSS_THEME.surface} stroke={color} strokeWidth={2} />
                 </g>
               )
             })}
@@ -327,15 +266,7 @@ function FunctionChart({
   )
 }
 
-function StatisticsChart({
-  plot,
-  theme,
-  uid,
-}: {
-  plot: StatisticsPlot
-  theme: ChartTheme
-  uid: string
-}) {
+function StatisticsChart({ plot, uid }: { plot: StatisticsPlot; uid: string }) {
   const W = 360
   const H = 216
   const pad = { top: 14, right: 16, bottom: 30, left: 44 }
@@ -346,7 +277,7 @@ function StatisticsChart({
   const hasValues = values.length > 0
   const yRange: PlotRange = useMemo(() => {
     if (!values.length) return [0, 1]
-    return niceRange(Math.min(...values), Math.max(...values), plot.kind === 'bar' || plot.kind === 'area')
+    return nicePlotRange(Math.min(...values), Math.max(...values), plot.kind === 'bar' || plot.kind === 'area')
   }, [plot, values.length])
 
   const count = plot.categories.length
@@ -355,7 +286,7 @@ function StatisticsChart({
   const sy = (value: number) => pad.top + (1 - plotFraction(value, ...yRange)) * ph
   const baseValue = yRange[0] <= 0 && yRange[1] >= 0 ? 0 : yRange[0]
   const baseY = sy(baseValue)
-  const yTicks = ticksFor(yRange, 4)
+  const yTicks = plotTicksFor(yRange, 4)
   const labelStep = Math.max(1, Math.ceil(count / 6))
 
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
@@ -376,9 +307,9 @@ function StatisticsChart({
       yPct: pos.yPct,
       title: plot.categories[idx],
       rows: plot.series.map((s, si) => ({
-        color: theme.colors[si % theme.colors.length],
+        color: CSS_THEME.colors[si % CSS_THEME.colors.length],
         label: s.label,
-        value: s.values[idx] === null ? '缺值' : `${formatNumber(s.values[idx]!)}${s.unit ? ' ' + s.unit : ''}`,
+        value: s.values[idx] === null ? '缺值' : `${formatPlotNumber(s.values[idx]!)}${s.unit ? ' ' + s.unit : ''}`,
       })),
     })
   }
@@ -396,7 +327,7 @@ function StatisticsChart({
         >
           <defs>
             {plot.series.map((_, si) => {
-              const color = theme.colors[si % theme.colors.length]
+              const color = CSS_THEME.colors[si % CSS_THEME.colors.length]
               return (
                 <linearGradient key={si} id={`${uid}-grad-${si}`} x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor={color} stopOpacity={plot.kind === 'bar' ? 0.92 : 0.3} />
@@ -410,8 +341,8 @@ function StatisticsChart({
             const y = sy(val)
             return (
               <g key={`y-${i}`}>
-                <line x1={pad.left} y1={y} x2={pad.left + pw} y2={y} stroke={theme.grid} strokeWidth={1} strokeDasharray={i === 0 ? undefined : '2.5 3'} />
-                <text x={pad.left - 7} y={y + 3.5} textAnchor="end" fontSize={9.5} fill={theme.label} className="note-plot-tick">{formatNumber(val)}</text>
+                <line x1={pad.left} y1={y} x2={pad.left + pw} y2={y} stroke={CSS_THEME.grid} strokeWidth={1} strokeDasharray={i === 0 ? undefined : '2.5 3'} />
+                <text x={pad.left - 7} y={y + 3.5} textAnchor="end" fontSize={9.5} fill={CSS_THEME.label} className="note-plot-tick">{formatPlotNumber(val)}</text>
               </g>
             )
           })}
@@ -422,17 +353,17 @@ function StatisticsChart({
               y={pad.top}
               width={slotW}
               height={ph}
-              fill={theme.band}
+              fill={CSS_THEME.band}
               rx={3}
             />
           )}
 
-          <line x1={pad.left} y1={baseY} x2={pad.left + pw} y2={baseY} stroke={theme.axis} strokeWidth={1.2} />
-          <line x1={pad.left} y1={pad.top} x2={pad.left} y2={pad.top + ph} stroke={theme.axis} strokeWidth={1.1} opacity={0.65} />
+          <line x1={pad.left} y1={baseY} x2={pad.left + pw} y2={baseY} stroke={CSS_THEME.axis} strokeWidth={1.2} />
+          <line x1={pad.left} y1={pad.top} x2={pad.left} y2={pad.top + ph} stroke={CSS_THEME.axis} strokeWidth={1.1} opacity={0.65} />
 
           {plot.kind === 'bar' ? (
             plot.series.map((item, si) => {
-              const color = theme.colors[si % theme.colors.length]
+              const color = CSS_THEME.colors[si % CSS_THEME.colors.length]
               const groupSpan = Math.min(slotW * 0.72, 64)
               const barW = Math.max(4, (groupSpan - (plot.series.length - 1) * 3) / plot.series.length)
               const offset = -groupSpan / 2 + si * (barW + 3)
@@ -464,7 +395,7 @@ function StatisticsChart({
             })
           ) : (
             plot.series.map((item, si) => {
-              const color = theme.colors[si % theme.colors.length]
+              const color = CSS_THEME.colors[si % CSS_THEME.colors.length]
               const segments: Array<Array<{ i: number; x: number; y: number }>> = [[]]
               item.values.forEach((val, i) => {
                 if (val === null) {
@@ -492,7 +423,7 @@ function StatisticsChart({
                         fill="none"
                         stroke={color}
                         strokeWidth={2.2}
-                        strokeDasharray={LINE_DASHES[si % LINE_DASHES.length]}
+                        strokeDasharray={VISUAL_LINE_DASHES[si % VISUAL_LINE_DASHES.length]}
                         strokeLinecap="round"
                         strokeLinejoin="round"
                       />
@@ -504,7 +435,7 @@ function StatisticsChart({
                     return (
                       <g key={`p-${pt.i}`}>
                         {isActive && <circle cx={pt.x} cy={pt.y} r={6} fill={color} opacity={0.2} />}
-                        {markerShape(si, pt.x, pt.y, isActive ? 3.5 : 2.6, color, theme.surface)}
+                        {markerShape(si, pt.x, pt.y, isActive ? 3.5 : 2.6, color, CSS_THEME.surface)}
                       </g>
                     )
                   })}
@@ -519,7 +450,7 @@ function StatisticsChart({
               return null
             const text = cat.length > 9 ? cat.slice(0, 8) + '…' : cat
             return (
-              <text key={i} x={sx(i)} y={pad.top + ph + 16} textAnchor="middle" fontSize={9.5} fill={theme.label}>
+              <text key={i} x={sx(i)} y={pad.top + ph + 16} textAnchor="middle" fontSize={9.5} fill={CSS_THEME.label}>
                 {text}
               </text>
             )
@@ -532,7 +463,7 @@ function StatisticsChart({
   )
 }
 
-function ScatterChart({ plot, theme, uid }: { plot: ScatterPlot; theme: ChartTheme; uid: string }) {
+function ScatterChart({ plot, uid }: { plot: ScatterPlot; uid: string }) {
   const W = 360
   const H = 220
   const pad = { top: 14, right: 16, bottom: 32, left: 46 }
@@ -543,18 +474,18 @@ function ScatterChart({ plot, theme, uid }: { plot: ScatterPlot; theme: ChartThe
   const xRange = useMemo<PlotRange>(() => {
     if (plot.xRange) return plot.xRange
     const xs = allPoints.map(p => p[0])
-    return xs.length ? niceRange(Math.min(...xs), Math.max(...xs), false) : [0, 1]
+    return xs.length ? nicePlotRange(Math.min(...xs), Math.max(...xs), false) : [0, 1]
   }, [plot.xRange, allPoints])
   const yRange = useMemo<PlotRange>(() => {
     if (plot.yRange) return plot.yRange
     const ys = allPoints.map(p => p[1])
-    return ys.length ? niceRange(Math.min(...ys), Math.max(...ys), false) : [0, 1]
+    return ys.length ? nicePlotRange(Math.min(...ys), Math.max(...ys), false) : [0, 1]
   }, [plot.yRange, allPoints])
 
   const sx = (x: number) => pad.left + plotFraction(x, ...xRange) * pw
   const sy = (y: number) => pad.top + (1 - plotFraction(y, ...yRange)) * ph
-  const xTicks = ticksFor(xRange, 4)
-  const yTicks = ticksFor(yRange, 4)
+  const xTicks = plotTicksFor(xRange, 4)
+  const yTicks = plotTicksFor(yRange, 4)
 
   const [active, setActive] = useState<{ series: number; index: number } | null>(null)
   const [tip, setTip] = useState<TooltipState | null>(null)
@@ -583,8 +514,8 @@ function ScatterChart({ plot, theme, uid }: { plot: ScatterPlot; theme: ChartThe
       yPct: (sy(best.y) / H) * 100,
       title: s.label,
       rows: [
-        { color: theme.colors[best.series % theme.colors.length], label: plot.xLabel ?? 'x', value: formatNumber(best.x) },
-        { label: plot.yLabel ?? 'y', value: `${formatNumber(best.y)}${s.unit ? ' ' + s.unit : ''}` },
+        { color: CSS_THEME.colors[best.series % CSS_THEME.colors.length], label: plot.xLabel ?? 'x', value: formatPlotNumber(best.x) },
+        { label: plot.yLabel ?? 'y', value: `${formatPlotNumber(best.y)}${s.unit ? ' ' + s.unit : ''}` },
       ],
     })
   }
@@ -608,8 +539,8 @@ function ScatterChart({ plot, theme, uid }: { plot: ScatterPlot; theme: ChartThe
           const y = sy(val)
           return (
             <g key={`y-${i}`}>
-              <line x1={pad.left} y1={y} x2={pad.left + pw} y2={y} stroke={theme.grid} strokeWidth={1} strokeDasharray={i === 0 ? undefined : '2.5 3'} />
-              <text x={pad.left - 7} y={y + 3.5} textAnchor="end" fontSize={9.5} fill={theme.label} className="note-plot-tick">{formatNumber(val)}</text>
+              <line x1={pad.left} y1={y} x2={pad.left + pw} y2={y} stroke={CSS_THEME.grid} strokeWidth={1} strokeDasharray={i === 0 ? undefined : '2.5 3'} />
+              <text x={pad.left - 7} y={y + 3.5} textAnchor="end" fontSize={9.5} fill={CSS_THEME.label} className="note-plot-tick">{formatPlotNumber(val)}</text>
             </g>
           )
         })}
@@ -617,19 +548,19 @@ function ScatterChart({ plot, theme, uid }: { plot: ScatterPlot; theme: ChartThe
           const x = sx(val)
           return (
             <g key={`x-${i}`}>
-              <line x1={x} y1={pad.top} x2={x} y2={pad.top + ph} stroke={theme.grid} strokeWidth={1} strokeDasharray={i === 0 ? undefined : '2.5 3'} />
-              <text x={x} y={pad.top + ph + 15} textAnchor="middle" fontSize={9.5} fill={theme.label} className="note-plot-tick">{formatNumber(val)}</text>
+              <line x1={x} y1={pad.top} x2={x} y2={pad.top + ph} stroke={CSS_THEME.grid} strokeWidth={1} strokeDasharray={i === 0 ? undefined : '2.5 3'} />
+              <text x={x} y={pad.top + ph + 15} textAnchor="middle" fontSize={9.5} fill={CSS_THEME.label} className="note-plot-tick">{formatPlotNumber(val)}</text>
             </g>
           )
         })}
-        <line x1={pad.left} y1={pad.top + ph} x2={pad.left + pw} y2={pad.top + ph} stroke={theme.axis} strokeWidth={1.2} />
-        <line x1={pad.left} y1={pad.top} x2={pad.left} y2={pad.top + ph} stroke={theme.axis} strokeWidth={1.2} />
-        {plot.xLabel && <text x={pad.left + pw / 2} y={H - 3} textAnchor="middle" fontSize={9.5} fill={theme.label}>{plot.xLabel}</text>}
-        {plot.yLabel && <text x={11} y={pad.top + ph / 2} textAnchor="middle" fontSize={9.5} fill={theme.label} transform={`rotate(-90 11 ${pad.top + ph / 2})`}>{plot.yLabel}</text>}
+        <line x1={pad.left} y1={pad.top + ph} x2={pad.left + pw} y2={pad.top + ph} stroke={CSS_THEME.axis} strokeWidth={1.2} />
+        <line x1={pad.left} y1={pad.top} x2={pad.left} y2={pad.top + ph} stroke={CSS_THEME.axis} strokeWidth={1.2} />
+        {plot.xLabel && <text x={pad.left + pw / 2} y={H - 3} textAnchor="middle" fontSize={9.5} fill={CSS_THEME.label}>{plot.xLabel}</text>}
+        {plot.yLabel && <text x={11} y={pad.top + ph / 2} textAnchor="middle" fontSize={9.5} fill={CSS_THEME.label} transform={`rotate(-90 11 ${pad.top + ph / 2})`}>{plot.yLabel}</text>}
 
         <g clipPath={`url(#${uid}-clip)`}>
           {plot.series.map((s, si) => {
-            const color = theme.colors[si % theme.colors.length]
+            const color = CSS_THEME.colors[si % CSS_THEME.colors.length]
             return (
               <g key={si}>
                 {s.points.map(([px, py], idx) => {
@@ -653,23 +584,7 @@ function ScatterChart({ plot, theme, uid }: { plot: ScatterPlot; theme: ChartThe
   )
 }
 
-function arcSectorPath(cx: number, cy: number, outerR: number, innerR: number, startAngle: number, endAngle: number): string {
-  const large = endAngle - startAngle > Math.PI ? 1 : 0
-  const x1 = cx + outerR * Math.cos(startAngle)
-  const y1 = cy + outerR * Math.sin(startAngle)
-  const x2 = cx + outerR * Math.cos(endAngle)
-  const y2 = cy + outerR * Math.sin(endAngle)
-  if (innerR <= 0) {
-    return `M${cx},${cy}L${x1.toFixed(2)},${y1.toFixed(2)}A${outerR},${outerR} 0 ${large} 1 ${x2.toFixed(2)},${y2.toFixed(2)}Z`
-  }
-  const ix1 = cx + innerR * Math.cos(endAngle)
-  const iy1 = cy + innerR * Math.sin(endAngle)
-  const ix2 = cx + innerR * Math.cos(startAngle)
-  const iy2 = cy + innerR * Math.sin(startAngle)
-  return `M${x1.toFixed(2)},${y1.toFixed(2)}A${outerR},${outerR} 0 ${large} 1 ${x2.toFixed(2)},${y2.toFixed(2)}L${ix1.toFixed(2)},${iy1.toFixed(2)}A${innerR},${innerR} 0 ${large} 0 ${ix2.toFixed(2)},${iy2.toFixed(2)}Z`
-}
-
-function PieChart({ plot, theme }: { plot: PiePlot; theme: ChartTheme }) {
+function PieChart({ plot }: { plot: PiePlot }) {
   const W = 320
   const H = 188
   const cx = W / 2
@@ -696,10 +611,10 @@ function PieChart({ plot, theme }: { plot: PiePlot; theme: ChartTheme }) {
         start,
         end,
         mid: (start + end) / 2,
-        color: theme.colors[index % theme.colors.length],
+        color: CSS_THEME.colors[index % CSS_THEME.colors.length],
       }
     })
-  }, [plot.items, total, theme.colors])
+  }, [plot.items, total])
 
   const activeSlice = active !== null ? slices[active] : undefined
 
@@ -729,7 +644,7 @@ function PieChart({ plot, theme }: { plot: PiePlot; theme: ChartTheme }) {
               rows: [{
                 color: slice.color,
                 label: `${(slice.share * 100).toFixed(1)}%`,
-                value: `${formatNumber(slice.item.value)}${plot.unit ? ' ' + plot.unit : ''}`,
+                value: `${formatPlotNumber(slice.item.value)}${plot.unit ? ' ' + plot.unit : ''}`,
               }],
             })
           }
@@ -737,7 +652,7 @@ function PieChart({ plot, theme }: { plot: PiePlot; theme: ChartTheme }) {
             return (
               <g key={slice.index} onMouseEnter={handleHover} style={{ cursor: 'pointer' }}>
                 <circle cx={cx} cy={cy} r={outerR} fill={slice.color} />
-                {innerR > 0 && <circle cx={cx} cy={cy} r={innerR} fill={theme.surface} />}
+                {innerR > 0 && <circle cx={cx} cy={cy} r={innerR} fill={CSS_THEME.surface} />}
               </g>
             )
           }
@@ -746,7 +661,7 @@ function PieChart({ plot, theme }: { plot: PiePlot; theme: ChartTheme }) {
               key={slice.index}
               d={arcSectorPath(cx, cy, outerR, innerR, slice.start, slice.end)}
               fill={slice.color}
-              stroke={theme.surface}
+              stroke={CSS_THEME.surface}
               strokeWidth={1.6}
               transform={`translate(${tx.toFixed(2)} ${ty.toFixed(2)})`}
               opacity={active === null || isActive ? 0.94 : 0.62}
@@ -757,10 +672,10 @@ function PieChart({ plot, theme }: { plot: PiePlot; theme: ChartTheme }) {
         })}
         {plot.kind === 'donut' && (
           <g pointerEvents="none">
-            <text x={cx} y={cy - 3} textAnchor="middle" fontSize={14} fontWeight={700} fill={theme.axis} className="note-plot-donut-main">
-              {activeSlice ? `${(activeSlice.share * 100).toFixed(1)}%` : formatNumber(total)}
+            <text x={cx} y={cy - 3} textAnchor="middle" fontSize={14} fontWeight={700} fill={CSS_THEME.axis} className="note-plot-donut-main">
+              {activeSlice ? `${(activeSlice.share * 100).toFixed(1)}%` : formatPlotNumber(total)}
             </text>
-            <text x={cx} y={cy + 13} textAnchor="middle" fontSize={9.5} fill={theme.label}>
+            <text x={cx} y={cy + 13} textAnchor="middle" fontSize={9.5} fill={CSS_THEME.label}>
               {activeSlice
                 ? (activeSlice.item.label.length > 8 ? activeSlice.item.label.slice(0, 7) + '…' : activeSlice.item.label)
                 : (plot.unit ? `总计 (${plot.unit})` : '总计')}
@@ -773,24 +688,39 @@ function PieChart({ plot, theme }: { plot: PiePlot; theme: ChartTheme }) {
   )
 }
 
-type PlotControls = { remove: () => void; startDrag: (event: DragEvent<HTMLButtonElement>) => void; endDrag: () => void }
+export type VisualControls = {
+  remove: () => void
+  startDrag: (event: DragEvent<HTMLButtonElement>) => void
+  endDrag: () => void
+}
 
-export function NotePlot({ token, onReference, controls }: { token: PlotToken; onReference?: (data: PlotData) => void; controls?: PlotControls }) {
-  const { dark } = useAtlasThemeContext()
-  const theme = chartTheme(dark)
+export function NoteVisual({
+  token,
+  onReference,
+  controls,
+}: {
+  token: NoteVisualToken
+  onReference?: (artifact: SafeThemedSvgArtifact) => void
+  controls?: VisualControls
+}) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const root = useRef<HTMLElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   const [menu, setMenu] = useState(false)
   useEffect(() => { if (menu) button.current?.focus({ preventScroll: true }) }, [menu])
-  const { data } = token
-  if (!data) return (
-    <figure className="note-plot note-plot-invalid">
-      <figcaption>{token.error ?? '图块无法读取'}</figcaption>
-      <pre><code>{token.source}</code></pre>
-    </figure>
-  )
-  const title = data.title ?? plotKindTitle[data.kind]
+
+  const { artifact } = token
+  if (!artifact) {
+    return (
+      <figure className="note-plot note-plot-invalid">
+        <figcaption>{token.error ?? '图块无法读取'}</figcaption>
+        <pre><code>{token.source}</code></pre>
+      </figure>
+    )
+  }
+
+  const { title, plot } = artifact
+  const hasFormulaTitle = title.includes('$') || title.includes('\\(')
   const close = () => { setMenu(false); root.current?.focus({ preventScroll: true }) }
   const open = () => {
     const selection = root.current?.ownerDocument.getSelection()
@@ -798,15 +728,13 @@ export function NotePlot({ token, onReference, controls }: { token: PlotToken; o
       selection.removeAllRanges()
     setMenu(true)
   }
-  const pieTotal = data.kind === 'pie' || data.kind === 'donut'
-    ? data.items.reduce((sum, item) => sum + item.value, 0)
-    : 0
 
   return (
     <figure
-      className="note-plot"
+      className={`note-plot${artifact.kind === 'svg' ? ' note-visual-svg-figure' : ''}`}
       ref={root}
-      data-note-plot={data.id}
+      data-note-plot={artifact.id}
+      data-visual-kind={artifact.kind}
       tabIndex={onReference ? 0 : undefined}
       aria-label={title}
       onContextMenu={onReference ? event => { event.preventDefault(); event.stopPropagation(); open() } : undefined}
@@ -819,116 +747,66 @@ export function NotePlot({ token, onReference, controls }: { token: PlotToken; o
         }
       } : undefined}
     >
-      <figcaption>{title}</figcaption>
-      {data.kind === 'function' ? (
-        <FunctionChart plot={data} expressions={token.expressions ?? []} theme={theme} uid={uid} />
-      ) : data.kind === 'scatter' ? (
-        <ScatterChart plot={data} theme={theme} uid={uid} />
-      ) : data.kind === 'pie' || data.kind === 'donut' ? (
-        <PieChart plot={data} theme={theme} />
+      <figcaption>{hasFormulaTitle ? <InlineRichText text={title} /> : title}</figcaption>
+
+      {artifact.kind === 'svg' || !plot ? (
+        <div
+          className="note-plot-surface note-visual-svg-surface"
+          data-plot-art
+          dangerouslySetInnerHTML={{ __html: artifact.svg }}
+        />
+      ) : plot.kind === 'function' ? (
+        <FunctionChart plot={plot} expressions={artifact.expressions ?? []} uid={uid} />
+      ) : plot.kind === 'scatter' ? (
+        <ScatterChart plot={plot} uid={uid} />
+      ) : plot.kind === 'pie' || plot.kind === 'donut' ? (
+        <PieChart plot={plot} />
       ) : (
-        <StatisticsChart plot={data} theme={theme} uid={uid} />
+        <StatisticsChart plot={plot} uid={uid} />
       )}
 
-      <ul className="note-plot-legend">
-        {data.kind === 'function' ? data.series.map((item, i) => {
-          const formula = token.expressions?.[i]
-          const html = formula && mathMarkup('y=' + plotExpressionTex(formula), false)
-          return (
-            <li key={i}>
-              <span className="note-plot-key" style={{ color: theme.colors[i % theme.colors.length] }} data-plot-art aria-hidden="true">{['━', '┄', '┅'][i % 3]}</span>
-              {item.label && <span>{item.label}</span>}
-              <span
-                className="note-plot-formula"
-                data-note-formula={'y = ' + item.expression}
-                dangerouslySetInnerHTML={html ? { __html: html } : undefined}
-              >
-                {html ? undefined : 'y = ' + item.expression}
-              </span>
-            </li>
-          )
-        }) : data.kind === 'pie' || data.kind === 'donut' ? data.items.map((item, i) => {
-          const pct = pieTotal > 0 ? ((item.value / pieTotal) * 100).toFixed(1) : '0.0'
-          return (
-            <li key={i}>
-              <span className="note-plot-key" style={{ color: theme.colors[i % theme.colors.length] }} data-plot-art aria-hidden="true">●</span>
-              <span>{item.label} {pct}%</span>
-            </li>
-          )
-        }) : data.series.map((item, i) => (
-          <li key={i}>
-            <span className="note-plot-key" style={{ color: theme.colors[i % theme.colors.length] }} data-plot-art aria-hidden="true">{['●', '■', '◆'][i % 3]}</span>
-            <span>{item.label}{item.unit && '（' + item.unit + '）'}</span>
-          </li>
-        ))}
-      </ul>
+      {artifact.legend && artifact.legend.length > 0 && (
+        <ul className="note-plot-legend">
+          {artifact.legend.map((item, i) => {
+            const html = item.formulaTex ? mathMarkup(item.formulaTex, false) : null
+            return (
+              <li key={i}>
+                <span className="note-plot-key" style={{ color: item.colorVar }} data-plot-art aria-hidden="true">{item.symbol}</span>
+                {item.label && <span>{item.label}</span>}
+                {item.formulaSource && (
+                  <span
+                    className="note-plot-formula"
+                    data-note-formula={item.formulaSource}
+                    dangerouslySetInnerHTML={html ? { __html: html } : undefined}
+                  >
+                    {html ? undefined : item.formulaSource}
+                  </span>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
 
-      {data.kind === 'function' ? (
-        <p className="note-plot-range">x ∈ [{data.xRange.join(', ')}]，y ∈ [{data.yRange.join(', ')}]</p>
-      ) : data.kind === 'scatter' ? (
+      {artifact.rangeText && <p className="note-plot-range">{artifact.rangeText}</p>}
+
+      {artifact.table && (
         <details className="note-plot-data">
           <summary>数据</summary>
           <table>
             <thead>
               <tr>
-                <th scope="col">系列</th>
-                <th scope="col">{data.xLabel ?? 'X'}</th>
-                <th scope="col">{data.yLabel ?? 'Y'}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.series.flatMap((item, si) =>
-                item.points.map(([x, y], pi) => (
-                  <tr key={`${si}-${pi}`}>
-                    <th scope="row">{item.label}</th>
-                    <td>{formatNumber(x)}</td>
-                    <td>{formatNumber(y)}{item.unit ? ` ${item.unit}` : ''}</td>
-                  </tr>
-                )),
-              )}
-            </tbody>
-          </table>
-        </details>
-      ) : data.kind === 'pie' || data.kind === 'donut' ? (
-        <details className="note-plot-data">
-          <summary>数据</summary>
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">类目</th>
-                <th scope="col">数值{data.unit ? `（${data.unit}）` : ''}</th>
-                <th scope="col">占比</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.items.map((item, index) => (
-                <tr key={index}>
-                  <th scope="row">{item.label}</th>
-                  <td>{formatNumber(item.value)}</td>
-                  <td>{pieTotal > 0 ? ((item.value / pieTotal) * 100).toFixed(1) : '0.0'}%</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </details>
-      ) : (
-        <details className="note-plot-data">
-          <summary>数据</summary>
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">类目</th>
-                {data.series.map((item, index) => (
-                  <th scope="col" key={index}>{item.label}{item.unit && '（' + item.unit + '）'}</th>
+                {artifact.table.headers.map((header, i) => (
+                  <th scope="col" key={i}>{header}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {data.categories.map((label, index) => (
-                <tr key={index}>
-                  <th scope="row">{label}</th>
-                  {data.series.map((item, series) => (
-                    <td key={series}>{item.values[index] ?? '缺值'}</td>
+              {artifact.table.rows.map((row, ri) => (
+                <tr key={ri}>
+                  <th scope="row">{row[0]}</th>
+                  {row.slice(1).map((cell, ci) => (
+                    <td key={ci}>{cell}</td>
                   ))}
                 </tr>
               ))}
@@ -939,7 +817,7 @@ export function NotePlot({ token, onReference, controls }: { token: PlotToken; o
 
       {menu && onReference && (
         <div className="note-plot-menu" role="menu" aria-label="图块操作">
-          <button type="button" role="menuitem" ref={button} onClick={() => { close(); onReference(data) }}>添加到 DSH 提问框</button>
+          <button type="button" role="menuitem" ref={button} onClick={() => { close(); onReference(artifact) }}>添加到 DSH 提问框</button>
         </div>
       )}
       {controls && (

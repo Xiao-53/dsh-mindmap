@@ -35,7 +35,7 @@ function fullCreateContext(map: KnowledgeMap, hasNotesDir = true): WarningInspec
 }
 
 test('findIndentedDshPlots 精确检出列表/引用块缩进图块并跳过外层代码块示例', () => {
-  // 正例 1：列表项内缩进 dsh-plot
+  // 正例 1：列表项内缩进 dsh-plot（精确返回第 4 行）
   const listIndented = [
     '## 实现步骤',
     '',
@@ -44,7 +44,23 @@ test('findIndentedDshPlots 精确检出列表/引用块缩进图块并跳过外�
     '  {"version":1,"id":"p1","kind":"function","series":[{"expression":"x^2"}]}',
     '  ```',
   ].join('\n')
-  assert.equal(findIndentedDshPlots(listIndented).length, 1)
+  const listHits = findIndentedDshPlots(listIndented)
+  assert.equal(listHits.length, 1)
+  assert.equal(listHits[0].line, 4)
+  assert.equal(listHits[0].kind, 'plot')
+
+  // 正例 1b：列表项内缩进 dsh-svg（精确返回第 3 行）
+  const listSvg = [
+    '- 架构说明：',
+    '',
+    '  ```dsh-svg id="s1" title="图"',
+    '  <svg viewBox="0 0 100 50"><rect x="0" y="0" width="100" height="50"/></svg>',
+    '  ```',
+  ].join('\n')
+  const svgHits = findIndentedDshPlots(listSvg)
+  assert.equal(svgHits.length, 1)
+  assert.equal(svgHits[0].line, 3)
+  assert.equal(svgHits[0].kind, 'svg')
 
   // 正例 2：引用块内 dsh-plot
   const quoted = [

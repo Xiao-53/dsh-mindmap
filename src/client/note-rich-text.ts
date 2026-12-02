@@ -1,16 +1,18 @@
 import { inlineSourcePoints, isFormula, lexNote, noteBlocks, noteImageToken } from '../shared/note-markdown.ts'
-import { isPlot, type PlotToken } from '../shared/note-plot.ts'
-export function safeHref(href: string): string | undefined {
-  return /^(https?:\/\/|mailto:|#)/i.test(href) ? href : undefined
-}
+import { isVisual, type NoteVisualToken } from '../shared/note-visual.ts'
 import { formulaElement } from './note-math.ts'
 import type { Token, Tokens } from 'marked'
 
+export function safeHref(href: string): string | undefined {
+  const trimmed = href.trim()
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return undefined
+  return /^(https?:\/\/|mailto:|#)/i.test(trimmed) ? trimmed : undefined
+}
+
 type RichToken = Token & { text?: string; tokens?: Token[] }
-export type PlotHost = { element: HTMLElement; token: PlotToken }
+export type PlotHost = { element: HTMLElement; token: NoteVisualToken }
 type SourcePoints = WeakMap<Node, { text: string; offsets: number[] }>
 const projectedPoints = new WeakMap<HTMLElement, SourcePoints>()
-const listPrefix = /^ {0,3}(?:([-+*])|(\d{1,9})([.)]))[ \t\u00a0]+/
 
 export function noteImage(document: Document, raw: string, alt: string, src?: string, onRemove?: () => void): HTMLElement {
   const wrapper = document.createElement('span')
@@ -64,17 +66,17 @@ export function loadRichNote(root: HTMLElement, markdown: string, resource: (hre
     return node
   }
   const render = (token: RichToken): Node => {
-    if (isPlot(token)) {
+    if (isVisual(token)) {
       const block = document.createElement('div')
       block.className = 'note-plot-host'
       block.contentEditable = 'false'
-      block.dataset.noteLockedPlot = token.source
+      block.dataset.noteLockedPlot = ''
       plots.push({ element: block, token })
       return block
     }
-    const element = (tag: string, tokens = token.tokens) => {
+    const element = (tag: string, innerTokens = token.tokens) => {
       const output = document.createElement(tag)
-      if (tokens) output.append(...tokens.map(render))
+      if (innerTokens) output.append(...innerTokens.map(render))
       else if (token.text) output.append(literal(token))
       return output
     }
@@ -90,11 +92,7 @@ export function loadRichNote(root: HTMLElement, markdown: string, resource: (hre
       case 'space': return document.createTextNode('')
       case 'paragraph': return element('p')
       case 'heading': return element(`h${(token as Tokens.Heading).depth}`)
-      case 'strong': case 'em': {
-        const emphasis = element(token.type)
-        emphasis.dataset.noteEmphasis = (token.raw.startsWith('_') ? '_' : '*').repeat(token.type === 'strong' ? 2 : 1)
-        return emphasis
-      }
+      case 'strong': case 'em': return element(token.type)
       case 'del': return element('del')
       case 'codespan': return element('code')
       case 'code': {
@@ -108,43 +106,30 @@ export function loadRichNote(root: HTMLElement, markdown: string, resource: (hre
       case 'blockquote': return element('blockquote')
       case 'link': {
         const target = token as Tokens.Link
-        const url = safeHref(target.href) ?? resource(target.href)
+        const url = safeHref(target.href)
         const link = element(url ? 'a' : 'span')
         if (url) {
           link.setAttribute('href', url)
           if (!url.startsWith('#')) {
             link.setAttribute('target', '_blank')
-            link.setAttribute('rel', 'noreferrer')
+            link.setAttribute('rel', 'noreferrer noopener')
           }
         }
         link.className = 'note-rich-link'
-        link.dataset.noteHref = (token as Tokens.Link).href
-        link.dataset.noteTitle = (token as Tokens.Link).title ?? ''
         return link
       }
       case 'list': {
         const { ordered, start, items } = token as Tokens.List
         const list = document.createElement(ordered ? 'ol' : 'ul')
         if (list instanceof HTMLOListElement && typeof start === 'number') list.start = start
-        const marker = listPrefix.exec(token.raw)
-        if (marker) list.dataset.noteListMarker = marker[1] ?? marker[3]
         for (const item of items) {
           const li = element('li', item.tokens)
-          if (item.task) {
-            li.dataset.noteTask = item.checked ? 'x' : ' '
-            // marked 可将复选框作为独立 token 提供。
-            const checkbox = li.querySelector('[data-note-checkbox]')
-            if (checkbox) checkbox.remove()
-          }
+          if (item.task) li.dataset.noteTask = item.checked ? 'x' : ' '
           list.append(li)
         }
         return list
       }
-      case 'checkbox': {
-        const mark = document.createElement('span')
-        mark.dataset.noteCheckbox = ''
-        return mark
-      }
+      case 'checkbox': return document.createTextNode('')
       case 'table': {
         const { header, rows } = token as Tokens.Table
         const wrapper = document.createElement('div')
@@ -165,22 +150,13 @@ export function loadRichNote(root: HTMLElement, markdown: string, resource: (hre
         if (token.tokens) return element('span')
         return literal(token)
       }
-      case 'escape': {
-        // 保留转义的美元语义，附近正文编辑时不可把它重新识别成定界符。
-        if (token.text !== '$') return document.createTextNode(token.text ?? token.raw)
-        const literal = document.createElement('span')
-        literal.dataset.noteLiteral = token.raw
-        literal.contentEditable = 'false'
-        literal.textContent = token.text
-        return literal
-      }
+      case 'escape': return document.createTextNode(token.text ?? token.raw)
       default: {
-        const literal = document.createElement('span')
-        literal.contentEditable = 'false'
-        literal.dataset.noteLiteral = token.raw
-        if (token.type === 'def') literal.hidden = true
-        else literal.textContent = token.text ?? token.raw
-        return literal
+        // 原始 HTML 永远以纯文本节点安全呈现，绝不写入 innerHTML。
+        const span = document.createElement('span')
+        if (token.type === 'def') span.hidden = true
+        else span.textContent = token.text ?? token.raw
+        return span
       }
     }
   }

@@ -1,9 +1,9 @@
 import { isFormula } from '../shared/note-markdown.ts'
 import type { Token, Tokens } from 'marked'
 import { noteSections } from '../shared/note-sections.ts'
-import { isPlot, plotText } from '../shared/note-plot.ts'
+import { isVisual } from '../shared/note-visual.ts'
 export function tokenText(token: Token): string {
-  if (isPlot(token)) return token.data ? plotText(token.data) : token.source
+  if (isVisual(token)) return token.artifact ? token.artifact.plainText : token.source
   if (isFormula(token)) return token.source
   const t = token as Token & {
     tokens?: Token[]

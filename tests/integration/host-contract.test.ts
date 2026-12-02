@@ -185,7 +185,7 @@ test('/mindmap 渐进式 Skill 目录、<=450 字符描述门禁、atlas_guide �
   for (const rule of ['expectedFingerprint', 'removeNoteIds', 'insertNote', 'preview_required', 'incompleteCreates', 'create_discarded']) {
     assert.ok(mindmapGuides.edit.content.includes(rule), `edit.md 缺少关键约束：${rule}`)
   }
-  for (const rule of ['dsh-plot', 'function', 'bar', 'line', 'area', 'scatter', 'pie', 'donut']) {
+  for (const rule of ['dsh-plot', 'dsh-svg', '--atlas-ink', 'viewBox', 'function', 'bar', 'line', 'area', 'scatter', 'pie', 'donut']) {
     assert.ok(mindmapGuides.plots.content.includes(rule), `plots.md 缺少关键约束：${rule}`)
   }
 

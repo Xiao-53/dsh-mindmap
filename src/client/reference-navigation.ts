@@ -3,8 +3,7 @@ import { noteProjection } from './selection.ts'
 import type { MapSnapshot } from '../shared/map-types.ts'
 import type { ReferenceSnapshot } from './reference-source.ts'
 import { locateNoteAnchor } from '../shared/note-position.ts'
-import { noteBlocks, notePlots } from '../shared/note-markdown.ts'
-import { plotContent } from '../shared/note-plot.ts'
+import { noteBlocks, noteVisuals } from '../shared/note-markdown.ts'
 import { sameWorkspaceKey } from '../shared/workspace-path.ts'
 export function resolveReference(
   ref: ReferenceSnapshot,
@@ -96,8 +95,8 @@ export function highlightReference(
 }
 
 export function focusPlotReference(container: HTMLElement, ref: ReferenceSnapshot, markdown: string): boolean {
-  const current = notePlots(markdown).find(token => token.data?.id === ref.plotId)
-  if (!current?.data || plotContent(current.data) !== ref.plotContent) return false
+  const current = noteVisuals(markdown).find(token => token.artifact?.id === ref.plotId)
+  if (!current?.artifact || current.artifact.canonicalContent !== ref.plotContent) return false
   const element = [...container.querySelectorAll<HTMLElement>('[data-note-plot]')]
     .find(item => item.dataset.notePlot === ref.plotId)
   if (!element) return false

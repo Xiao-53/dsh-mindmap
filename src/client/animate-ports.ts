@@ -1,17 +1,17 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { routeSegments } from '../shared/edge-geometry.ts'
-import type { createConnections, Port, Rect, RoutingOptions } from '../shared/edge-geometry.ts'
+import { routeSegments } from '../shared/edge-routing.ts'
+import type { Port, Rect, RoutedConnections, RoutingOptions } from '../shared/edge-routing.ts'
 
 const DURATION = 180
-const requestFrame = (cb: FrameRequestCallback): number =>
+export const requestFrame = (cb: FrameRequestCallback): number =>
   typeof requestAnimationFrame === 'function'
     ? requestAnimationFrame(cb)
     : Number(setTimeout(() => cb(performance.now()), 16))
-const cancelFrame = (id: number): void => {
+export const cancelFrame = (id: number): void => {
   if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id)
   else clearTimeout(id)
 }
-type Connections = ReturnType<typeof createConnections>
+type Connections = RoutedConnections
 interface Motion { from:number; to:number; start:number }
 const wrap = (value:number) => ((value % 4) + 4) % 4
 const position = (motion:Motion,time:number) => {

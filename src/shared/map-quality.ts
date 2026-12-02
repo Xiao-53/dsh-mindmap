@@ -2,8 +2,9 @@ import { walkTokens } from 'marked'
 import { AUTHORING_THRESHOLDS } from './authoring-policy.ts'
 import type { Group, KnowledgeMap, KnowledgeNode, Relation, View } from './map-types.ts'
 import { visualCharWidth } from './inline-visual.ts'
-import { inlineFormulaSpans, isFormula, lexNote, notePlots } from './note-markdown.ts'
+import { inlineFormulaSpans, isFormula, lexNote, noteVisuals } from './note-markdown.ts'
 import { mathMarkup } from './note-math.ts'
+import { hasVisualFence, scanVisualFences, type VisualFenceKind } from './visual-fence.ts'
 
 export { visualCharWidth }
 
@@ -117,73 +118,29 @@ export function finalizeWarnings(raw: AtlasWarning[], maxWarnings = MAX_WARNINGS
 export interface IndentedPlotHit {
   line: number
   snippet: string
+  kind?: VisualFenceKind
 }
 
 /**
- * 轻量逐行围栏状态机：跳过顶层外层非 `dsh-plot` 代码围栏内所有行，
- * 对比非外层代码块中候选 `dsh-plot` 围栏数与 `notePlots(markdown).length`，定位缩进或引用块内静默退化图块。
+ * 复用 `visual-fence.ts` 统一视觉围栏扫描器：跳过顶层外层非视觉代码围栏内所有行，
+ * 识别所有位于列表项、引用块或缩进中的 `dsh-plot` 与 `dsh-svg` 围栏并返回精确 1-based 行号。
  */
 export function findIndentedDshPlots(markdown: string): IndentedPlotHit[] {
-  if (!markdown || !markdown.includes('dsh-plot')) return []
-  const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
-  let outerFence: { char: '`' | '~'; len: number } | null = null
-  let inTopPlot: { len: number } | null = null
-  let candidateCount = 0
-  const indentedHits: IndentedPlotHit[] = []
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]
-    if (outerFence) {
-      const closeMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)
-      if (closeMatch && closeMatch[1][0] === outerFence.char && closeMatch[1].length >= outerFence.len) {
-        outerFence = null
-      }
-      continue
-    }
-    if (inTopPlot) {
-      const closeTicks = /^ {0,3}(`{3,})[ \t]*$/.exec(line)
-      if (closeTicks && closeTicks[1].length >= inTopPlot.len) {
-        inTopPlot = null
-        continue
-      }
-      if (!line.trim() || /^ {0,3}(?:`{3,}|~{3,})/.test(line)) {
-        inTopPlot = null
-        // 非闭合结束时当前行可能是另一个顶层围栏，继续向下判断。
-        if (!line.trim()) continue
-      } else {
-        continue
-      }
-    }
-
-    const topFence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
-    if (topFence) {
-      const char = topFence[1][0] as '`' | '~'
-      const len = topFence[1].length
-      const info = topFence[2]
-      if (char === '`' && /^dsh-plot[ \t]*$/.test(info)) {
-        candidateCount++
-        inTopPlot = { len }
-        continue
-      }
-      if (!(char === '`' && info.includes('`'))) {
-        outerFence = { char, len }
-        continue
-      }
-    }
-
-    const stripped = line.replace(/^(?:[ \t>]+|(?:[-+*]|\d{1,9}[.)])[ \t]+)+/, '')
-    if (stripped !== line && /^`{3,}dsh-plot[ \t]*$/.test(stripped)) {
-      candidateCount++
-      indentedHits.push({
-        line: i + 1,
-        snippet: line.trim().slice(0, 60),
+  if (!markdown || !hasVisualFence(markdown)) return []
+  const scanned = scanVisualFences(markdown)
+  if (scanned.length === 0) return []
+  const parsedStarts = new Set(noteVisuals(markdown).map(visual => visual.start))
+  const hits: IndentedPlotHit[] = []
+  for (const fence of scanned) {
+    if (fence.indented || !parsedStarts.has(fence.startOffset)) {
+      hits.push({
+        line: fence.startLine,
+        snippet: fence.snippet,
+        kind: fence.kind,
       })
     }
   }
-
-  const parsedCount = notePlots(markdown).length
-  if (candidateCount <= parsedCount) return []
-  return indentedHits.length > 0 ? indentedHits : [{ line: 1, snippet: 'dsh-plot' }]
+  return hits
 }
 
 export interface InvalidFormulaHit {
@@ -245,12 +202,13 @@ function checkNodeP0Warnings(
     const plotHits = findIndentedDshPlots(markdown)
     if (plotHits.length > 0) {
       const first = plotHits[0]
+      const fenceTag = first.kind === 'svg' ? 'dsh-svg' : 'dsh-plot'
       warnings.push({
         code: 'indented_dsh_plot',
         severity: 'P0',
         scope: `node:${node.id}`,
-        message: `节点 ${node.id} 正文第 ${first.line} 行存在缩进或位于引用块内的 dsh-plot 图块（${first.snippet}），前端将静默退化为普通代码块。`,
-        fixHint: '请将该 dsh-plot 围栏取消缩进并移至 Markdown 顶层，前后各保留一个空行。',
+        message: `节点 ${node.id} 正文第 ${first.line} 行存在缩进或位于引用块内的 ${fenceTag} 图块（${first.snippet}），前端将静默退化为普通代码块。`,
+        fixHint: `请将该 ${fenceTag} 围栏取消缩进并移至 Markdown 顶层，前后各保留一个空行。`,
       })
     }
   }
@@ -845,7 +803,7 @@ function computeMapTier3Features(map: KnowledgeMap, notes: Record<string, string
   const reusedNodes = [...viewIdsByNode.values()].filter(s => s.size > 1).length
   const plotNodes = map.nodes.filter(n => {
     const md = notes[n.id] ?? ''
-    return notePlots(md).some(p => Boolean(p.data))
+    return noteVisuals(md).some(p => Boolean(p.artifact))
   }).length
 
   return {

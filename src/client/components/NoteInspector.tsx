@@ -10,7 +10,7 @@ import { readableNote, copyNote } from '../copy-note.ts'
 import { focusNotePosition, focusPlotReference, highlightReference } from '../reference-navigation.ts'
 import type { ReferenceSnapshot } from '../reference-source.ts'
 import { referenceContentDigest } from '../reference-source.ts'
-import type { PlotData } from '../../shared/note-plot.ts'
+import type { SafeThemedSvgArtifact } from '../../shared/note-visual.ts'
 export function NoteInspector({
   snapshot,
   editSession, bodyEditor, viewId,
@@ -42,7 +42,7 @@ export function NoteInspector({
   onClose: () => void
   onFinishEdit?: (finish: () => void) => void
   onInsert?: (selection: SelectionSnapshot) => void
-  onPlotReference?: (plot: PlotData) => void
+  onPlotReference?: (visual: SafeThemedSvgArtifact) => void
   onPositionReference?: (anchor: NoteAnchor, text: string) => void
   onRetry?: () => void
   notify: (text: string) => void

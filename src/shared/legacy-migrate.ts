@@ -1,296 +1,20 @@
 import { availableModes } from './layout.ts'
 import { librarySchema, type MapLibrary } from './library.ts'
 import type { KnowledgeMap, MapLayout, MapSnapshot, ViewLayout } from './map-types.ts'
+import {
+  isValidNormalizedPlot,
+  normalizeLegacyPlotJson,
+  type PlotNormalizeResult,
+} from './note-visual.ts'
 import { idSchema } from './validate-map.ts'
+import { scanVisualFences } from './visual-fence.ts'
 
-const PLOT_KIND_ALIASES: Record<string, string> = {
-  fn: 'function',
-  func: 'function',
-  curve: 'function',
-  math: 'function',
-  equation: 'function',
-  column: 'bar',
-  columns: 'bar',
-  bars: 'bar',
-  histogram: 'bar',
-  lines: 'line',
-  areas: 'area',
-  points: 'scatter',
-  xy: 'scatter',
-  ring: 'donut',
-  doughnut: 'donut',
-  pies: 'pie',
-}
+export { normalizeLegacyPlotJson, type PlotNormalizeResult }
 
 const LEGACY_IMAGE_LINK = /(?<!!)\[图片\]\(((?:\.\.\/)*assets\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.image\.json)\)/gi
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function stableHash32(input: string): string {
-  let hash = 0x811c9dc5
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0')
-}
-
-function stripTrailingCommas(json: string): string {
-  let out = ''
-  let inString = false
-  let escaped = false
-  for (let i = 0; i < json.length; i++) {
-    const ch = json[i]
-    if (inString) {
-      out += ch
-      if (escaped) escaped = false
-      else if (ch === '\\') escaped = true
-      else if (ch === '"') inString = false
-      continue
-    }
-    if (ch === '"') {
-      inString = true
-      out += ch
-      continue
-    }
-    if (ch === ',') {
-      let j = i + 1
-      while (j < json.length && /\s/.test(json[j])) j++
-      if (json[j] === '}' || json[j] === ']') continue
-    }
-    out += ch
-  }
-  return out
-}
-
-function sanitizeId(raw: unknown, seed: string): { id: string; changed: boolean } {
-  if (typeof raw === 'string' && idSchema.safeParse(raw).success) return { id: raw, changed: false }
-  if (typeof raw === 'string') {
-    const cleaned = raw.trim().replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48)
-    if (cleaned && idSchema.safeParse(cleaned).success) return { id: cleaned, changed: true }
-  }
-  return { id: `plot-${stableHash32(seed)}`, changed: true }
-}
-
-export interface PlotNormalizeResult {
-  value: Record<string, unknown>
-  migrated: boolean
-  reasons: string[]
-}
-
-/**
- * 将历史或非严格写法的 dsh-plot JSON 对象归一化为当前 version: 1 规范形态。
- * 无法解析为 JSON 对象时返回 undefined，由上层按原错误回退处理。
- */
-export function normalizeLegacyPlotJson(rawJson: string): PlotNormalizeResult | undefined {
-  let parsed: unknown
-  let migrated = false
-  const reasons: string[] = []
-  try {
-    parsed = JSON.parse(rawJson)
-  } catch {
-    const stripped = stripTrailingCommas(rawJson)
-    if (stripped === rawJson) return undefined
-    try {
-      parsed = JSON.parse(stripped)
-      migrated = true
-      reasons.push('清理非标准 JSON 尾随逗号')
-    } catch {
-      return undefined
-    }
-  }
-  if (!isRecord(parsed)) return undefined
-
-  const src = { ...parsed }
-  const out: Record<string, unknown> = {}
-
-  // 1. version 归一化
-  if (src.version === 1) {
-    out.version = 1
-  } else if (src.version === undefined || src.version === '1' || src.version === '1.0') {
-    out.version = 1
-    migrated = true
-    reasons.push('补齐 version: 1')
-  } else {
-    // 明确声明了不受支持的更高版本，不做强制降级
-    return { value: src, migrated: false, reasons: [] }
-  }
-
-  // 2. id 归一化
-  const idRes = sanitizeId(src.id, rawJson)
-  out.id = idRes.id
-  if (idRes.changed) {
-    migrated = true
-    reasons.push('规范化图块 ID')
-  }
-
-  // 3. title 保留（兼容 name 别名）
-  if (typeof src.title === 'string') out.title = src.title
-  else if (typeof src.name === 'string') {
-    out.title = src.name
-    migrated = true
-    reasons.push('将顶层 name 转为 title')
-  }
-
-  // 4. kind 别名归一化
-  let kind = typeof src.kind === 'string' ? src.kind : typeof src.type === 'string' ? src.type : undefined
-  if (typeof src.kind !== 'string' && typeof src.type === 'string') {
-    migrated = true
-    reasons.push('将 type 转为 kind')
-  }
-  if (typeof kind === 'string') {
-    const lower = kind.trim().toLowerCase()
-    if (Object.hasOwn(PLOT_KIND_ALIASES, lower)) {
-      kind = PLOT_KIND_ALIASES[lower]
-      migrated = true
-      reasons.push(`将图型别名转为 ${kind}`)
-    } else if (lower !== kind) {
-      kind = lower
-      migrated = true
-      reasons.push(`规范化图型大小写为 ${kind}`)
-    }
-  }
-  if (!kind) {
-    if (typeof src.expression === 'string' || typeof src.expr === 'string' || typeof src.formula === 'string') {
-      kind = 'function'
-      migrated = true
-      reasons.push('按表达式字段推断 kind: function')
-    } else if (Array.isArray(src.items)) {
-      kind = 'pie'
-      migrated = true
-      reasons.push('按 items 字段推断 kind: pie')
-    }
-  }
-  if (kind !== undefined) out.kind = kind
-
-  if (kind === 'function') {
-    const xRange = src.xRange ?? src.xDomain ?? src.domain
-    const yRange = src.yRange ?? src.yDomain
-    if (src.xRange === undefined && xRange !== undefined) { migrated = true; reasons.push('转换 xRange 别名') }
-    if (src.yRange === undefined && yRange !== undefined) { migrated = true; reasons.push('转换 yRange 别名') }
-    if (xRange !== undefined) out.xRange = xRange
-    if (yRange !== undefined) out.yRange = yRange
-
-    let rawSeries = src.series
-    const singleExpr = src.expression ?? src.expr ?? src.formula ?? src.fn
-    if (!Array.isArray(rawSeries) && typeof singleExpr === 'string') {
-      rawSeries = [{ expression: singleExpr, ...(typeof src.label === 'string' ? { label: src.label } : {}) }]
-      migrated = true
-      reasons.push('将顶层函数式封装进 series')
-    }
-    if (Array.isArray(rawSeries)) {
-      out.series = rawSeries.map(item => {
-        if (typeof item === 'string') {
-          migrated = true
-          reasons.push('将字符串系列封装为对象')
-          return { expression: item }
-        }
-        if (!isRecord(item)) return item
-        const next: Record<string, unknown> = {}
-        const expr = item.expression ?? item.expr ?? item.formula ?? item.fn
-        if (item.expression === undefined && expr !== undefined) { migrated = true; reasons.push('转换 expression 别名') }
-        if (expr !== undefined) next.expression = expr
-        const label = item.label ?? item.name
-        if (item.label === undefined && label !== undefined) { migrated = true; reasons.push('转换 series.label 别名') }
-        if (label !== undefined) next.label = label
-        return next
-      })
-    }
-  } else if (kind === 'bar' || kind === 'line' || kind === 'area') {
-    const categories = src.categories ?? src.labels ?? src.x
-    if (src.categories === undefined && categories !== undefined) { migrated = true; reasons.push('转换 categories 别名') }
-    if (categories !== undefined) out.categories = categories
-
-    let rawSeries = src.series
-    const singleValues = src.values ?? src.data
-    if (!Array.isArray(rawSeries) && Array.isArray(singleValues)) {
-      rawSeries = [{
-        label: typeof src.label === 'string' ? src.label : typeof out.title === 'string' ? out.title : '数值',
-        values: singleValues,
-        ...(typeof src.unit === 'string' ? { unit: src.unit } : {}),
-      }]
-      migrated = true
-      reasons.push('将顶层数组封装进 series')
-    }
-    if (Array.isArray(rawSeries)) {
-      out.series = rawSeries.map(item => {
-        if (!isRecord(item)) return item
-        const next: Record<string, unknown> = {}
-        const label = item.label ?? item.name
-        if (item.label === undefined && label !== undefined) { migrated = true; reasons.push('转换 series.label 别名') }
-        if (label !== undefined) next.label = label
-        const values = item.values ?? item.data
-        if (item.values === undefined && values !== undefined) { migrated = true; reasons.push('转换 series.values 别名') }
-        if (values !== undefined) next.values = values
-        if (item.unit !== undefined) next.unit = item.unit
-        return next
-      })
-    }
-  } else if (kind === 'scatter') {
-    if (src.xLabel !== undefined) out.xLabel = src.xLabel
-    if (src.yLabel !== undefined) out.yLabel = src.yLabel
-    if (src.xRange !== undefined) out.xRange = src.xRange
-    if (src.yRange !== undefined) out.yRange = src.yRange
-    let rawSeries = src.series
-    if (!Array.isArray(rawSeries) && Array.isArray(src.points ?? src.data)) {
-      rawSeries = [{
-        label: typeof src.label === 'string' ? src.label : typeof out.title === 'string' ? out.title : '样本',
-        points: src.points ?? src.data,
-        ...(typeof src.unit === 'string' ? { unit: src.unit } : {}),
-      }]
-      migrated = true
-      reasons.push('将顶层点集封装进 series')
-    }
-    if (Array.isArray(rawSeries)) {
-      out.series = rawSeries.map(item => {
-        if (!isRecord(item)) return item
-        const next: Record<string, unknown> = {}
-        const label = item.label ?? item.name
-        if (item.label === undefined && label !== undefined) { migrated = true; reasons.push('转换 series.label 别名') }
-        if (label !== undefined) next.label = label
-        if (item.unit !== undefined) next.unit = item.unit
-        const rawPoints = item.points ?? item.data
-        if (item.points === undefined && rawPoints !== undefined) { migrated = true; reasons.push('转换 series.points 别名') }
-        if (Array.isArray(rawPoints)) {
-          next.points = rawPoints.map(pt => {
-            if (isRecord(pt) && typeof pt.x === 'number' && typeof pt.y === 'number') {
-              migrated = true
-              reasons.push('将对象坐标 {x,y} 转为数组 [x,y]')
-              return [pt.x, pt.y]
-            }
-            return pt
-          })
-        }
-        return next
-      })
-    }
-  } else if (kind === 'pie' || kind === 'donut') {
-    if (src.unit !== undefined) out.unit = src.unit
-    const rawItems = src.items ?? src.data ?? src.slices ?? src.series
-    if (src.items === undefined && rawItems !== undefined) { migrated = true; reasons.push('转换 items 别名') }
-    if (Array.isArray(rawItems)) {
-      out.items = rawItems.map(item => {
-        if (!isRecord(item)) return item
-        const next: Record<string, unknown> = {}
-        const label = item.label ?? item.name
-        if (item.label === undefined && label !== undefined) { migrated = true; reasons.push('转换 item.label 别名') }
-        if (label !== undefined) next.label = label
-        const value = item.value ?? item.y ?? item.count
-        if (item.value === undefined && value !== undefined) { migrated = true; reasons.push('转换 item.value 别名') }
-        if (value !== undefined) next.value = value
-        return next
-      })
-    }
-  } else {
-    return { value: src, migrated: false, reasons: [] }
-  }
-
-  // 如果原对象还有未知多余字段（会导致 strictObject 拒绝），不要默默吞掉未知合法语义：
-  // 仅当已知别名映射发生了改动时才返回 out；否则返回原对象由 strict schema 准确报错。
-  if (!migrated) return { value: src, migrated: false, reasons: [] }
-  return { value: out, migrated: true, reasons: [...new Set(reasons)] }
 }
 
 /**
@@ -535,11 +259,11 @@ export function migrateLegacyLibrary(
 
 /**
  * 规范化节点 Markdown 中的旧图片链接（补回遗漏的 !）与旧版 dsh-plot 图块 JSON。
- * 接收 parsePlot 回调以避免与 note-plot.ts 形成循环依赖。
+ * 共用 `visual-fence.ts` 单一扫描器，不触碰 `dsh-svg`、外层代码块及无法修复的坏块。
  */
 export function migrateLegacyMarkdown(
   markdown: string,
-  validateNormalizedPlot: (normalizedJson: string) => boolean,
+  validateNormalizedPlot: (normalizedJson: string) => boolean = isValidNormalizedPlot,
 ): { markdown: string; changed: boolean; changes: string[] } {
   if (!markdown) return { markdown, changed: false, changes: [] }
   const changes: string[] = []
@@ -556,65 +280,29 @@ export function migrateLegacyMarkdown(
 
   // 2. 规范化顶层 dsh-plot 围栏中的旧格式 JSON
   if (text.includes('dsh-plot')) {
-    const eol = text.includes('\r\n') ? '\r\n' : '\n'
-    const lines = text.split(/\r\n|\n/)
-    let inFence = false
-    let fenceTicks = 0
-    let fenceKind = ''
-    let bodyStart = -1
-    let bodyLines: string[] = []
-    let rewritten = false
-    const result: string[] = []
-
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-      if (!inFence) {
-        const open = /^ {0,3}(`{3,})([^`\s]*)[ \t]*$/.exec(line)
-        if (open) {
-          inFence = true
-          fenceTicks = open[1].length
-          fenceKind = open[2]
-          bodyStart = i
-          bodyLines = []
-        }
-        result.push(line)
-        continue
-      }
-      const close = /^ {0,3}(`{3,})[ \t]*$/.exec(line)
-      if (close && close[1].length >= fenceTicks) {
-        if (fenceKind === 'dsh-plot') {
-          const rawBody = bodyLines.join('\n')
-          const normalized = normalizeLegacyPlotJson(rawBody)
-          if (normalized?.migrated) {
-            const formatted = JSON.stringify(normalized.value)
-            if (validateNormalizedPlot(formatted)) {
-              result.push(formatted)
-              rewritten = true
-              changes.push(...normalized.reasons)
-            } else {
-              result.push(...bodyLines)
-            }
-          } else {
-            result.push(...bodyLines)
+    const fences = scanVisualFences(text).filter(
+      fence => !fence.indented && fence.closed && fence.kind === 'plot' && fence.bodyEndOffset > fence.bodyStartOffset,
+    )
+    if (fences.length > 0) {
+      const pieces: string[] = []
+      let cursor = 0
+      let rewritten = false
+      for (const fence of fences) {
+        const normalized = normalizeLegacyPlotJson(fence.body)
+        if (normalized?.migrated) {
+          const formatted = JSON.stringify(normalized.value)
+          if (validateNormalizedPlot(formatted)) {
+            pieces.push(text.slice(cursor, fence.bodyStartOffset), formatted)
+            cursor = fence.bodyEndOffset
+            rewritten = true
+            changes.push(...normalized.reasons)
           }
-        } else {
-          result.push(...bodyLines)
         }
-        result.push(line)
-        inFence = false
-        fenceTicks = 0
-        fenceKind = ''
-        bodyStart = -1
-        bodyLines = []
-      } else {
-        bodyLines.push(line)
       }
-    }
-    if (inFence && bodyStart >= 0) {
-      result.push(...bodyLines)
-    }
-    if (rewritten) {
-      text = result.join(eol)
+      if (rewritten) {
+        pieces.push(text.slice(cursor))
+        text = pieces.join('')
+      }
     }
   }
 
@@ -637,7 +325,7 @@ export interface LegacyMapMigrationPlan {
  */
 export function planLegacyMapMigration(
   snapshot: Pick<MapSnapshot, 'map' | 'layout' | 'notes'>,
-  validateNormalizedPlot: (normalizedJson: string) => boolean,
+  validateNormalizedPlot: (normalizedJson: string) => boolean = isValidNormalizedPlot,
 ): LegacyMapMigrationPlan {
   const changes: string[] = []
   const layoutResult = migrateLegacyLayout(snapshot.layout, snapshot.map)

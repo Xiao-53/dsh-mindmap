@@ -1,12 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { runInNewContext } from 'node:vm'
-import { createConnections, connectionGeometry } from '../../src/shared/edge-geometry.ts'
-import { sideNormal } from '../../src/shared/edge-routing.ts'
+import { createConnections, routeSegments } from '../../src/shared/edge-routing.ts'
+import type { PortSide } from '../../src/shared/edge-routing.ts'
 import { loadPrototype } from '../support/prototype.ts'
 import { validateMap } from '../../src/shared/validate-map.ts'
 
 const numbers = (d: string) => d.match(/-?\d+(?:\.\d+)?/g)!.map(Number)
+const outwardNormal = (side: PortSide) =>
+  side === 'left' ? { x: -1, y: 0 } : side === 'right' ? { x: 1, y: 0 } : side === 'top' ? { x: 0, y: -1 } : { x: 0, y: 1 }
 
 function vectorAngleDeg(ax: number, ay: number, bx: number, by: number): number {
   const la = Math.hypot(ax, ay)
@@ -53,8 +55,8 @@ test('v17 的全部视图：端口选边唯一、无折角单段曲线或纯直�
           assert.equal(s.target.side, old.target.side)
         }
 
-        const us = sideNormal(s.source.side)
-        const ut = sideNormal(s.target.side)
+        const us = outwardNormal(s.source.side)
+        const ut = outwardNormal(s.target.side)
         if (s.d.includes(' L')) {
           // 纯直线：箭头与短接段共线。
           assert.ok(!s.d.includes(' C'))
@@ -67,7 +69,17 @@ test('v17 的全部视图：端口选边唯一、无折角单段曲线或纯直�
           assert.ok(vectorAngleDeg(c1x - x0, c1y - y0, us.x, us.y) < 0.01)
           assert.ok(vectorAngleDeg(x1 - c2x, y1 - c2y, -ut.x, -ut.y) < 0.01)
           if (!isArch) {
-            const geom = connectionGeometry(s.source, s.target, s.self)
+            const geom = routeSegments([
+              {
+                relation: s.relation,
+                source: s.source,
+                target: s.target,
+                vertical: s.vertical,
+                self: s.self,
+                ...(s.hsBias !== undefined ? { hsBias: s.hsBias } : {}),
+                ...(s.heBias !== undefined ? { heBias: s.heBias } : {}),
+              },
+            ]).segments[0]
             assert.equal(s.d, geom.d)
             assert.equal(s.arrow, geom.arrow)
             assert.equal(s.stem, geom.stem)
@@ -87,13 +99,31 @@ test('合法自环也分配独立的输出和输入端口', () => {
   assert.ok(!result.segments[0].d.includes('NaN'))
 })
 
-test('连线几何只依赖两端端口：无卡片上下文时与批量路由一致，自环保持独立两段回环', () => {
+test('连线几何只依赖两端端口：无卡片上下文时与带无关卡片路由一致，自环保持独立两段回环', () => {
   const a = { nodeId: 'a', side: 'right' as const, other: 'b', edgeIndex: 0, role: 'out' as const, x: 236, y: 65 }
   const b = { nodeId: 'b', side: 'left' as const, other: 'a', edgeIndex: 0, role: 'in' as const, x: 890, y: 120 }
-  const single = connectionGeometry(a, b)
+  const rel = { id: 'e0', fromNodeId: 'a', toNodeId: 'b', type: 'dependency' }
+  const single = routeSegments([{ relation: rel, source: a, target: b, vertical: false, self: false }]).segments[0]
   assert.equal((single.d.match(/C/g) ?? []).length, 1)
-  assert.deepEqual(connectionGeometry(a, b, false, { ghost: { x: 445, y: 0, width: 236, height: 130 } }), single)
-  const straight = connectionGeometry(a, { ...b, y: 70 })
+  const withGhost = routeSegments(
+    [{ relation: rel, source: a, target: b, vertical: false, self: false }],
+    { ghost: { x: 445, y: 0, width: 236, height: 130 } },
+  ).segments[0]
+  assert.equal(withGhost.d, single.d)
+  assert.equal(withGhost.arrow, single.arrow)
+  assert.equal(withGhost.stem, single.stem)
+  const straight = routeSegments([
+    { relation: rel, source: a, target: { ...b, y: 70 }, vertical: false, self: false },
+  ]).segments[0]
   assert.match(straight.d, / L/)
-  assert.equal((connectionGeometry(a, a, true).d.match(/C/g) ?? []).length, 2)
+  const loop = routeSegments([
+    {
+      relation: { id: 'loop', fromNodeId: 'a', toNodeId: 'a', type: 'dependency' },
+      source: a,
+      target: { ...a, role: 'in' as const },
+      vertical: false,
+      self: true,
+    },
+  ]).segments[0]
+  assert.equal((loop.d.match(/C/g) ?? []).length, 2)
 })

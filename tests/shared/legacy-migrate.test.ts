@@ -7,7 +7,7 @@ import {
   normalizeLegacyPlotJson,
   planLegacyMapMigration,
 } from '../../src/shared/legacy-migrate.ts'
-import { isValidNormalizedPlot, parsePlotData } from '../../src/shared/note-plot.ts'
+import { isValidNormalizedPlot, parsePlotData } from '../../src/shared/note-visual.ts'
 import { fillLayout } from '../../src/shared/layout.ts'
 import { emptyMap, sampleMap } from '../support/maps.ts'
 
@@ -75,6 +75,13 @@ test('migrateLegacyMarkdown 自动修复旧图片链接与旧 dsh-plot 围栏，
     '```dsh-plot',
     '{"broken": true}',
     '```',
+    '',
+    '```dsh-svg id="keep-svg" title="保留矢量图"',
+    '<svg viewBox="0 0 80 40">',
+    '',
+    '  <rect x="2" y="2" width="76" height="36" fill="var(--atlas-surface-alt)"/>',
+    '</svg>',
+    '```',
   ].join('\n')
 
   const first = migrateLegacyMarkdown(input, isValidNormalizedPlot)
@@ -84,6 +91,7 @@ test('migrateLegacyMarkdown 自动修复旧图片链接与旧 dsh-plot 围栏，
   assert.ok(first.markdown.includes('"version":1'))
   assert.ok(first.markdown.includes('"kind":"donut"'))
   assert.ok(first.markdown.includes('{"broken": true}'), '无法恢复的坏块应保持原文不动')
+  assert.ok(first.markdown.includes('```dsh-svg id="keep-svg"'), 'dsh-svg 围栏应完整保留')
 
   // 幂等：再次执行不再变化
   const second = migrateLegacyMarkdown(first.markdown, isValidNormalizedPlot)

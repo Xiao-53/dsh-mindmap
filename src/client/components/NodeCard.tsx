@@ -1,16 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode, PointerEvent } from 'react'
 import type { KnowledgeNode, NodeLayout } from '../../shared/map-types.ts'
+import { CARD_WIDTH } from '../../shared/layout.ts'
+import { cancelFrame, requestFrame } from '../animate-ports.ts'
 import { Icon } from './Icon.tsx'
 import { InlineRichText } from './InlineRichText.tsx'
-const requestFrame = (cb: FrameRequestCallback): number =>
-  typeof requestAnimationFrame === 'function'
-    ? requestAnimationFrame(cb)
-    : Number(setTimeout(() => cb(performance.now()), 16))
-const cancelFrame = (id: number): void => {
-  if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id)
-  else clearTimeout(id)
-}
 export const palette = {
   terra: { border: 'var(--cat-terra-border, #e8caba)', color: 'var(--cat-terra-color, #a96a4c)', wash: 'var(--cat-terra-wash, #f8eae0)' },
   sage: { border: 'var(--cat-sage-border, #c6d6c7)', color: 'var(--cat-sage-color, #64866d)', wash: 'var(--cat-sage-wash, #ebf2e9)' },
@@ -93,7 +87,7 @@ export function NodeCard({
           left: measure ? layout?.x : 0,
           top: measure ? layout?.y : 0,
           transform: measure ? undefined : `translate(${layout?.x ?? 0}px, ${layout?.y ?? 0}px)`,
-          width: layout?.width ?? 236,
+          width: layout?.width ?? CARD_WIDTH,
           '--node-border': color.border,
           '--node-accent': color.color,
           '--node-wash': color.wash,

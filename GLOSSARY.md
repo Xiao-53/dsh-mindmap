@@ -27,3 +27,27 @@ _Avoid_: Diagram file, JSON blob
 **Subgraph**:
 A child view linked from a parent node that expands a black-box parent concept into white-box atomic nodes while keeping the parent's note as its overview.
 _Avoid_: Nested page, sub-canvas
+
+**Note Visual**:
+A native SVG block embedded inside a node's Markdown note—either a structured data chart (`dsh-plot`) or a static declarative diagram (`dsh-svg`)—sharing drag-reordering, right-click referencing, navigation jump-back, theming, and offline HTML export.
+_Avoid_: Chart widget, embedded image
+
+**Visual Block Token**:
+A fenced visual block scanned from note Markdown, carrying its kind (`plot` or `svg`), identifier, title, raw body, source offsets, and indentation diagnostics.
+_Avoid_: Plot fence, regex match
+
+**Safe Themed SVG Artifact**:
+The sanitized, namespace-isolated SVG output compiled from a **Note Visual**, paired with its title, plain-text summary, optional legend or data table, and diagnostics.
+_Avoid_: Raw SVG markup, chart DOM
+
+**Edge Routing**:
+The single routing model owning node port placement, head-on inline arch selection, curve and straight-line geometry, arrow endpoints, relation pill avoidance, and proxy edge evaluation for layout scoring.
+_Avoid_: Edge helper, curve utils
+
+**Proxy Edge Sample**:
+A lightweight quartile polyline and obstacle classification emitted by **Edge Routing** so layout scoring evaluates candidate placements using the same routing rules.
+_Avoid_: Approximate line, inline proxy
+
+**Default Card Geometry**:
+The canonical default node card width and fallback height shared across layout calculation and canvas rendering.
+_Avoid_: Hardcoded card size, magic 236/130

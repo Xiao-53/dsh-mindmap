@@ -1,24 +1,22 @@
 import { useLayoutEffect, useRef, useState, type DragEvent, type MutableRefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Annotation, Compartment, EditorSelection, EditorState, StateEffect, StateField, Transaction, type Range } from '@codemirror/state'
-import { Decoration, EditorView, WidgetType, keymap, placeholder, type DecorationSet } from '@codemirror/view'
+import { Decoration, EditorView, WidgetType, keymap, placeholder, type Command, type DecorationSet } from '@codemirror/view'
 import { defaultKeymap } from '@codemirror/commands'
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
-import { changeNotePlot, isFormula, lexNote, moveNoteImage, noteBlocks, notePreviewSpans, sameNotePlots } from '../../shared/note-markdown.ts'
-import { isPlot, type PlotData, type PlotToken } from '../../shared/note-plot.ts'
-import type { NoteAnchor } from '../../shared/note-position.ts'
+import { deleteMarkupBackward, insertNewlineContinueMarkupCommand, markdown, markdownLanguage } from '@codemirror/lang-markdown'
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
+import { changeNoteVisual, isFormula, lexNote, moveNoteImage, noteBlocks, notePreviewSpans, sameNoteVisuals } from '../../shared/note-markdown.ts'
+import { isVisual, type NoteVisualToken, type SafeThemedSvgArtifact } from '../../shared/note-visual.ts'
+import { captureNoteAnchor, captureNoteGap, locateNoteAnchor, type NoteAnchor } from '../../shared/note-position.ts'
+import { hasVisualFence } from '../../shared/visual-fence.ts'
 import { digest } from '../../shared/fingerprint.ts'
 import { IMAGE_LIMIT, validateImage, type ImageAsset } from '../../shared/image-resource.ts'
 import type { EditSession } from '../edit-session.ts'
 import { captureSourceSelection, type SelectionSnapshot } from '../selection.ts'
 import { loadRichNote, noteImage } from '../note-rich-text.ts'
-import { copyEditorSelection, exactNoteSource, noteSourceAfter, noteSourceField, NoteEditorSource, publishExactNoteSource } from '../note-editor-source.ts'
-import { NoteEditorHistory } from '../note-editor-history.ts'
-import { noteComposing, noteFormatExtension, notePresentation, notePresentationChanged, noteRangeActive, setNoteComposition } from '../note-editor-format.ts'
-import { continueNoteList, deleteNoteListPrefix } from '../note-editor-keys.ts'
-import { decorateFormula, revealFormulaInEditor } from '../note-editor-math.ts'
-import { pickNotePosition, savedNotePosition } from '../note-editor-position.ts'
-import { NotePlot } from './NotePlot.tsx'
+import { copyEditorSelection, exactNoteSource, NoteEditorHistory, noteSourceAfter, noteSourceField, NoteEditorSource, publishExactNoteSource } from '../note-editor-source.ts'
+import { decorateFormula, noteComposing, noteFormatExtension, notePresentation, notePresentationChanged, noteRangeActive, revealFormulaInEditor, setNoteComposition } from '../note-editor-format.ts'
+import { NoteVisual } from './NoteVisual.tsx'
 import { InlineMarkdownField } from './InlineMarkdownField.tsx'
 import type { NoteViewport } from './NodeEditor.tsx'
 
@@ -31,7 +29,7 @@ export type MarkdownNoteEditorProps = {
   disabled: boolean
   viewport: MutableRefObject<NoteViewport | undefined>
   onMarkdown: (markdown: string, images: ImageAsset[], composing: boolean, immediate: boolean) => void
-  onPlotReference?: (plot: PlotData) => void
+  onPlotReference?: (visual: SafeThemedSvgArtifact) => void
   onPositionReference?: (anchor: NoteAnchor, text: string) => void
   onSelectionReference?: (selection: SelectionSnapshot) => void
 }
@@ -47,7 +45,7 @@ function indexSource(source: NoteEditorSource) {
     const from = source.editorAt(span.start), to = source.editorAt(span.end)
     return from === undefined || to === undefined ? [] : [{ ...span, from, to }]
   })
-  return { blocks: indexed.blocks, spans, plots: tokens.filter(isPlot) }
+  return { blocks: indexed.blocks, spans, plots: tokens.filter(isVisual) }
 }
 
 const indexes = new WeakMap<NoteEditorSource, ReturnType<typeof indexSource>>()
@@ -60,9 +58,9 @@ function indexedNote(source: NoteEditorSource) {
   return index
 }
 
-type PlotHost = { element: HTMLElement; token: PlotToken; key: number }
+type PlotHost = { element: HTMLElement; token: NoteVisualToken; key: number }
 class PlotWidget extends WidgetType {
-  constructor(readonly token: PlotToken, readonly mount: (element: HTMLElement, token?: PlotToken) => void) { super() }
+  constructor(readonly token: NoteVisualToken, readonly mount: (element: HTMLElement, token?: NoteVisualToken) => void) { super() }
   eq(other: PlotWidget) { return this.token.source === other.token.source && this.token.error === other.token.error }
   toDOM(view: EditorView) {
     const element = view.dom.ownerDocument.createElement('div')
@@ -201,7 +199,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
     let serial = 0
     const plotHosts = new Map<HTMLElement, PlotHost>()
     let widgetsQueued = false
-    const registerPlot = (element: HTMLElement, token?: PlotToken) => {
+    const registerPlot = (element: HTMLElement, token?: NoteVisualToken) => {
       if (token) plotHosts.set(element, { element, token, key: ++serial })
       else plotHosts.delete(element)
       if (widgetsQueued) return
@@ -325,7 +323,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
       const { spans } = indexedNote(state.field(noteSourceField))
       for (const { from, to, token } of spans) {
         if (isFormula(token)) decorateFormula(ranges, state, token, from, to, activate)
-        else if (isPlot(token)) {
+        else if (isVisual(token)) {
           const decoration = Decoration.replace({ widget: new PlotWidget(token, registerPlot), block: true, inclusive: false }).range(from, to)
           ranges.push(decoration)
           locked.push(decoration)
@@ -362,8 +360,8 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
       const before = tr.startState.field(noteSourceField)
       const next = noteSourceAfter(tr)
       if (next.text !== tr.newDoc.toString()) return []
-      if ((controlled && controlled.kind !== 'image') || (!before.markdown.includes('dsh-plot') && !next.markdown.includes('dsh-plot'))) return tr
-      if (sameNotePlots(before.markdown, next.markdown, indexedNote(before).plots, indexedNote(next).plots)) return tr
+      if ((controlled && controlled.kind !== 'image') || (!hasVisualFence(before.markdown) && !hasVisualFence(next.markdown))) return tr
+      if (sameNoteVisuals(before.markdown, next.markdown, indexedNote(before).plots, indexedNote(next).plots)) return tr
       rejectPlotChange()
       return []
     })
@@ -546,7 +544,7 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
   const commitPlot = (id: string, destination?: number) => {
     const view = mountedView.current
     if (!view || !canAct(view)) return
-    const markdown = changeNotePlot(view.state.field(noteSourceField).markdown, id, destination)
+    const markdown = changeNoteVisual(view.state.field(noteSourceField).markdown, id, destination)
     if (markdown === undefined || !latest.current.session.finishInput()) return
     publishExactNoteSource(view, new NoteEditorSource(markdown), 'plot')
     view.focus()
@@ -628,18 +626,18 @@ export function MarkdownNoteEditor(props: MarkdownNoteEditorProps) {
       {drop !== undefined && <div aria-hidden="true" className="note-plot-drop" style={{ top: drop }}/>}
     </div>
     {hosts.map(({ element, token, key }) => createPortal(
-      <NotePlot token={token} onReference={props.onPlotReference} controls={token.data && !props.disabled ? {
-        remove: () => commitPlot(token.data!.id),
+      <NoteVisual token={token} onReference={props.onPlotReference} controls={token.artifact && !props.disabled ? {
+        remove: () => commitPlot(token.artifact!.id),
         startDrag: event => {
           const view = mountedView.current
           if (!view || !canAct(view) || imageDrag.current) { event.preventDefault(); return }
-          const id = token.data!.id
+          const id = token.artifact!.id
           const source = view.state.field(noteSourceField)
-          const plot = indexedNote(source).plots.find(item => item.data?.id === id)
-          if (!plot) { event.preventDefault(); return }
-          drag.current = { id, source, start: plot.start, end: plot.end }
+          const visual = indexedNote(source).plots.find(item => item.artifact?.id === id)
+          if (!visual) { event.preventDefault(); return }
+          drag.current = { id, source, start: visual.start, end: visual.end }
           event.dataTransfer.effectAllowed = 'move'
-          event.dataTransfer.setData('application/x-dsh-note-plot', token.data!.id)
+          event.dataTransfer.setData('application/x-dsh-note-plot', id)
           event.dataTransfer.setDragImage(element, 16, 16)
         },
         endDrag: () => { drag.current = undefined; setDrop(undefined) },
@@ -682,4 +680,79 @@ MarkdownNoteEditor.Field = InlineMarkdownField
 
 function readOnlyExtensions(disabled: boolean) {
   return [EditorState.readOnly.of(disabled), EditorView.editable.of(!disabled)]
+}
+
+const continueMarkup = insertNewlineContinueMarkupCommand({ nonTightLists: false })
+const editorComposing = (view: EditorView) => view.composing || view.compositionStarted
+const ensureTreeContext = (state: EditorState) => ensureSyntaxTree(state, Math.min(state.doc.length, state.selection.main.head + 1), 20)
+const continueNoteList: Command = view => !editorComposing(view) && !!ensureTreeContext(view.state) && continueMarkup(view)
+
+const deleteNoteListPrefix: Command = view => {
+  if (editorComposing(view) || view.state.readOnly || !ensureTreeContext(view.state)) return false
+  const { state } = view
+  const cursor = state.selection.main
+  if (state.selection.ranges.length !== 1 || !cursor.empty) return deleteMarkupBackward(view)
+  const row = state.doc.lineAt(cursor.head)
+  for (let node = syntaxTree(state).resolveInner(cursor.head, -1); node; ) {
+    if (node.name === 'ListItem') {
+      const mark = node.getChild('ListMark')
+      if (!mark || state.doc.lineAt(mark.from).number !== row.number) break
+      const tail = state.sliceDoc(mark.to, row.to)
+      const start = mark.to + (/^[ \t]*/.exec(tail)?.[0].length ?? 0)
+      if (cursor.head !== start) break
+      if (!tail.trim()) return continueMarkup(view) || deleteMarkupBackward(view)
+      const previous = node.prevSibling
+      if (previous?.name === 'ListItem' && previous.lastChild?.name === 'Paragraph' &&
+          previous.lastChild.to === previous.to && /^[\s>]*$/.test(state.sliceDoc(previous.to, mark.from))) {
+        view.dispatch({
+          changes: { from: previous.to, to: start, insert: ' ' },
+          selection: { anchor: previous.to + 1 },
+          userEvent: 'delete.backward',
+          scrollIntoView: true,
+        })
+        return true
+      }
+      break
+    }
+    if (!node.parent) break
+    node = node.parent
+  }
+  return deleteMarkupBackward(view)
+}
+
+type PickedPosition = { at: number; gap?: never } | { gap: number; at?: never }
+
+function pickNotePosition(view: EditorView, source: NoteEditorSource, position: number, pointerY?: number): PickedPosition | undefined {
+  if (!source.markdown.trim()) return { at: 0 }
+  const at = source.referenceAt(position)
+  if (at === undefined) return
+  const line = view.state.doc.lineAt(position)
+  if (line.text.trim()) return { at }
+
+  if (pointerY !== undefined) {
+    const rect = view.coordsAtPos(position)
+    if (!rect || pointerY < rect.top || pointerY > rect.bottom) return
+  }
+  const { blocks } = noteBlocks(source.markdown)
+  const index = blocks.findIndex(block => block.start > at)
+  const gap = index === -1 ? blocks.length : index
+  const before = blocks[gap - 1]?.end ?? 0
+  const after = blocks[gap]?.start ?? source.markdown.length
+  if (at < before || at > after || source.markdown.slice(before, after).trim()) return
+  return { gap }
+}
+
+async function savedNotePosition(session: EditSession, nodeId: string, markdown: string, picked: PickedPosition) {
+  const baseline = session.baseline
+  const saved = baseline.notes[nodeId] ?? ''
+  const mapId = baseline.map.id
+  const captured = picked.gap === undefined ? await captureNoteAnchor(markdown, mapId, nodeId, picked.at)
+    : await captureNoteGap(markdown, mapId, nodeId, picked.gap)
+  if (!captured) return
+  if (markdown === saved) return session.baseline === baseline ? captured : undefined
+  const location = await locateNoteAnchor(saved, captured.anchor)
+  if (!location) return
+  const reference = location.gapIndex === undefined ? await captureNoteAnchor(saved, mapId, nodeId, location.inline)
+    : await captureNoteGap(saved, mapId, nodeId, location.gapIndex)
+  if (session.baseline === baseline) return reference
 }

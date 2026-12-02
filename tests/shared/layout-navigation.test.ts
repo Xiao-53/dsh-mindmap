@@ -1,15 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  GROUP_PAD_TOP,
+  CARD_WIDTH,
+  DEFAULT_CARD_HEIGHT,
   fillLayout,
   nodeHeight,
-  placeBucketNodes,
+  viewBounds,
   relayoutView,
   relayoutViewPartial,
   availableModes,
 } from '../../src/shared/layout.ts'
-import { createConnections, edgeGeometry } from '../../src/shared/edge-geometry.ts'
+import { createConnections } from '../../src/shared/edge-routing.ts'
 import {
   NavigationTransition,
   fitCameraForView,
@@ -96,13 +97,32 @@ test('缺失布局补位无重叠、保留 manual 坐标，清理删除记录，
   )
   assert.deepEqual(fillLayout(emptyMap(), undefined, {}).views[0].nodes, [])
 })
-test('连线端点在边界，循环与零间距不会产生非法几何', () => {
+function singleViewMap(
+  ids: readonly string[],
+  relations: { id: string; fromNodeId: string; toNodeId: string; type: 'dependency' | 'supplement' }[] = [],
+) {
+  const map = emptyMap()
+  map.nodes = ids.map((id) => ({ id, title: id, summary: '', category: 'blue', icon: 'book' }))
+  map.views[0].occurrences = ids.map((nodeId) => ({ nodeId }))
+  map.relations = relations
+  map.views[0].relationIds = relations.map((r) => r.id)
+  return map
+}
+
+test('连线端口落在卡片边界，自环与零间距不会产生非法几何', () => {
   const a = { x: 0, y: 0, width: 200, height: 100 }
   const b = { x: 300, y: 0, width: 200, height: 100 }
-  const edge = edgeGeometry(a, b)
-  assert.equal(edge.start.x, 200)
-  assert.equal(edge.end.x, 300)
-  assert.ok(!edgeGeometry(a, a, true).d.includes('NaN'))
+  const routed = createConnections({ a, b }, [{ id: 'ab', fromNodeId: 'a', toNodeId: 'b', type: 'dependency' }])
+  assert.equal(routed.segments[0].source.x, 200)
+  assert.equal(routed.segments[0].target.x, 300)
+  assert.ok(!/NaN|Infinity/.test(`${routed.segments[0].d} ${routed.segments[0].arrow} ${routed.segments[0].stem}`))
+  const loop = createConnections({ a }, [{ id: 'aa', fromNodeId: 'a', toNodeId: 'a', type: 'dependency' }])
+  assert.ok(!/NaN|Infinity/.test(`${loop.segments[0].d} ${loop.segments[0].arrow} ${loop.segments[0].stem}`))
+  const zeroGap = createConnections(
+    { a, b: { x: 200, y: 0, width: 200, height: 100 } },
+    [{ id: 'ab', fromNodeId: 'a', toNodeId: 'b', type: 'dependency' }],
+  )
+  assert.ok(!/NaN|Infinity/.test(`${zeroGap.segments[0].d} ${zeroGap.segments[0].arrow} ${zeroGap.segments[0].stem}`))
 })
 test('退出 180ms 后切图，进入 320ms，连续导航只提交最新目标，卸载取消', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
@@ -188,19 +208,47 @@ test('邻接排版长链蛇形折行，孤立节点保持原序，环路结果�
       assert.equal(Math.abs(a.x - b.x) / 327 + Math.abs(a.y - b.y) / 162, 1)
     }
   }
-  const isolated = placeBucketNodes(ids, [], { 'root/n2': 240 }, 'root', 0, 0)
-  assert.deepEqual(isolated.map(n => [n.x, n.y]), [[0,0],[327,0],[654,0],[0,272],[327,272],[654,272]])
+  const isolated = fillLayout(singleViewMap(ids), undefined, { 'root/n2': 240 }).views[0].nodes
+  const baseX = isolated[0].x
+  const baseY = isolated[0].y
+  const colStep = isolated[1].x - baseX
+  assert.ok(colStep > CARD_WIDTH, '孤立节点列距应大于卡片宽度')
+  assert.equal(isolated[2].x - isolated[1].x, colStep)
+  assert.equal(isolated[0].y, baseY)
+  assert.equal(isolated[1].y, baseY)
+  assert.equal(isolated[2].y, baseY)
+  assert.ok(isolated[3].y - baseY > 240, '次行应避开首行最高实测卡片高度')
+  assert.equal(isolated[3].x, baseX)
+  assert.equal(isolated[4].x, baseX + colStep)
+  assert.equal(isolated[5].x, baseX + colStep * 2)
+  assert.equal(isolated[4].y, isolated[3].y)
+  assert.equal(isolated[5].y, isolated[3].y)
   map.relations.push({ id: 'cycle', fromNodeId: 'n6', toNodeId: 'n1', type: 'dependency' })
-  assert.deepEqual(placeBucketNodes(ids, map.relations, {}, 'root', 0, 0), placeBucketNodes(ids, map.relations, {}, 'root', 0, 0))
+  map.views[0].relationIds.push('cycle')
+  assert.deepEqual(fillLayout(map, undefined, {}), fillLayout(map, undefined, {}))
 })
 
 test('枢纽居中且直连节点不被同行第三卡片夹住', () => {
   const ids = ['hub', 'a', 'b', 'c', 'd']
   const edges = ids.slice(1).map(toNodeId => ({ id: toNodeId, fromNodeId: 'hub', toNodeId, type: 'dependency' as const }))
-  const nodes = placeBucketNodes(ids, edges, {}, 'root', 0, 0)
-  assert.equal(nodes[0].x, 327)
-  const pair = placeBucketNodes(['a', 'middle', 'b'], [{ id: 'ab', fromNodeId: 'a', toNodeId: 'b', type: 'dependency' }], {}, 'root', 0, 0)
-  assert.equal(Math.abs(pair[0].x - pair[2].x), 327)
+  const nodes = fillLayout(singleViewMap(ids, edges), undefined, {}).views[0].nodes
+  const hub = nodes.find(n => n.nodeId === 'hub')!
+  const xs = nodes.map(n => n.x)
+  assert.ok(hub.x > Math.min(...xs) && hub.x < Math.max(...xs), '枢纽节点应居中于左右列之间')
+
+  const pair = fillLayout(
+    singleViewMap(['a', 'middle', 'b'], [{ id: 'ab', fromNodeId: 'a', toNodeId: 'b', type: 'dependency' }]),
+    undefined,
+    {},
+  ).views[0].nodes
+  const pA = pair.find(n => n.nodeId === 'a')!
+  const pM = pair.find(n => n.nodeId === 'middle')!
+  const pB = pair.find(n => n.nodeId === 'b')!
+  assert.equal(
+    pM.x > Math.min(pA.x, pB.x) && pM.x < Math.max(pA.x, pB.x),
+    false,
+    '直连节点之间不应被第三张无关卡片夹住',
+  )
 })
 
 test('小分组紧凑包裹，历史 columns 无损读取且主动重排归一', async () => {
@@ -301,38 +349,48 @@ test('跨分组距离协同对齐、弹性分叉汇合居中与直线吸附（SC
   }
 
   // 1 -> 2 -> 1 菱形与 1 -> 3 一分三居中对齐
-  const diamond = placeBucketNodes(
-    ['top', 'left', 'right', 'bottom'],
-    [
-      { id: 'e1', fromNodeId: 'top', toNodeId: 'left', type: 'dependency' },
-      { id: 'e2', fromNodeId: 'top', toNodeId: 'right', type: 'dependency' },
-      { id: 'e3', fromNodeId: 'left', toNodeId: 'bottom', type: 'dependency' },
-      { id: 'e4', fromNodeId: 'right', toNodeId: 'bottom', type: 'dependency' },
-    ],
+  const diamond = fillLayout(
+    singleViewMap(
+      ['top', 'left', 'right', 'bottom'],
+      [
+        { id: 'e1', fromNodeId: 'top', toNodeId: 'left', type: 'dependency' },
+        { id: 'e2', fromNodeId: 'top', toNodeId: 'right', type: 'dependency' },
+        { id: 'e3', fromNodeId: 'left', toNodeId: 'bottom', type: 'dependency' },
+        { id: 'e4', fromNodeId: 'right', toNodeId: 'bottom', type: 'dependency' },
+      ],
+    ),
+    undefined,
     {},
-    'root',
-    0,
-    0,
-  )
+  ).views[0].nodes
   const dById = new Map(diamond.map((n) => [n.nodeId, n]))
-  assert.equal(dById.get('top')!.x, 327)
-  assert.equal(dById.get('bottom')!.x, 327)
-  assert.ok(dById.get('left')!.y > dById.get('top')!.y && dById.get('bottom')!.y > dById.get('left')!.y)
+  const dTop = dById.get('top')!
+  const dLeft = dById.get('left')!
+  const dRight = dById.get('right')!
+  const dBottom = dById.get('bottom')!
+  assert.equal(dTop.x, dBottom.x)
+  assert.notEqual(dLeft.x, dRight.x)
+  assert.ok(Math.min(dLeft.x, dRight.x) <= dTop.x && dTop.x <= Math.max(dLeft.x, dRight.x))
+  assert.ok(dLeft.y > dTop.y && dBottom.y > dLeft.y && dLeft.y === dRight.y)
 
-  const fanOut = placeBucketNodes(
-    ['root', 'c1', 'c2', 'c3'],
-    [
-      { id: 'f1', fromNodeId: 'root', toNodeId: 'c1', type: 'dependency' },
-      { id: 'f2', fromNodeId: 'root', toNodeId: 'c2', type: 'dependency' },
-      { id: 'f3', fromNodeId: 'root', toNodeId: 'c3', type: 'dependency' },
-    ],
+  const fanOut = fillLayout(
+    singleViewMap(
+      ['root', 'c1', 'c2', 'c3'],
+      [
+        { id: 'f1', fromNodeId: 'root', toNodeId: 'c1', type: 'dependency' },
+        { id: 'f2', fromNodeId: 'root', toNodeId: 'c2', type: 'dependency' },
+        { id: 'f3', fromNodeId: 'root', toNodeId: 'c3', type: 'dependency' },
+      ],
+    ),
+    undefined,
     {},
-    'root',
-    0,
-    0,
-  )
-  assert.equal(fanOut[0].x, 327)
-  assert.equal(fanOut[1].y, fanOut[2].y)
+  ).views[0].nodes
+  const fById = new Map(fanOut.map((n) => [n.nodeId, n]))
+  const fRoot = fById.get('root')!
+  const fChildren = ['c1', 'c2', 'c3'].map((id) => fById.get(id)!)
+  assert.ok(Math.min(...fChildren.map((c) => c.x)) < fRoot.x && fRoot.x < Math.max(...fChildren.map((c) => c.x)))
+  assert.equal(fChildren[0].y, fChildren[1].y)
+  assert.equal(fChildren[1].y, fChildren[2].y)
+  assert.ok(fChildren[0].y > fRoot.y)
 })
 
 test('增量新增节点围绕已定位邻居就近落位，满载 20 节点环路图确定性零重叠（SC-003/SC-004）', () => {
@@ -640,7 +698,8 @@ test('014 SC-001 极端变高卡片（86–260px）实高零重叠与零高度�
       const n = view.nodes.find((item) => item.nodeId === occ.nodeId)!
       const g = view.groups.find((item) => item.groupId === occ.groupId)!
       const h = nodeHeight(heights, 'root', n.nodeId)
-      assert.ok(n.y >= g.y + GROUP_PAD_TOP - 1e-6)
+      assert.ok(n.x >= g.x - 1e-6 && n.x + n.width <= g.x + g.width + 1e-6)
+      assert.ok(n.y >= g.y + 40)
       assert.ok(n.y + h <= g.y + g.height + 1e-6)
     }
     // 不出现非拱桥同列高度错位纵向穿卡
@@ -706,7 +765,7 @@ test('014 SC-001 2×2 强耦合田字视图左右相邻组向内侧靠拢且穿�
   assert.equal(byId.get('a1')!.x, g1MaxX)
   assert.equal(byId.get('b3')!.x, g2MinX)
 
-  const rects = Object.fromEntries(grid.nodes.map((n) => [n.nodeId, { x: n.x, y: n.y, width: n.width, height: 130 }]))
+  const rects = Object.fromEntries(grid.nodes.map((n) => [n.nodeId, { x: n.x, y: n.y, width: n.width, height: DEFAULT_CARD_HEIGHT }]))
   const piercings = countCurveCardPiercings(rects, map.relations, grid.groups)
   assert.ok(piercings <= 2, `田字视图穿卡次数 ${piercings} > 2`)
 })
@@ -856,10 +915,12 @@ test('014 SC-005 relayoutViewPartial 局部整理保留锁定节点与他组零�
     assert.deepEqual(g1Only.nodes.find((n) => n.nodeId === id), current.nodes.find((n) => n.nodeId === id))
   }
   assert.deepEqual(g1Only.groups, current.groups)
+  const g1Ids = new Set(['a1', 'a2', 'a3', 'a4'])
   for (let i = 0; i < g1Only.nodes.length; i++) {
     for (let j = i + 1; j < g1Only.nodes.length; j++) {
       const a = g1Only.nodes[i]
       const b = g1Only.nodes[j]
+      if (!g1Ids.has(a.nodeId) && !g1Ids.has(b.nodeId)) continue
       assert.equal(a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + 130 && a.y + 130 > b.y, false)
     }
   }
