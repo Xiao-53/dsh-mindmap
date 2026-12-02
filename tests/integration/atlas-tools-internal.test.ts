@@ -1,7 +1,8 @@
 import { posix } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { commitEdit, editStatus, type EditRequest } from '../../src/server/edit-service.ts'
+import { commitEdit, editStatus, migrateLegacyMap, readMapWithConditional, type EditRequest } from '../../src/server/edit-service.ts'
+import { defaultRepositoryCache } from '../../src/server/map-repository.ts'
 import { createHostFiles, readSnapshot } from '../../src/server/map-files.ts'
 import { digest, canonicalJson } from '../../src/shared/fingerprint.ts'
 import { captureNoteGap } from '../../src/shared/note-position.ts'
@@ -709,7 +710,7 @@ test('016 US1 & US4: 45 节点单文件快速路径仅写盘 1 次、热缓存�
     edit: { kind: 'layout', viewId: 'root', layout: makeLayout(25) },
   }
   const secondDrag = await commitEdit(h.ctx, scope, dragReq, policy, signal)
-  assert.equal(writeTextCalls, 1, '纯 layout.json 拖拽必须仅执行 1 次 writeText（零 active.json / result.json）')
+  assert.equal(writeTextCalls, 2, '纯 layout.json 拖拽应仅执行 2 次 writeText（1 次 active.json 互斥守卫 + 1 次 layout.json，零 result.json）')
   assert.equal(readBytesCalls, 0, '热缓存命中时不应执行任何 readBytes')
 
   // editStatus 命中进程内 MemoryReceiptEntry，且不同请求摘要抛 operation_conflict
@@ -748,7 +749,7 @@ test('016 US1 & US4: 45 节点单文件快速路径仅写盘 1 次、热缓存�
     omitResources: true,
     edit: { kind: 'details', nodeId: 'n0', title: '节点0', summary: '摘要0', markdown: '快速更新正文', images: [] },
   }, policy, signal)
-  assert.equal(writeTextCalls, 1, '纯更新既有 .md 必须仅执行 1 次 writeText')
+  assert.equal(writeTextCalls, 2, '纯更新既有 .md 应仅执行 2 次 writeText（1 次 active.json 互斥守卫 + 1 次目标笔记，零 result.json）')
   assert.equal(readBytesCalls, 0, '热缓存命中时纯正文更新不应执行 readBytes')
 
   // 连续 50 次拖拽与正文修改：.transactions/ 下不新增单文件操作目录
@@ -1254,4 +1255,113 @@ test('工具层护栏：硬拦截未绑定子图、批量诊断视图/分组误�
   assert.equal(applied.notesCount, 2)
   assert.equal(applied.notesWrittenCount, 2)
   assert.match(applied.summary, /本次写入 2 篇正文，当前共 2\/6 节点含正文/)
+})
+
+test('专题C #7: atlas_list 仅读 map.json 头部不读笔记与图片、工具写入自动逐出仓储缓存、migrateLegacyMap 单趟读取', async () => {
+  const h = harness()
+  const created = await h.call('atlas_create', { operationId: 'repo-opt-1', dsl: sampleDsl })
+  assert.equal(created.status, 'success', JSON.stringify(created))
+  h.setFile(`/one/${created.notesDir}/api.md`, '![架构图](../assets/a.png)\n\n接口入口说明正文。')
+  h.setFile(`/one/dsh-knowledge-maps/${created.mapId}/assets/a.png`, 'png-payload')
+  const seeded = await h.call('atlas_apply', {
+    mapId: created.mapId,
+    expectedFingerprint: created.fingerprint,
+    operationId: 'repo-opt-seed',
+    notesDir: created.notesDir,
+  })
+  assert.equal(seeded.status, 'success', JSON.stringify(seeded))
+
+  // 1) atlas_list 绝不读取 notes/*.md 或 assets/* 字节
+  const readPaths: string[] = []
+  const origReadBytes = h.ctx.workspaceFiles.readBytes
+  h.ctx.workspaceFiles.readBytes = async (s: any, p: string, o: any) => {
+    readPaths.push(p)
+    return origReadBytes(s, p, o)
+  }
+  const listed = await h.call('atlas_list', {})
+  assert.equal(listed.status, 'success')
+  assert.deepEqual(listed.maps, [{ id: created.mapId, title: '系统架构' }])
+  assert.equal(
+    readPaths.some((p) => p.includes('/notes/') || p.includes('/assets/') || p.endsWith('/layout.json')),
+    false,
+    `atlas_list 不应读取 notes/assets/layout，实际读取：${readPaths.join(', ')}`,
+  )
+
+  // 2) 暖缓存后通过 atlas_apply 修改导图，仓储共享缓存必须自动失效，后续 readMapWithConditional 立即可见最新版本
+  const scope = { workspaceRoot: '/one', sessionId: 'cache-check' } as any
+  const policy = { mode: 'workspace-write', workspaceRoot: '/one' } as any
+  const signal = new AbortController().signal
+  const warmRead = await readMapWithConditional(
+    createHostFiles(h.ctx, scope, signal),
+    scope.workspaceRoot,
+    created.mapId,
+    { omitResources: true },
+  )
+  assert.equal('notModified' in warmRead, false)
+  if ('notModified' in warmRead) throw new Error('unexpected')
+  assert.equal(defaultRepositoryCache.hasCachedSnapshot('/one', created.mapId), true)
+
+  const updated = await h.call('atlas_apply', {
+    mapId: created.mapId,
+    expectedFingerprint: warmRead.fingerprint,
+    operationId: 'repo-opt-evict',
+    dsl: sampleDsl.replace('# 系统架构', '# 工具修改后标题'),
+  })
+  assert.equal(updated.status, 'success', JSON.stringify(updated))
+  assert.equal(
+    defaultRepositoryCache.hasCachedSnapshot('/one', created.mapId),
+    false,
+    'atlas_apply 提交后必须自动逐出 MapRepository 共享缓存',
+  )
+
+  const afterToolRead = await readMapWithConditional(
+    createHostFiles(h.ctx, scope, signal),
+    scope.workspaceRoot,
+    created.mapId,
+    { omitResources: true, ifNoneMatch: warmRead.fingerprint },
+  )
+  assert.equal('notModified' in afterToolRead, false, '工具写入后旧指纹绝不能命中缓存返回 notModified')
+  if ('notModified' in afterToolRead) throw new Error('unexpected')
+  assert.equal(afterToolRead.map.title, '工具修改后标题')
+
+  // 3) migrateLegacyMap 单趟读取：写入 v1 旧布局与旧版 dsh-plot 并清缓存后迁移，单文件仅读 1 次 readBytes（彻底告别 5 次重读全图）
+  h.setFile(
+    `/one/dsh-knowledge-maps/${created.mapId}/notes/api.md`,
+    '![架构图](../assets/a.png)\n\n```dsh-plot\n{"id":"f1","type":"function","expr":"x^2","xRange":[0,4],"yRange":[0,16]}\n```\n',
+  )
+  h.setFile(
+    `/one/dsh-knowledge-maps/${created.mapId}/layout.json`,
+    JSON.stringify({
+      schemaVersion: 1,
+      mapId: created.mapId,
+      views: [{ viewId: 'root', nodes: [{ nodeId: 'api', x: 145, y: 260, width: 220, manual: true }], groups: [] }],
+    }),
+  )
+  defaultRepositoryCache.evictMap('/one', created.mapId, { includeReceipts: true })
+  const beforeMigSnap = await readSnapshot(createHostFiles(h.ctx, scope, signal), created.mapId, false, { omitResources: true })
+  defaultRepositoryCache.evictMap('/one', created.mapId, { includeReceipts: true })
+
+  readPaths.length = 0
+  const migRes = await migrateLegacyMap(
+    h.ctx,
+    scope,
+    {
+      op: 'migrateLegacy',
+      mapId: created.mapId,
+      expectedWorkspaceKey: '/one',
+      expectedFingerprint: beforeMigSnap.fingerprint,
+      operationId: 'single-pass-migrate',
+      omitResources: true,
+    },
+    policy,
+    signal,
+  )
+  assert.equal(migRes.migrated, true)
+  assert.equal(migRes.snapshot.layout?.schemaVersion, 2)
+  assert.equal(migRes.snapshot.layout?.views[0].nodes[0].x, 145)
+  assert.equal(migRes.snapshot.layout?.views[0].nodes[0].y, 260)
+  const mapJsonReads = readPaths.filter((p) => p.endsWith('/map.json')).length
+  const noteReads = readPaths.filter((p) => p.endsWith('/notes/api.md')).length
+  assert.equal(mapJsonReads, 1, `migrateLegacyMap 冷缓存下 map.json 应仅单趟读取 1 次，实际=${mapJsonReads}`)
+  assert.equal(noteReads, 1, `migrateLegacyMap 冷缓存下 notes/api.md 应仅单趟读取 1 次，实际=${noteReads}`)
 })

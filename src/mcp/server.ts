@@ -119,7 +119,7 @@ export function createMcpServer(options: McpServerOptions = {}) {
   const serializedTools = ATLAS_TOOLS.map(tool => ({
     name: tool.name,
     description: tool.description,
-    inputSchema: zodToMcpInputSchema(tool.schema, tool.name),
+    inputSchema: zodToMcpInputSchema(tool.schema),
     annotations: tool.annotations,
   }))
 

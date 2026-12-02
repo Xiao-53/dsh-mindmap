@@ -293,3 +293,122 @@ test('016 US3: 损坏/外部冲突 active.json 不改正式文件并返回 manua
     assert.equal(fresh.notes.a, '用户外部改过的最新正文')
   }
 })
+
+test('专题C #7: 单文件快速路径受 .transactions/active.json 跨进程并发锁保护，不绕过锁脏写且写后失败完整回退', async () => {
+  // 1) 外部进程已持有 .transactions/active.json 时，单文件快路径必须拒绝且零修改 notes/a.md
+  {
+    const h = recoveryHost()
+    const baseSnap = await readSnapshot(createHostFiles(h.ctx, h.scope, h.signal), 'map-a')
+    h.setFile(
+      '/ws-rec/dsh-knowledge-maps/map-a/.transactions/active.json',
+      JSON.stringify({
+        owner: 'mcp-live-writer',
+        operationId: 'mcp-in-flight',
+        request: 'e'.repeat(64),
+        state: 'prepared',
+        changes: [{ path: 'notes/a.md', before: { text: '原始正文', version: h.noteV }, after: 'MCP写入' }],
+        result: {},
+      }),
+    )
+    await assert.rejects(
+      commitEdit(
+        h.ctx,
+        h.scope,
+        {
+          op: 'commitEdit',
+          mapId: 'map-a',
+          expectedWorkspaceKey: '/ws-rec',
+          expectedFingerprint: baseSnap.fingerprint,
+          operationId: 'fast-blocked-by-existing-lock',
+          edit: { kind: 'details', nodeId: 'a', title: '甲', summary: '起点', markdown: '绝不能落盘的快路径正文', images: [] },
+        },
+        h.policy,
+        h.signal,
+      ),
+      { code: 'recovery_required' },
+    )
+    assert.equal(h.files.get('/ws-rec/dsh-knowledge-maps/map-a/notes/a.md')?.text, '原始正文')
+    assert.equal(h.files.has('/ws-rec/dsh-knowledge-maps/map-a/.transactions/active.json'), true)
+  }
+
+  // 2) 并发竞态窗口：快路径即将认领 active.json 的瞬间，另一进程抢先写入 active.json -> 拒绝写入且零修改 layout.json
+  {
+    const h = recoveryHost()
+    const baseSnap = await readSnapshot(createHostFiles(h.ctx, h.scope, h.signal), 'map-a')
+    const origWriteText = h.ctx.fs.writeText
+    let injected = false
+    h.ctx.fs.writeText = async (target: any, text: string, intent: any) => {
+      if (!injected && target.targetKey.endsWith('/.transactions/active.json')) {
+        injected = true
+        h.setFile(target.targetKey, JSON.stringify({ owner: 'mcp-racer', state: 'prepared' }))
+      }
+      return origWriteText(target, text, intent)
+    }
+    await assert.rejects(
+      commitEdit(
+        h.ctx,
+        h.scope,
+        {
+          op: 'commitEdit',
+          mapId: 'map-a',
+          expectedWorkspaceKey: '/ws-rec',
+          expectedFingerprint: baseSnap.fingerprint,
+          operationId: 'fast-race-layout',
+          edit: {
+            kind: 'layout',
+            viewId: 'root',
+            layout: {
+              viewId: 'root',
+              mode: 'vertical',
+              nodes: [
+                { nodeId: 'a', x: 50, y: 60, width: 236, manual: true },
+                { nodeId: 'b', x: 320, y: 60, width: 236, manual: false },
+              ],
+              groups: [],
+            },
+          },
+        },
+        h.policy,
+        h.signal,
+      ),
+      { code: 'recovery_required' },
+    )
+    assert.equal(h.files.has('/ws-rec/dsh-knowledge-maps/map-a/layout.json'), false, '抢锁失败后绝不能先写 layout.json 再报错')
+  }
+
+  // 3) 快路径写入 notes/a.md 后复核阶段发现其他文件并发变动 -> 依托标准 Journal 完整回退并释放锁
+  {
+    const h = recoveryHost()
+    const baseSnap = await readSnapshot(createHostFiles(h.ctx, h.scope, h.signal), 'map-a')
+    const origWriteText = h.ctx.fs.writeText
+    let tampered = false
+    h.ctx.fs.writeText = async (target: any, text: string, intent: any) => {
+      const written = await origWriteText(target, text, intent)
+      if (!tampered && target.targetKey.endsWith('/notes/a.md')) {
+        tampered = true
+        // 模拟写入后 map.json 版本被外部篡改，触发 buildCommittedState 复核失败
+        h.setFile('/ws-rec/dsh-knowledge-maps/map-a/map.json', h.baseMapText, 'v-external-bump')
+      }
+      return written
+    }
+    await assert.rejects(
+      commitEdit(
+        h.ctx,
+        h.scope,
+        {
+          op: 'commitEdit',
+          mapId: 'map-a',
+          expectedWorkspaceKey: '/ws-rec',
+          expectedFingerprint: baseSnap.fingerprint,
+          operationId: 'fast-post-write-rollback',
+          edit: { kind: 'details', nodeId: 'a', title: '甲', summary: '起点', markdown: '会被回退的快路径正文', images: [] },
+        },
+        h.policy,
+        h.signal,
+      ),
+      { code: 'failed_rolled_back' },
+    )
+    assert.equal(h.files.get('/ws-rec/dsh-knowledge-maps/map-a/notes/a.md')?.text, '原始正文')
+    assert.equal(h.files.has('/ws-rec/dsh-knowledge-maps/map-a/.transactions/active.json'), false)
+  }
+})

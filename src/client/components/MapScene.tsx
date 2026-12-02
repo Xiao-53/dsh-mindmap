@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef } from 'react'
 import { useAnimatedPorts } from '../animate-ports.ts'
 import type { CSSProperties, MutableRefObject } from 'react'
 import type { KnowledgeMap, KnowledgeNode, NodeLayout, View, ViewLayout, Relation } from '../../shared/map-types.ts'
@@ -56,18 +56,14 @@ const ScenePill = memo(function ScenePill({relation:r,x,y,maxWidth,focusRole}: {
   const titleText = labelText ? inlineVisualText(labelText) || labelText : undefined
   return <span className={className} data-relation={r.id} data-focus={focusRole === 'default' ? undefined : focusRole} title={titleText} style={maxWidth !== undefined ? {left:x,top:y,maxWidth} : {left:x,top:y}}><InlineRichText text={labelText} /></span>
 })
-export function MapScene({ map, view, layout, heights, selected, onOpen, onSelect, onNote, onMenu, onMove, onCommit, onDragStart, onDragEnd, locked = false }: {
-  map: KnowledgeMap; view: View; layout: ViewLayout; heights: Heights; selected?: string
+export function MapScene({ map, view, layout, heights, selected, dragging = false, onOpen, onSelect, onNote, onMenu, onMove, onCommit, onDragStart, onDragEnd, locked = false }: {
+  map: KnowledgeMap; view: View; layout: ViewLayout; heights: Heights; selected?: string; dragging?: boolean
   onOpen: (id: string) => void; onSelect?: (id: string) => void; onNote: (id: string) => void
   onMenu?: (id: string, x: number, y: number) => void
   onMove?: (id: string, x: number, y: number) => void
   onCommit?: () => void; onDragStart?: () => void; onDragEnd?: () => void; locked?: boolean
 }) {
-  const [dragging,setDragging]=useState(false)
-  const [preview,setPreview]=useState<ViewLayout>()
-  const previewRef=useRef<ViewLayout>()
-  const target=dragging && preview ? preview : layout
-  const visualLayout=target
+  const visualLayout = layout
   const bounds=viewBounds(visualLayout,heights)
   const nodes=useMemo(()=>new Map(map.nodes.map(node=>[node.id,node])),[map.nodes])
   const groups=useMemo(()=>new Map(view.groups.map(group=>[group.id,group])),[view.groups])
@@ -84,17 +80,15 @@ export function MapScene({ map, view, layout, heights, selected, onOpen, onSelec
   },[view.id,connections])
   const {ports,segments}=useAnimatedPorts(connections,rects,view.id,{dragging,hints:connections.hints,groups:visualLayout.groups})
   const handlers=useRef<SceneHandlers>({open:onOpen,select:onSelect,note:onNote,menu:onMenu,start:()=>{},commit:()=>{},end:()=>{}})
-  handlers.current={open:onOpen,select:onSelect,note:onNote,menu:onMenu,
-    move:onMove ? (id,x,y)=>{
-      const base=previewRef.current ?? layout
-      const old=base.nodes.find(node=>node.nodeId===id)
-      if(!old || old.x===x && old.y===y) return
-      const next={...base,nodes:base.nodes.map(node=>node.nodeId===id ? {...node,x,y,manual:true} : node)}
-      previewRef.current=next;setPreview(next);onMove(id,x,y)
-    } : undefined,
-    start:()=>{previewRef.current=layout;setDragging(true);onDragStart?.()},
+  handlers.current={
+    open:onOpen,
+    select:onSelect,
+    note:onNote,
+    menu:onMenu,
+    move:onMove,
+    start:()=>onDragStart?.(),
     commit:()=>onCommit?.(),
-    end:()=>{setDragging(false);setPreview(undefined);previewRef.current=undefined;onDragEnd?.()},
+    end:()=>onDragEnd?.(),
   }
   // 常态连线位于卡片下层；仅单击选中节点时其直接关联连线提到卡片之上，悬停不改变层级。
   const roles=segments.map(segment=>({segment,focusRole:classifyEdgeFocus(segment.relation,selected)}))

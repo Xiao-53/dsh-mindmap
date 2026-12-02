@@ -1,4 +1,5 @@
 import { closeEditSessions, disposeEditSessions } from './edit-session.ts'
+import { closeReadingControllers, disposeReadingControllers } from './reading-controller.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
@@ -58,9 +59,17 @@ export function createReadingStore() {
   })
 }
 export function registerSidebar(ctx: Context, bodyEditor: NoteBodyEditor): void {
-  ctx.effect(() => () => disposeEditSessions())
+  ctx.effect(() => () => {
+    disposeReadingControllers()
+    disposeEditSessions()
+  })
   if (typeof ctx.sidebarRight.registerCloseHandler === 'function') {
-    ctx.effect(() => ctx.sidebarRight.registerCloseHandler(ATLAS_KIND, sessionId => closeEditSessions(sessionId)))
+    ctx.effect(() =>
+      ctx.sidebarRight.registerCloseHandler(ATLAS_KIND, sessionId => {
+        closeReadingControllers(sessionId)
+        closeEditSessions(sessionId)
+      }),
+    )
   }
   ctx.effect(() =>
     ctx.sidebarRightTabs.register({

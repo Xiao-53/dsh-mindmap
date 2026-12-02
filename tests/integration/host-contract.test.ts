@@ -205,3 +205,49 @@ test('/mindmap 渐进式 Skill 目录、<=450 字符描述门禁、atlas_guide �
   }
   assert.ok(checkedFormulas >= 3, `示例应包含规范行内公式，当前检出 ${checkedFormulas} 个`)
 })
+
+test('专题C #6: DSH 与 MCP 7 工具 Schema 由单一 Zod 源编译，零 $defs/$ref/oneOf/anyOf/const 且体积 < 2 KB', async () => {
+  const { z } = await import('zod')
+  const { ATLAS_TOOLS } = await import('../../src/server/tools/engine.ts')
+  const { compileDshParameterSchema, compileMcpInputSchema } = await import('../../src/server/tools/schemas.ts')
+  const { zodToMcpInputSchema } = await import('../../src/mcp/schema.ts')
+
+  assert.equal(ATLAS_TOOLS.length, 7)
+  for (const tool of ATLAS_TOOLS) {
+    const dshSpec = compileDshParameterSchema(tool.schema)
+    const mcpSpec = compileMcpInputSchema(tool.schema)
+    assert.deepEqual(zodToMcpInputSchema(tool.schema), mcpSpec)
+
+    const dshRaw = JSON.stringify(dshSpec)
+    const mcpRaw = JSON.stringify(mcpSpec)
+    for (const forbidden of ['"$defs"', '"$ref"', '"oneOf"', '"anyOf"', '"const"', '"$schema"']) {
+      assert.equal(dshRaw.includes(forbidden), false, `DSH ${tool.name} schema 不应包含 ${forbidden}`)
+      assert.equal(mcpRaw.includes(forbidden), false, `MCP ${tool.name} schema 不应包含 ${forbidden}`)
+    }
+    assert.ok(mcpRaw.length < 2048, `MCP ${tool.name} schema 应 < 2 KB，实际 ${mcpRaw.length}B`)
+
+    const dshKeys = Object.keys(dshSpec).sort()
+    const mcpKeys = Object.keys(mcpSpec.properties ?? {}).sort()
+    assert.deepEqual(dshKeys, mcpKeys, `${tool.name} DSH 与 MCP 顶层参数集合必须完全一致`)
+
+    const dshRequired = Object.entries(dshSpec)
+      .filter(([, def]) => Boolean((def as { required?: boolean }).required))
+      .map(([k]) => k)
+      .sort()
+    const mcpRequired = [...(mcpSpec.required ?? [])].sort()
+    assert.deepEqual(dshRequired, mcpRequired, `${tool.name} DSH 与 MCP 必填参数集合必须完全一致`)
+  }
+
+  // 动态合成 Zod Schema 证明无任何手抄静态表
+  const dynamicSchema = z.strictObject({
+    probeField: z.string().min(1).describe('动态验证字段'),
+    mode: z.enum(['fast', 'full']).optional(),
+  })
+  const dynDsh = compileDshParameterSchema(dynamicSchema)
+  const dynMcp = zodToMcpInputSchema(dynamicSchema)
+  assert.deepEqual(Object.keys(dynDsh).sort(), ['mode', 'probeField'])
+  assert.deepEqual(Object.keys(dynMcp.properties ?? {}).sort(), ['mode', 'probeField'])
+  assert.deepEqual(dynMcp.required, ['probeField'])
+  assert.equal((dynDsh.probeField as { description?: string }).description, '动态验证字段')
+  assert.equal((dynMcp.properties!.probeField as { description?: string }).description, '动态验证字段')
+})

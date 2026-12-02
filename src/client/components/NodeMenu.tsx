@@ -25,7 +25,7 @@ export function NodeMenu({
   return (
     <div
       ref={root}
-      className="node-menu node-action-dock visible"
+      className="node-menu"
       role="menu"
       aria-label="节点操作"
       style={{ left: x, top: y }}

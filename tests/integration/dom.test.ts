@@ -411,11 +411,6 @@ test('首期面板实际挂载、加载、搜索、打开/关闭笔记和复制�
       diagnostics: [],
     }),
     read: async () => snapshot,
-    saveLayout: async (_snapshot: unknown, layout: unknown, _signal: unknown, manual: boolean) => {
-      saves.push({ layout, manual })
-      snapshot = { ...snapshot, layout: layout as any, fingerprint: 'saved' }
-      return snapshot
-    },
     commitEdit: async (req: any) => {
       if (req.edit.kind === 'layout') {
         const nextLayout = {

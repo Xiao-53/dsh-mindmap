@@ -7,7 +7,6 @@ import { requestMethod } from '../shared/rpc.ts'
 import type {
   ConditionalReadResult,
   Diagnostic,
-  MapLayout,
   MapListing,
   MapSnapshot,
   RecoverMapResult,
@@ -52,12 +51,6 @@ export interface HostAdapter {
     signal: AbortSignal,
     expectedWorkspaceKey?: string,
   ): Promise<{ resources: Record<string, string>; diagnostics: Diagnostic[] }>
-  saveLayout(
-    snapshot: MapSnapshot,
-    layout: MapLayout,
-    signal: AbortSignal,
-    manual?: boolean,
-  ): Promise<MapSnapshot>
   watch(
     snapshot: MapSnapshot,
     changed: () => void,
@@ -167,19 +160,6 @@ export function createHostAdapter(
         ...(nodeIds?.length ? { nodeIds } : {}),
         ...(expectedWorkspaceKey ? { expectedWorkspaceKey } : {}),
       }, signal),
-    saveLayout: (snapshot, layout, signal, manual) =>
-      call(
-        {
-          op: 'saveLayout',
-          mapId: snapshot.map.id,
-          expectedFingerprint: snapshot.fingerprint,
-          expectedWorkspaceKey: snapshot.workspaceKey,
-          layout,
-          manual,
-          omitResources: true,
-        },
-        signal,
-      ),
     watch(snapshot, changed, failed, signal) {
       const controller = new AbortController()
       const stop = () => controller.abort()

@@ -51,3 +51,31 @@ _Avoid_: Approximate line, inline proxy
 **Default Card Geometry**:
 The canonical default node card width and fallback height shared across layout calculation and canvas rendering.
 _Avoid_: Hardcoded card size, magic 236/130
+
+**Workspace Filesystem**:
+The narrow host-agnostic filesystem seam enforcing workspace containment, conditional reads/writes, and conditional deletes across DSH, standalone MCP, and in-memory test adapters.
+_Avoid_: Storage port, FS helper
+
+**Atlas Storage**:
+The single canonical set of persistence rules above **Workspace Filesystem**, governing path isolation, draft directory allocation, file size limits, BOM normalization, case-insensitive note uniqueness, and legacy library rescue.
+_Avoid_: Host files, node storage
+
+**Map Repository**:
+The single persistence authority coordinating lightweight map header listing, cached snapshot reads, concurrency-guarded single- and multi-file writes, single-pass legacy migration, crash recovery, permanent deletion, and automatic cache eviction.
+_Avoid_: Map service, edit helper
+
+**Guarded Fast Path**:
+A single-file write path for layout or existing-note updates that still acquires the cross-process map lock and rolls back on failure while keeping receipts in memory to avoid per-edit transaction directory buildup.
+_Avoid_: Lockless write, direct write
+
+**Reading Controller**:
+The single framework-agnostic session coordinator for an opened **Knowledge Map**, owning document loading, external refresh, editing lifecycle, single-source layout drag state, navigation transitions, reference jump-back, and leave guards.
+_Avoid_: Reading hooks, pane state bundle
+
+**Leave Guard**:
+The pre-navigation gate that flushes pending edits and uncommitted layout drag drafts before switching maps, returning to the library, closing a tab, or handling external navigation.
+_Avoid_: Exit prompt, save hook
+
+**Semantic Theme Tokens**:
+The shared CSS custom property vocabulary governing both interface chrome and embedded **Note Visual** graphics across light mode, dark mode, and offline HTML export.
+_Avoid_: Dark overrides, inline palette

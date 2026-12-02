@@ -11,8 +11,8 @@ import { isValidNormalizedPlot } from '../../shared/note-visual.ts'
 import { insertAnchoredNote } from '../../shared/note-position.ts'
 import { validateMap } from '../../shared/validate-map.ts'
 import { normalizeNotePathKey, sameWorkspaceKey, workspaceComparisonKey } from '../../shared/workspace-path.ts'
-import { fileMutations, overlayFiles } from '../edit-service.ts'
-import { AtlasError, errorCode, inspectCreatePlaceholder, listMaps, mapPath, readSnapshot, type MapFilePort } from '../map-files.ts'
+import { defaultRepositoryCache, fileMutations, overlayFiles, type MapRepository } from '../map-repository.ts'
+import { AtlasError, errorCode, inspectCreatePlaceholder, listMapHeaders, mapPath, readSnapshot, type MapFilePort } from '../map-files.ts'
 import { serializeMap } from '../map-queue.ts'
 import { Transactions, type TransactionPort } from '../transaction.ts'
 import { candidate, validateCandidatePlots } from './candidate.ts'
@@ -129,6 +129,7 @@ export interface AtlasToolEnv {
   workspaceRoot: string
   readOnly: boolean
   signal: AbortSignal
+  repository?: MapRepository
   port: MapFilePort
   drafts: DraftPort
   readLibrary(): Promise<LibraryState>
@@ -234,7 +235,9 @@ export class AtlasToolEngine {
       listSchema.parse(raw)
       const library = (await env.readLibrary()).data
       const retired = new Set([...(library.purgedMapIds ?? []), ...(library.retiredCreateIds ?? [])])
-      const listing = await listMaps(port, retired)
+      const listing = env.repository
+        ? await env.repository.listMapHeaders(new Set(), retired)
+        : await listMapHeaders(port, new Set(), retired)
       const deleted = [...(library.deletedMapIds ?? []), ...(library.purgedMapIds ?? [])]
       return {
         status: 'success',
@@ -468,30 +471,48 @@ export class AtlasToolEngine {
             },
             warningReport,
           )
-          return await tx.commit(
-            args.operationId,
-            request,
-            mutations,
-            result,
-            async () => {
-              signal.throwIfAborted()
-              if (await txPort.read('.transactions/discarded-create.json')) {
-                throw new AtlasError('create_discarded', '创建请求已被清理并作废，停止提交')
-              }
-              if (!(await port.absent(mapPath(mapId, 'map.json')))) {
-                throw new AtlasError('version_conflict', '创建目标已存在')
-              }
-            },
-            async () => ({
-              ...result,
-              fingerprint: (
-                await readSnapshot(
-                  { ...port, absent: async path => (path === mapPath(mapId, '.transactions/active.json') ? true : port.absent(path)) },
-                  mapId,
-                )
-              ).fingerprint,
-            }),
-          )
+          const verifyCreate = async () => {
+            signal.throwIfAborted()
+            if (await txPort.read('.transactions/discarded-create.json')) {
+              throw new AtlasError('create_discarded', '创建请求已被清理并作废，停止提交')
+            }
+            if (!(await port.absent(mapPath(mapId, 'map.json')))) {
+              throw new AtlasError('version_conflict', '创建目标已存在')
+            }
+          }
+          const finalizeCreate = async () => ({
+            ...result,
+            fingerprint: (
+              await readSnapshot(
+                { ...port, absent: async path => (path === mapPath(mapId, '.transactions/active.json') ? true : port.absent(path)) },
+                mapId,
+              )
+            ).fingerprint,
+          })
+          if (env.repository) {
+            return await env.repository.commitToolTransaction(
+              mapId,
+              this.owner,
+              args.operationId,
+              request,
+              mutations,
+              result,
+              verifyCreate,
+              finalizeCreate,
+            )
+          }
+          try {
+            return await tx.commit(
+              args.operationId,
+              request,
+              mutations,
+              result,
+              verifyCreate,
+              finalizeCreate,
+            )
+          } finally {
+            defaultRepositoryCache.evictMap(env.workspaceRoot, mapId, { includeReceipts: true })
+          }
         } catch (e) {
           if (reservationReady && errorCode(e) !== 'recovery_required') {
             try {
@@ -833,34 +854,53 @@ export class AtlasToolEngine {
         warningReport,
       )
 
-      const saved = await tx.commit(
-        args.operationId,
-        request,
-        mutations,
-        result,
-        async () => {
-          signal.throwIfAborted()
-          if (await txPort.read('.transactions/discarded-create.json')) {
-            throw new AtlasError('create_discarded', '创建请求已被清理并作废，停止提交')
-          }
-          const live = await readSnapshot(
+      const verifyApply = async () => {
+        signal.throwIfAborted()
+        if (await txPort.read('.transactions/discarded-create.json')) {
+          throw new AtlasError('create_discarded', '创建请求已被清理并作废，停止提交')
+        }
+        const live = await readSnapshot(
+          { ...port, absent: async path => (path === mapPath(mapId, '.transactions/active.json') ? true : port.absent(path)) },
+          mapId,
+        )
+        if (live.fingerprint !== snapshot.fingerprint) {
+          throw new AtlasError('version_conflict', '提交前版本变化')
+        }
+      }
+      const finalizeApply = async () => ({
+        ...result,
+        fingerprint: (
+          await readSnapshot(
             { ...port, absent: async path => (path === mapPath(mapId, '.transactions/active.json') ? true : port.absent(path)) },
             mapId,
           )
-          if (live.fingerprint !== snapshot.fingerprint) {
-            throw new AtlasError('version_conflict', '提交前版本变化')
-          }
-        },
-        async () => ({
-          ...result,
-          fingerprint: (
-            await readSnapshot(
-              { ...port, absent: async path => (path === mapPath(mapId, '.transactions/active.json') ? true : port.absent(path)) },
-              mapId,
-            )
-          ).fingerprint,
-        }),
-      )
+        ).fingerprint,
+      })
+      const saved = env.repository
+        ? await env.repository.commitToolTransaction(
+            mapId,
+            this.owner,
+            args.operationId,
+            request,
+            mutations,
+            result,
+            verifyApply,
+            finalizeApply,
+          )
+        : await (async () => {
+            try {
+              return await tx.commit(
+                args.operationId,
+                request,
+                mutations,
+                result,
+                verifyApply,
+                finalizeApply,
+              )
+            } finally {
+              defaultRepositoryCache.evictMap(env.workspaceRoot, mapId, { includeReceipts: true })
+            }
+          })()
       if (args.previewToken) this.previews.delete(args.previewToken)
       return saved
     } catch (e) {

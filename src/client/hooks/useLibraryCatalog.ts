@@ -8,7 +8,7 @@ import type { HostAdapter } from '../host-adapter.ts'
 import type { HistoryDirection } from '../navigation.ts'
 import { onCompletedMapChange } from '../open-completed-map.ts'
 import type { AtlasNavigation } from '../register-sidebar.tsx'
-import { deleteRetainedLayout } from './useViewportLayout.ts'
+import { dropReadingSession } from '../reading-controller.ts'
 
 export type AtlasPage = { kind: 'library' | 'trash' } | { kind: 'map'; id: string; workspaceKey?: string }
 
@@ -36,20 +36,20 @@ export function useLibraryCatalog({
   const [error, setError] = useState('')
   const lifetime = useRef(new AbortController())
   const listingRevision = useRef(0)
-  const refreshing = useRef<Promise<void>>()
+  const refreshing = useRef<Promise<MapListing>>()
   const reloadNeeded = useRef(false)
   const catalogReady = useRef(false)
   const migratedLibraryVersions = useRef<Set<string>>(new Set())
   const catalog = useRef(listing)
   catalog.current = listing
 
-  const refresh = useCallback((changed = false): Promise<void> => {
+  const refresh = useCallback((changed = false): Promise<MapListing> => {
     if (refreshing.current) {
       if (changed) reloadNeeded.current = true
       return refreshing.current
     }
     const signal = lifetime.current.signal
-    const run = async () => {
+    const run = async (): Promise<MapListing> => {
       do {
         reloadNeeded.current = false
         const revision = ++listingRevision.current
@@ -65,6 +65,7 @@ export function useLibraryCatalog({
             const nextList = lib && migrated?.changed
               ? { ...list, library: { ...lib, data: migrated.data, legacyMigrated: true } }
               : list
+            catalog.current = nextList
             setListing(nextList)
             if (needsSave && lib && typeof host.saveLibrary === 'function') {
               const targetData = migrated?.data ?? lib.data
@@ -87,6 +88,7 @@ export function useLibraryCatalog({
           if (!signal.aborted && revision === listingRevision.current) setLoading(false)
         }
       } while (reloadNeeded.current && !signal.aborted)
+      return catalog.current
     }
     const pending = run().finally(() => {
       if (refreshing.current === pending) refreshing.current = undefined
@@ -221,7 +223,7 @@ export function useLibraryCatalog({
       throw e
     }
     for (const deletedId of result.deletedIds) {
-      deleteRetainedLayout(sessionId, listing.library.workspaceKey, deletedId)
+      dropReadingSession(listing.library.workspaceKey, deletedId)
       dropEditSession(listing.library.workspaceKey, deletedId)
     }
     listingRevision.current++

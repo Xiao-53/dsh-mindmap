@@ -9,7 +9,10 @@ import { Context } from '@deepseek-ai/cordis'
 import { WorkspaceFiles } from '@deepseek-ai/dsh-api-workspace-files'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import { createNodeStorage } from '../../src/mcp/node-storage.ts'
+import { zodToMcpInputSchema } from '../../src/mcp/schema.ts'
 import { createHostFiles, readSnapshot } from '../../src/server/map-files.ts'
+import { ATLAS_TOOLS } from '../../src/server/tools/engine.ts'
+import { compileDshParameterSchema } from '../../src/server/tools/schemas.ts'
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)))
 const MCP_ENTRY = join(REPO_ROOT, 'scripts', 'mcp-server.mjs')
@@ -192,6 +195,7 @@ test('Stdio MCP Server：统一 7 工具极简 Schema、atlas_guide 按需读手
       'atlas_preview',
       'atlas_read',
     ])
+    const toolByName = new Map(ATLAS_TOOLS.map((t) => [t.name, t]))
     for (const tool of toolsList.result.tools) {
       assert.equal(tool.inputSchema.type, 'object')
       assert.equal(tool.inputSchema.$defs, undefined)
@@ -203,6 +207,16 @@ test('Stdio MCP Server：统一 7 工具极简 Schema、atlas_guide 按需读手
       assert.equal(rawSchema.includes('"const"'), false, `${tool.name} 不应含 const`)
       assert.equal(rawSchema.includes('"$ref"'), false, `${tool.name} 不应含 $ref`)
       assert.ok(rawSchema.length < 2048, `${tool.name} schema 应 < 2 KB，实际 ${rawSchema.length}B`)
+      // 验证与单一 Zod 源及 DSH ParameterSchemaSpec 编译输出完全同源
+      const def = toolByName.get(tool.name)
+      assert.ok(def)
+      assert.deepEqual(tool.inputSchema, zodToMcpInputSchema(def.schema))
+      const dshSpec = compileDshParameterSchema(def.schema)
+      assert.deepEqual(Object.keys(dshSpec).sort(), Object.keys(tool.inputSchema.properties ?? {}).sort())
+      const dshRaw = JSON.stringify(dshSpec)
+      assert.equal(dshRaw.includes('"$defs"'), false)
+      assert.equal(dshRaw.includes('"oneOf"'), false)
+      assert.equal(dshRaw.includes('"anyOf"'), false)
     }
 
     const guideRes = await client.callTool('atlas_guide', { topics: ['create', 'plots'] })
