@@ -1,4 +1,5 @@
 import { walkTokens } from 'marked'
+import { AUTHORING_THRESHOLDS } from './authoring-policy.ts'
 import type { Group, KnowledgeMap, KnowledgeNode, Relation, View } from './map-types.ts'
 import { visualCharWidth } from './inline-visual.ts'
 import { inlineFormulaSpans, isFormula, lexNote, notePlots } from './note-markdown.ts'
@@ -308,25 +309,27 @@ function checkViewP1Warnings(
   const nodeCount = view.occurrences.length
 
   if (includeViewLevel) {
-    if (nodeCount > 20) {
+    if (nodeCount > AUTHORING_THRESHOLDS.viewNodeSoftMax) {
       const siftingNote =
-        nodeCount > 25 ? '；当前已超过 25 个节点，布局引擎将自动缩减 Sifting 寻优轮数导致排布精度降级' : ''
+        nodeCount > AUTHORING_THRESHOLDS.viewSiftingDegradeAbove
+          ? `；当前已超过 ${AUTHORING_THRESHOLDS.viewSiftingDegradeAbove} 个节点，布局引擎将自动缩减 Sifting 寻优轮数导致排布精度降级`
+          : ''
       warnings.push({
         code: 'view_node_overflow',
         severity: 'P1',
         scope: `view:${view.id}`,
-        message: `视图 ${view.id} 当前有 ${nodeCount} 个节点，超过单页默认推荐上限 20 个${siftingNote}。`,
+        message: `视图 ${view.id} 当前有 ${nodeCount} 个节点，超过单页默认推荐上限 ${AUTHORING_THRESHOLDS.viewNodeSoftMax} 个${siftingNote}。`,
         fixHint: '除非用户明确要求同页平铺，否则建议将复杂分支拆出为 `-> sub:<子图ID>` 子图，保持单视图 8–16 节点。',
       })
     }
 
-    if (view.id !== map.rootViewId && nodeCount <= 2) {
+    if (view.id !== map.rootViewId && nodeCount <= AUTHORING_THRESHOLDS.shallowSubgraphMaxNodes) {
       warnings.push({
         code: 'shallow_subgraph',
         severity: 'P1',
         scope: `view:${view.id}`,
         message: `非根子图 ${view.id} 仅包含 ${nodeCount} 个节点，层次过浅，会造成额外点击下钻跳转。`,
-        fixHint: '建议将该子图扩充至至少 4 个实质子节点，或合并回父视图与父节点正文。',
+        fixHint: `建议将该子图扩充至 ${AUTHORING_THRESHOLDS.shallowSubgraphMaxNodes + 1} 个以上原子节点，或合并回父视图与父节点正文。`,
       })
     }
   }
@@ -346,13 +349,13 @@ function checkViewP1Warnings(
     const key = `${view.id}/${g.id}`
     if (!includeViewLevel && touchedGroupKeys && !touchedGroupKeys.has(key)) continue
     const count = groupMemberCounts.get(g.id) ?? 0
-    if (count >= 8) {
+    if (count >= AUTHORING_THRESHOLDS.groupNodeExtremeMin) {
       warnings.push({
         code: 'group_density_extreme',
         severity: 'P1',
         scope: `group:${key}`,
-        message: `分组 ${key} 堆积了 ${count} 个节点（>= 8），3 列布局将纵向拉长并增加跨行连线拥挤。`,
-        fixHint: '建议将该大组拆分为 2 个语义清晰的相邻分组（每组 2–6 个节点），或下沉次要概念进子图。',
+        message: `分组 ${key} 堆积了 ${count} 个节点（>= ${AUTHORING_THRESHOLDS.groupNodeExtremeMin}），3 列布局将纵向拉长并增加跨行连线拥挤。`,
+        fixHint: `建议将该大组拆分为 2 个语义清晰的相邻分组（每组 ${AUTHORING_THRESHOLDS.groupHealthyMinNodes}–${AUTHORING_THRESHOLDS.groupHealthyMaxNodes} 个节点），或下沉次要概念进子图。`,
       })
     }
   }
@@ -360,11 +363,11 @@ function checkViewP1Warnings(
   if (includeViewLevel) {
     const singleCardGroups = view.groups.filter(g => (groupMemberCounts.get(g.id) ?? 0) === 1)
     const densityReasons: string[] = []
-    if (singleCardGroups.length >= 3) {
-      densityReasons.push(`存在 ${singleCardGroups.length} 个单卡分组（>= 3）`)
+    if (singleCardGroups.length >= AUTHORING_THRESHOLDS.singleCardGroupsExtremeMin) {
+      densityReasons.push(`存在 ${singleCardGroups.length} 个单卡分组（>= ${AUTHORING_THRESHOLDS.singleCardGroupsExtremeMin}）`)
     }
-    if (ungroupedCount >= 6) {
-      densityReasons.push(`未分组节点达 ${ungroupedCount} 个（>= 6）`)
+    if (ungroupedCount >= AUTHORING_THRESHOLDS.ungroupedExtremeMin) {
+      densityReasons.push(`未分组节点达 ${ungroupedCount} 个（>= ${AUTHORING_THRESHOLDS.ungroupedExtremeMin}）`)
     }
     if (densityReasons.length > 0) {
       warnings.push({
@@ -372,18 +375,18 @@ function checkViewP1Warnings(
         severity: 'P1',
         scope: `view:${view.id}`,
         message: `视图 ${view.id} 分组粒度失衡：${densityReasons.join('，')}。`,
-        fixHint: '建议合并过碎的单卡分组并按职责/阶段为未分组节点划入 2–5 个分组（每组 2–6 个节点）。',
+        fixHint: `建议合并过碎的单卡分组并按职责/阶段为未分组节点划入 2–5 个分组（每组 ${AUTHORING_THRESHOLDS.groupHealthyMinNodes}–${AUTHORING_THRESHOLDS.groupHealthyMaxNodes} 个节点）。`,
       })
     }
 
     const viewRels = buildViewRelations(view, relById)
     const edgeCount = viewRels.length
     const topoReasons: string[] = []
-    if (nodeCount >= 5 && edgeCount === 0) {
+    if (nodeCount >= AUTHORING_THRESHOLDS.zeroEdgeMinNodes && edgeCount === 0) {
       topoReasons.push(`${nodeCount} 个节点间没有任何连线（零连线卡片墙）`)
     }
-    if (nodeCount >= 4 && edgeCount / nodeCount > 2.2) {
-      topoReasons.push(`连线密度达 ${(edgeCount / nodeCount).toFixed(2)}（> 2.2）`)
+    if (nodeCount >= AUTHORING_THRESHOLDS.spaghettiMinNodes && edgeCount / nodeCount > AUTHORING_THRESHOLDS.spaghettiMaxEdgeRatio) {
+      topoReasons.push(`连线密度达 ${(edgeCount / nodeCount).toFixed(2)}（> ${AUTHORING_THRESHOLDS.spaghettiMaxEdgeRatio}）`)
     }
     if (topoReasons.length > 0) {
       warnings.push({
@@ -392,7 +395,7 @@ function checkViewP1Warnings(
         scope: `view:${view.id}`,
         message: `视图 ${view.id} 拓扑失衡：${topoReasons.join('，')}。`,
         fixHint:
-          nodeCount >= 5 && edgeCount === 0
+          nodeCount >= AUTHORING_THRESHOLDS.zeroEdgeMinNodes && edgeCount === 0
             ? '请核查真实前置或补充关系并补全主干连线（避免按位置相邻编造因果）。'
             : '请收敛跨组连线到少数接口节点、剔除可由传递推导或纯位置相邻的冗余边。',
       })
@@ -405,13 +408,13 @@ function checkViewP1Warnings(
     }
     for (const occ of view.occurrences) {
       const deg = degreeByNode.get(occ.nodeId) ?? 0
-      if (deg >= 6) {
+      if (deg >= AUTHORING_THRESHOLDS.nodeDegreeExtremeMin) {
         warnings.push({
           code: 'zero_edge_or_spaghetti',
           severity: 'P1',
           scope: `node:${view.id}/${occ.nodeId}`,
-          message: `节点 ${occ.nodeId} 在视图 ${view.id} 内的总连线度数达到 ${deg}（>= 6），易成为交叉拥堵热点。`,
-          fixHint: '建议把次要连接下沉为子图内关系或收拢为单组接口连接，将单节点总度数控制在 5 以内。',
+          message: `节点 ${occ.nodeId} 在视图 ${view.id} 内的总连线度数达到 ${deg}（>= ${AUTHORING_THRESHOLDS.nodeDegreeExtremeMin}），易成为交叉拥堵热点。`,
+          fixHint: `建议把次要连接下沉为子图内关系或收拢为单组接口连接，将单节点总度数控制在 ${AUTHORING_THRESHOLDS.nodeDegreeExtremeMin - 1} 以内。`,
         })
       }
     }
@@ -424,13 +427,13 @@ function checkEdgeLabelWarning(rel: Relation): AtlasWarning | undefined {
   const label = rel.label?.trim()
   if (!label) return undefined
   const width = visualCharWidth(label)
-  if (width > 7) {
+  if (width > AUTHORING_THRESHOLDS.edgeLabelMaxVisualWidth) {
     return {
       code: 'edge_label_likely_truncated',
       severity: 'P2',
       scope: `relation:${rel.id}`,
-      message: `连线 ${rel.fromNodeId} -> ${rel.toNodeId} 的标签「${truncateSnippet(label, 24)}」视觉宽度约 ${width.toFixed(1)} 汉字（> 7），在 91px 列间距内可能被截断。`,
-      fixHint: '请将连线标签精简为 2–6 汉字短语，或当标题已能自明时直接省略标签。',
+      message: `连线 ${rel.fromNodeId} -> ${rel.toNodeId} 的标签「${truncateSnippet(label, 24)}」视觉宽度约 ${width.toFixed(1)} 汉字（> ${AUTHORING_THRESHOLDS.edgeLabelMaxVisualWidth}），在 91px 列间距内可能被截断。`,
+      fixHint: '请将连线标签精简为极短词，或当标题已能自明时直接省略标签。',
     }
   }
   return undefined
@@ -440,15 +443,19 @@ function checkNodeCardWarning(node: KnowledgeNode): AtlasWarning | undefined {
   const titleWidth = visualCharWidth(node.title)
   const summaryWidth = visualCharWidth(node.summary)
   const reasons: string[] = []
-  if (titleWidth > 16) reasons.push(`标题视觉宽度约 ${titleWidth.toFixed(1)} 汉字（> 16）`)
-  if (summaryWidth > 75) reasons.push(`摘要视觉宽度约 ${summaryWidth.toFixed(1)} 汉字（> 75）`)
+  if (titleWidth > AUTHORING_THRESHOLDS.cardTitleMaxVisualWidth) {
+    reasons.push(`标题视觉宽度约 ${titleWidth.toFixed(1)} 汉字（> ${AUTHORING_THRESHOLDS.cardTitleMaxVisualWidth}）`)
+  }
+  if (summaryWidth > AUTHORING_THRESHOLDS.cardSummaryMaxVisualWidth) {
+    reasons.push(`摘要视觉宽度约 ${summaryWidth.toFixed(1)} 汉字（> ${AUTHORING_THRESHOLDS.cardSummaryMaxVisualWidth}）`)
+  }
   if (reasons.length === 0) return undefined
   return {
     code: 'card_text_imbalance',
     severity: 'P2',
     scope: `node:${node.id}`,
     message: `节点 ${node.id} 在 236px 窄卡片上文案偏长：${reasons.join('，')}。`,
-    fixHint: '建议将标题凝练为 4–12 汉字、摘要控制在 20–55 汉字，把长解释或完整推导下沉至节点正文。',
+    fixHint: '建议将标题精简至 1–2 行内、摘要保持 1–2 句实质要点，把展开内容下沉至节点正文。',
   }
 }
 
@@ -465,13 +472,13 @@ function checkGroupCardRangeWarning(
   }
   if (widths.length < 2) return undefined
   const range = Math.max(...widths) - Math.min(...widths)
-  if (range <= 50) return undefined
+  if (range <= AUTHORING_THRESHOLDS.groupSummaryRangeMax) return undefined
   return {
     code: 'card_text_imbalance',
     severity: 'P2',
     scope: `group:${view.id}/${group.id}`,
-    message: `分组 ${view.id}/${group.id} 内卡片摘要视觉宽度极差达 ${range.toFixed(1)} 汉字（> 50），会撑高整行造成明显留白失衡。`,
-    fixHint: '请让同组各卡片摘要保持相近篇幅（20–55 汉字），并将详述下沉至各自正文。',
+    message: `分组 ${view.id}/${group.id} 内卡片摘要视觉宽度极差达 ${range.toFixed(1)} 汉字（> ${AUTHORING_THRESHOLDS.groupSummaryRangeMax}），会撑高整行造成明显留白失衡。`,
+    fixHint: '请让同组各卡片摘要保持相近篇幅，并将详述下沉至各自正文。',
   }
 }
 
@@ -659,14 +666,24 @@ export function computeTier1Metrics(map: KnowledgeMap, notes: Record<string, str
 
   for (const view of map.views) {
     const count = view.occurrences.length
-    if (count <= 20 && (view.id === map.rootViewId || count >= 4)) healthyViews++
+    if (
+      count <= AUTHORING_THRESHOLDS.viewNodeSoftMax &&
+      (view.id === map.rootViewId || count > AUTHORING_THRESHOLDS.shallowSubgraphMaxNodes)
+    ) {
+      healthyViews++
+    }
 
     const viewCategories = new Set<string>()
     for (const occ of view.occurrences) {
       const node = nodeById.get(occ.nodeId)
       if (node) viewCategories.add(node.category)
     }
-    if (viewCategories.size >= 2 && viewCategories.size <= 4) nonMonochromeViews++
+    if (
+      viewCategories.size >= AUTHORING_THRESHOLDS.nonMonochromeMinCategories &&
+      viewCategories.size <= AUTHORING_THRESHOLDS.nonMonochromeMaxCategories
+    ) {
+      nonMonochromeViews++
+    }
 
     const memberIdsByGroup = new Map<string, string[]>()
     for (const g of view.groups) memberIdsByGroup.set(g.id, [])
@@ -679,7 +696,12 @@ export function computeTier1Metrics(map: KnowledgeMap, notes: Record<string, str
     for (const g of view.groups) {
       totalGroups++
       const members = memberIdsByGroup.get(g.id) ?? []
-      if (members.length >= 2 && members.length <= 6) healthyGroups++
+      if (
+        members.length >= AUTHORING_THRESHOLDS.groupHealthyMinNodes &&
+        members.length <= AUTHORING_THRESHOLDS.groupHealthyMaxNodes
+      ) {
+        healthyGroups++
+      }
       if (members.length >= 2) {
         const widths = members.map(id => visualCharWidth(nodeById.get(id)?.summary ?? ''))
         const range = Math.max(...widths) - Math.min(...widths)
@@ -690,14 +712,14 @@ export function computeTier1Metrics(map: KnowledgeMap, notes: Record<string, str
     }
 
     const viewRels = buildViewRelations(view, relById)
-    if (count >= 5 && viewRels.length === 0) zeroEdgeViews++
+    if (count >= AUTHORING_THRESHOLDS.zeroEdgeMinNodes && viewRels.length === 0) zeroEdgeViews++
     const degMap = new Map<string, number>()
     for (const rel of viewRels) {
       degMap.set(rel.fromNodeId, (degMap.get(rel.fromNodeId) ?? 0) + 1)
       degMap.set(rel.toNodeId, (degMap.get(rel.toNodeId) ?? 0) + 1)
     }
     for (const occ of view.occurrences) {
-      if ((degMap.get(occ.nodeId) ?? 0) >= 6) overloadedNodes++
+      if ((degMap.get(occ.nodeId) ?? 0) >= AUTHORING_THRESHOLDS.nodeDegreeExtremeMin) overloadedNodes++
     }
   }
 
@@ -706,11 +728,19 @@ export function computeTier1Metrics(map: KnowledgeMap, notes: Record<string, str
     const tw = visualCharWidth(node.title)
     const sw = visualCharWidth(node.summary)
     const range = maxRangeByNode.get(node.id) ?? 0
-    if (tw <= 12 && sw >= 18 && sw <= 60 && range <= 40) fitCards++
+    if (
+      tw <= AUTHORING_THRESHOLDS.cardTitleMaxVisualWidth &&
+      sw <= AUTHORING_THRESHOLDS.cardSummaryMaxVisualWidth &&
+      range <= AUTHORING_THRESHOLDS.groupSummaryRangeMax
+    ) {
+      fitCards++
+    }
   }
 
   const labeledRelations = map.relations.filter(r => Boolean(r.label?.trim()))
-  const fitLabels = labeledRelations.filter(r => visualCharWidth(r.label!.trim()) <= 6).length
+  const fitLabels = labeledRelations.filter(
+    r => visualCharWidth(r.label!.trim()) <= AUTHORING_THRESHOLDS.edgeLabelMaxVisualWidth,
+  ).length
 
   const distinctIconCount = new Set(map.nodes.map(n => n.icon)).size
   const parentNodes = map.nodes.filter(n => Boolean(n.childViewId))

@@ -1,4 +1,5 @@
 import type { z } from 'zod'
+import { GUIDE_TOPICS } from '../shared/authoring-policy.ts'
 import type { AtlasToolName } from '../server/tools/engine.ts'
 
 export interface JsonSchemaObject {
@@ -25,6 +26,20 @@ const INSERT_NOTE_SCHEMA = {
 }
 
 const UNIFIED_TOOL_SCHEMAS: Record<AtlasToolName, JsonSchemaObject> = {
+  atlas_guide: {
+    type: 'object',
+    properties: {
+      topics: {
+        type: 'array',
+        items: { type: 'string', enum: [...GUIDE_TOPICS] },
+        minItems: 1,
+        maxItems: GUIDE_TOPICS.length,
+        description: '按需读取的导图创作手册主题：create（新建与 DSL 语法）、edit（读取与局部修改）、plots（原生 SVG dsh-plot 图表）',
+      },
+    },
+    required: ['topics'],
+    additionalProperties: false,
+  },
   atlas_list: {
     type: 'object',
     properties: {},

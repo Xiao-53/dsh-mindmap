@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { GUIDE_TOPICS } from '../../shared/authoring-policy.ts'
 import { mapSchema, idSchema } from '../../shared/validate-map.ts'
 import { noteAnchorSchema, noteInsertKind } from '../../shared/note-position.ts'
 
@@ -35,7 +36,15 @@ export const changesSchema = z.array(z.union([
   '一次只提交一处正文定位插入',
 )
 
-// 统一对外 6 工具 schema（DSH 与 MCP 共用）
+// 统一对外 7 工具 schema（DSH 与 MCP 共用）
+export const guideSchema = z.strictObject({
+  topics: z
+    .array(z.enum(GUIDE_TOPICS))
+    .min(1)
+    .max(GUIDE_TOPICS.length)
+    .describe('按需读取的导图创作手册主题：create（新建与 DSL 语法）、edit（读取与局部修改）、plots（原生 SVG dsh-plot 图表）'),
+})
+
 export const listSchema = z.strictObject({})
 
 export const readSchema = z.strictObject({

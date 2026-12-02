@@ -163,7 +163,7 @@ test('Node 存储安全边界：越界路径、Junction 逃逸、原子锁冲突
   }
 })
 
-test('Stdio MCP Server：统一 6 工具极简 Schema、dsl 自动建草稿、报错重试、notesDir 保护、删除预览与 DSH 双向兼容', async () => {
+test('Stdio MCP Server：统一 7 工具极简 Schema、atlas_guide 按需读手册、dsl 自动建草稿、报错重试、notesDir 保护、删除预览与 DSH 双向兼容', async () => {
   const workspace = await mkdtemp(join(tmpdir(), 'dsh-mcp-e2e-'))
   const client = new McpTestClient(['--workspace', workspace])
   try {
@@ -175,8 +175,8 @@ test('Stdio MCP Server：统一 6 工具极简 Schema、dsl 自动建草稿、�
     })
     assert.equal(init.result.protocolVersion, '2025-06-18')
     assert.equal(init.result.serverInfo.name, 'dsh-mindmap')
-    assert.match(init.result.instructions, /dsh-plot/)
-    assert.match(init.result.instructions, /notesDir/)
+    assert.match(init.result.instructions, /atlas_guide/)
+    assert.ok(init.result.instructions.length <= 300)
     client.notify('notifications/initialized')
 
     assert.deepEqual((await client.request('ping')).result, {})
@@ -187,6 +187,7 @@ test('Stdio MCP Server：统一 6 工具极简 Schema、dsl 自动建草稿、�
       'atlas_apply',
       'atlas_cleanup_create',
       'atlas_create',
+      'atlas_guide',
       'atlas_list',
       'atlas_preview',
       'atlas_read',
@@ -204,6 +205,13 @@ test('Stdio MCP Server：统一 6 工具极简 Schema、dsl 自动建草稿、�
       assert.ok(rawSchema.length < 2048, `${tool.name} schema 应 < 2 KB，实际 ${rawSchema.length}B`)
     }
 
+    const guideRes = await client.callTool('atlas_guide', { topics: ['create', 'plots'] })
+    assert.equal(guideRes.isError, false)
+    assert.equal(guideRes.payload.status, 'success')
+    assert.deepEqual(guideRes.payload.topics, ['create', 'plots'])
+    assert.match(guideRes.payload.guides[0].content, /黑盒与白盒分工/)
+    assert.match(guideRes.payload.guides[1].content, /dsh-plot/)
+
     const promptsList = await client.request('prompts/list')
     assert.equal(promptsList.result.prompts[0].name, 'mindmap')
     const promptGet = await client.request('prompts/get', {
@@ -211,6 +219,7 @@ test('Stdio MCP Server：统一 6 工具极简 Schema、dsl 自动建草稿、�
       arguments: { task: '整理缓存架构图' },
     })
     assert.match(promptGet.result.messages[0].content.text, /整理缓存架构图/)
+    assert.match(promptGet.result.messages[0].content.text, /atlas_guide/)
 
     // 2. 故意传含语法错误的 dsl -> 自动保存 .drafts/YYYYMMDD-<主题>/map.atlas.md 并返回 draftFile，正式目录零写入
     const brokenDsl = [
@@ -630,9 +639,8 @@ test('Stdio MCP Server：透传新版 <=450 字符描述、同源 instructions �
       capabilities: {},
       clientInfo: { name: 'test-017', version: '1.0.0' },
     })
-    assert.match(init.result.instructions, /236px/)
-    assert.match(init.result.instructions, /indented_dsh_plot/)
-    assert.match(init.result.instructions, /P0/)
+    assert.match(init.result.instructions, /atlas_guide/)
+    assert.ok(init.result.instructions.length <= 300)
     client.notify('notifications/initialized')
 
     const promptsList = await client.request('prompts/list')
@@ -644,7 +652,25 @@ test('Stdio MCP Server：透传新版 <=450 字符描述、同源 instructions �
       name: 'mindmap',
       arguments: { task: '对比架构方案' },
     })
-    assert.match(promptGet.result.messages[0].content.text, /先诊断再建模/)
+    assert.match(promptGet.result.messages[0].content.text, /任务路由/)
+    assert.match(promptGet.result.messages[0].content.text, /atlas_guide/)
+
+    // --no-instructions 静音模式：initialize 不返回 instructions，且只读模式仍可调用 atlas_guide
+    const silentClient = new McpTestClient(['--workspace', workspace, '--readonly', '--no-instructions'])
+    try {
+      const silentInit = await silentClient.request('initialize', {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'test-silent', version: '1.0.0' },
+      })
+      assert.equal('instructions' in silentInit.result, false)
+      silentClient.notify('notifications/initialized')
+      const roGuide = await silentClient.callTool('atlas_guide', { topics: ['edit'] })
+      assert.equal(roGuide.isError, false)
+      assert.match(roGuide.payload.guides[0].content, /读取与修改已有导图手册/)
+    } finally {
+      await silentClient.close()
+    }
 
     // 1. 合规调用省略 warnings 字段
     const clean = await client.callTool('atlas_create', {

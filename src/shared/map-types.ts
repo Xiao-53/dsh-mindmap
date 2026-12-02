@@ -1,22 +1,5 @@
-export const categories = ['blue', 'sage', 'plum', 'gold', 'terra'] as const
-export const icons = [
-  'book',
-  'atom',
-  'layers',
-  'branch',
-  'target',
-  'spark',
-  'flask',
-  'check',
-  'alert',
-  'formula',
-  'link',
-  'grid',
-  'idea',
-  'arrows',
-] as const
-export type Category = (typeof categories)[number]
-export type Icon = (typeof icons)[number]
+import { categories, icons, type Category, type Icon } from './authoring-policy.ts'
+export { categories, icons, type Category, type Icon }
 export interface KnowledgeNode {
   id: string
   title: string

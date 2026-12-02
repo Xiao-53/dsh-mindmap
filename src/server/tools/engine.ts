@@ -17,10 +17,11 @@ import { serializeMap } from '../map-queue.ts'
 import { Transactions, type TransactionPort } from '../transaction.ts'
 import { candidate, validateCandidatePlots } from './candidate.ts'
 import type { DraftPort, SavedDslDraft } from './draft-storage.ts'
-import { applySchema, cleanupCreateSchema, createSchema, listSchema, previewSchema, readSchema } from './schemas.ts'
+import { applySchema, cleanupCreateSchema, createSchema, guideSchema, listSchema, previewSchema, readSchema } from './schemas.ts'
+import { readAuthoringGuides } from '../prompts/authoring.ts'
 import { buildCreateInspectionContext, buildInspectionContext, collectToolWarnings, withWarningFields } from './warnings.ts'
 
-export { listSchema }
+export { guideSchema, listSchema }
 
 export interface DraftErrorContext {
   draftDir?: string
@@ -57,6 +58,7 @@ export class AtlasToolError extends Error {
 }
 
 export type AtlasToolName =
+  | 'atlas_guide'
   | 'atlas_list'
   | 'atlas_read'
   | 'atlas_create'
@@ -79,6 +81,12 @@ export interface AtlasToolDef {
 }
 
 export const ATLAS_TOOLS: readonly AtlasToolDef[] = [
+  {
+    name: 'atlas_guide',
+    schema: guideSchema,
+    description: '按需读取思维导图创作手册（topics 可选 create / edit / plots，支持一次读取多个主题）。',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
   {
     name: 'atlas_list',
     schema: listSchema,
@@ -194,6 +202,10 @@ export class AtlasToolEngine {
 
   async execute(name: AtlasToolName, raw: unknown, env: AtlasToolEnv): Promise<any> {
     try {
+      if (name === 'atlas_guide') {
+        const args = guideSchema.parse(raw)
+        return readAuthoringGuides(args.topics)
+      }
       const parsed = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
       const id =
         name === 'atlas_create'

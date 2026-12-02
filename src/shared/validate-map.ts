@@ -1,10 +1,10 @@
 import { z } from 'zod'
-import { categories, icons } from './map-types.ts'
+import { ATLAS_ID_RE, categories, icons } from './authoring-policy.ts'
 import type { KnowledgeMap, Validation, Diagnostic } from './map-types.ts'
 import { normalizeNotePathKey } from './workspace-path.ts'
 export const idSchema = z
   .string()
-  .regex(/^[A-Za-z0-9_-]+$/, '身份只能包含字母、数字、下划线或短横线')
+  .regex(ATLAS_ID_RE, '身份只能包含字母、数字、下划线或短横线')
 const title = z.string().trim().min(1, '标题不能为空')
 export const mapSchema = z.strictObject({
   schemaVersion: z.literal(1),

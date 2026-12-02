@@ -572,6 +572,8 @@ test('computeTier1Metrics、computeTier3BatchReport 与 eval-mindmap.mjs --json 
   assert.equal(t1.invalidKatexCount, 0)
   assert.equal(t1.healthyViewRatio, 1)
   assert.equal(t1.healthyGroupRatio, 1)
+  assert.equal(t1.cardFitRatio, 1)
+  assert.equal(t1.edgeLabelFitRatio, 1)
   assert.equal(t1.parentNoteCoverage, 1)
   assert.ok(t1.distinctIconCount >= 4)
   assert.equal(t1.warnings.length, 0)

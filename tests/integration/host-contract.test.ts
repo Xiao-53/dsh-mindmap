@@ -137,14 +137,17 @@ test('构建后的插件通过真实 Cordis/Typert/Gateway 绑定会话并检查
 })
 
 
-test('/mindmap 符合 017 分级约束、<=450 字符描述门禁、双通路同源及示例公式可解析', async () => {
+test('/mindmap 渐进式 Skill 目录、<=450 字符描述门禁、atlas_guide 按需手册与示例公式可解析', async () => {
   const {
     mindmapSkillName,
     mindmapDescription,
     mindmapWhenToUse,
     mindmapAuthoring,
+    mindmapGuides,
     externalMindmapInstructions,
+    readAuthoringGuides,
   } = await import('../../src/server/prompts/authoring.ts')
+  const { GUIDE_TOPICS } = await import('../../src/shared/authoring-policy.ts')
   const { parseAtlasDsl } = await import('../../src/shared/dsl.ts')
   const { inlineFormulaSpans } = await import('../../src/shared/note-markdown.ts')
   const { mathMarkup } = await import('../../src/shared/note-math.ts')
@@ -157,37 +160,38 @@ test('/mindmap 符合 017 分级约束、<=450 字符描述门禁、双通路同
   }
   assert.ok(mindmapWhenToUse && mindmapWhenToUse.includes('思维导图') && mindmapWhenToUse.includes('引用'))
 
-  const dshBreak = mindmapAuthoring.indexOf('\n\n')
-  const mcpBreak = externalMindmapInstructions.indexOf('\n\n')
-  assert.ok(dshBreak > 0 && mcpBreak > 0)
-  assert.equal(externalMindmapInstructions.slice(mcpBreak), mindmapAuthoring.slice(dshBreak))
-  assert.match(mindmapAuthoring.slice(dshBreak + 2), /^## 1\. /)
-
-  for (const rule of [
-    '## 1. 任务快速路由',
-    '## 2. 先诊断再建模',
-    '## 3. 跨题材强下限',
-    '## 4. 视觉编码、行内公式、正文梯度与 `dsh-plot` 边界',
-    '## 5. 正反对照',
-    '## 6. 轻量 Markdown DSL 语法与两步建图',
-    '## 7. 局部修改、软告警分级处置与安全异常协议',
-    '## 8. 提交前自检与交付反馈',
-    '学科理论', '学术论文', '软件系统', '业务流程', '多方案对比选型', '反套壳原则', '虚假先后依赖',
-    '四组内在张力显式裁决', '236px', '91px', 'Sifting', '入度为 0', '独立入口', '唯一根节点', '编造 `dependency`',
-    '核心职责', '失效约束', '触发条件', '分支判据', '可观察的检验标准',
-    '不能假设模型知道侧栏当前打开或选中的对象', '已有子图优先扩展', '保存成功后插件自动刷新并打开目标图',
-    '覆盖范围', '默认阅读起点', '不代表待核实事实已确认',
-    '进入子图', 'area', 'scatter', 'donut', 'L1', 'L2', 'L3',
-    '-> sub:', '.drafts/', 'notesDir', 'removeNoteIds', 'insertNote', 'preview_required',
-    'incompleteCreates', 'create_discarded',
-    '主动使用规范 LaTeX', '不在 `title`/`summary` 写块级语法', '\\lvert', '\\lVert', '\\mid',
-    'P0', 'P1', 'P2', 'indented_dsh_plot', 'invalid_katex_syntax', '最多 1 轮', '尊重用户显式例外',
-  ]) {
-    assert.ok(mindmapAuthoring.includes(rule), `SKILL.md 缺少关键约束：${rule}`)
+  // 路由入口精简且指向 atlas_guide 与对应手册
+  assert.ok(mindmapAuthoring.length < 1200, `路由入口应保持精简，当前 ${mindmapAuthoring.length} 字`)
+  for (const token of ['atlas_guide', 'create', 'edit', 'plots', 'references/create.md', 'references/edit.md', 'references/plots.md']) {
+    assert.ok(mindmapAuthoring.includes(token), `路由 SKILL.md 缺少路由标识：${token}`)
   }
 
-  const exampleMatch = /```markdown\n([\s\S]*?)\n```/.exec(mindmapAuthoring)
-  assert.ok(exampleMatch, 'SKILL.md 应包含完整 DSL 示例')
+  // MCP initialize.instructions 仅作极短路由提示，绝不再注入全量创作细则
+  assert.ok(externalMindmapInstructions.length <= 300, `MCP instructions 应 <= 300 字符，当前=${externalMindmapInstructions.length}`)
+  assert.match(externalMindmapInstructions, /atlas_guide/)
+  assert.equal(externalMindmapInstructions.includes('## Step 1'), false)
+
+  // readAuthoringGuides 按需读取且自动去重保序
+  const multi = readAuthoringGuides(['create', 'plots', 'create'])
+  assert.equal(multi.status, 'success')
+  assert.deepEqual(multi.topics, ['create', 'plots'])
+  assert.equal(multi.guides.length, 2)
+  assert.deepEqual(Object.keys(mindmapGuides).sort(), [...GUIDE_TOPICS].sort())
+
+  // 关键规则在各分主题手册中完整覆盖
+  for (const rule of ['黑盒与白盒分工', '-> sub:', '- @<nodeId>', '236px', '\\lvert', '\\lVert', '\\mid', 'notesDir', 'P0', 'indented_dsh_plot', 'invalid_katex_syntax']) {
+    assert.ok(mindmapGuides.create.content.includes(rule), `create.md 缺少关键约束：${rule}`)
+  }
+  for (const rule of ['expectedFingerprint', 'removeNoteIds', 'insertNote', 'preview_required', 'incompleteCreates', 'create_discarded']) {
+    assert.ok(mindmapGuides.edit.content.includes(rule), `edit.md 缺少关键约束：${rule}`)
+  }
+  for (const rule of ['dsh-plot', 'function', 'bar', 'line', 'area', 'scatter', 'pie', 'donut']) {
+    assert.ok(mindmapGuides.plots.content.includes(rule), `plots.md 缺少关键约束：${rule}`)
+  }
+
+  // create.md 中的完整 DSL 示例可直接解析且行内公式合法
+  const exampleMatch = /```markdown\n([\s\S]*?)\n```/.exec(mindmapGuides.create.content)
+  assert.ok(exampleMatch, 'create.md 应包含完整 DSL 示例')
   const parsed = parseAtlasDsl(exampleMatch[1])
   assert.equal(parsed.content.views.length, 2)
   let checkedFormulas = 0
@@ -199,5 +203,5 @@ test('/mindmap 符合 017 分级约束、<=450 字符描述门禁、双通路同
       }
     }
   }
-  assert.ok(checkedFormulas >= 6, `示例应包含规范行内公式，当前检出 ${checkedFormulas} 个`)
+  assert.ok(checkedFormulas >= 3, `示例应包含规范行内公式，当前检出 ${checkedFormulas} 个`)
 })

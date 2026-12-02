@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Readable, Writable } from 'node:stream'
-import { externalMindmapInstructions, mindmapDescription } from '../server/prompts/authoring.ts'
+import { externalMindmapInstructions, mindmapAuthoring, mindmapDescription } from '../server/prompts/authoring.ts'
 import { AtlasError } from '../server/map-files.ts'
 import { ATLAS_TOOLS, AtlasToolEngine, AtlasToolError, type AtlasToolName } from '../server/tools/engine.ts'
 import { createNodeAtlasEnv } from './node-storage.ts'
@@ -38,15 +38,19 @@ interface JsonRpcResponse {
 export interface CliOptions {
   workspace?: string
   readOnly: boolean
+  noInstructions: boolean
 }
 
 export function parseCliArgs(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): CliOptions {
   let workspace: string | undefined
   let readOnly = false
+  let noInstructions = false
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--readonly' || arg === '--read-only') {
       readOnly = true
+    } else if (arg === '--no-instructions') {
+      noInstructions = true
     } else if (arg === '--workspace') {
       const next = argv[i + 1]
       if (!next || next.startsWith('--')) {
@@ -60,7 +64,7 @@ export function parseCliArgs(argv: readonly string[], env: NodeJS.ProcessEnv = p
       workspace = resolve(value)
     } else if (arg === '--help' || arg === '-h') {
       process.stderr.write(
-        'Usage: node scripts/mcp-server.mjs [--workspace <dir>] [--readonly]\n',
+        'Usage: node scripts/mcp-server.mjs [--workspace <dir>] [--readonly] [--no-instructions]\n',
       )
       process.exit(0)
     } else {
@@ -70,12 +74,16 @@ export function parseCliArgs(argv: readonly string[], env: NodeJS.ProcessEnv = p
   if (!workspace && env.ATLAS_WORKSPACE?.trim()) {
     workspace = resolve(env.ATLAS_WORKSPACE.trim())
   }
-  return { workspace, readOnly }
+  if (!noInstructions && /^(1|true|yes)$/i.test(env.ATLAS_NO_INSTRUCTIONS?.trim() ?? '')) {
+    noInstructions = true
+  }
+  return { workspace, readOnly, noInstructions }
 }
 
 export interface McpServerOptions {
   workspace?: string
   readOnly?: boolean
+  noInstructions?: boolean
   cwd?: string
   input?: Readable
   output?: Writable
@@ -103,6 +111,7 @@ export function createMcpServer(options: McpServerOptions = {}) {
   const log = options.log ?? ((msg: string) => { process.stderr.write(`[dsh-mindmap-mcp] ${msg}\n`) })
   const pinnedWorkspace = options.workspace ? resolve(options.workspace) : undefined
   const readOnly = Boolean(options.readOnly)
+  const noInstructions = Boolean(options.noInstructions)
   const fallbackCwd = resolve(options.cwd ?? process.cwd())
 
   const engine = new AtlasToolEngine()
@@ -217,7 +226,7 @@ export function createMcpServer(options: McpServerOptions = {}) {
             name: 'dsh-mindmap',
             version: SERVER_VERSION,
           },
-          instructions: externalMindmapInstructions,
+          ...(noInstructions ? {} : { instructions: externalMindmapInstructions }),
         })
         return
       }
@@ -318,8 +327,8 @@ export function createMcpServer(options: McpServerOptions = {}) {
         }
         const task = typeof msg.params?.arguments?.task === 'string' ? msg.params.arguments.task.trim() : ''
         const promptText = task
-          ? `${externalMindmapInstructions}\n\n## 当前任务\n\n${task}`
-          : externalMindmapInstructions
+          ? `${mindmapAuthoring}\n\n## 当前任务\n\n${task}`
+          : mindmapAuthoring
         sendResult(id, {
           description: mindmapDescription,
           messages: [
@@ -426,6 +435,7 @@ export function startMcpServer(argv: readonly string[] = process.argv.slice(2)) 
   const server = createMcpServer({
     workspace: cli.workspace,
     readOnly: cli.readOnly,
+    noInstructions: cli.noInstructions,
   })
   server.start()
   return server

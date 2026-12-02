@@ -33,10 +33,18 @@ const offline = await build({
 
 export async function buildPlugin(name, outdir = 'lib') {
   const packageName = JSON.stringify(name)
-  const skillMarkdown = await readFile(new URL('../src/server/prompts/SKILL.md', import.meta.url), 'utf8')
+  const skillDir = new URL('../src/server/prompts/mindmap/', import.meta.url)
+  const skillBundle = {
+    router: await readFile(new URL('SKILL.md', skillDir), 'utf8'),
+    guides: {
+      create: await readFile(new URL('references/create.md', skillDir), 'utf8'),
+      edit: await readFile(new URL('references/edit.md', skillDir), 'utf8'),
+      plots: await readFile(new URL('references/plots.md', skillDir), 'utf8'),
+    },
+  }
   const define = {
     __DSH_MINDMAP_PACKAGE_NAME__: packageName,
-    __MINDMAP_SKILL_MD__: JSON.stringify(skillMarkdown),
+    __MINDMAP_SKILL_BUNDLE__: JSON.stringify(skillBundle),
   }
   await build({
     entryPoints: {

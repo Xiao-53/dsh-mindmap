@@ -1,3 +1,4 @@
+import { ATLAS_ID_RE, categories, icons } from './authoring-policy.ts'
 import type {
   Category,
   Diagnostic,
@@ -25,24 +26,9 @@ export class DslError extends Error {
   }
 }
 
-const ID_RE = /^[A-Za-z0-9_-]+$/
-const CATEGORIES = new Set<Category>(['blue', 'sage', 'plum', 'gold', 'terra'])
-const ICONS = new Set<IconName>([
-  'book',
-  'atom',
-  'layers',
-  'branch',
-  'target',
-  'spark',
-  'flask',
-  'check',
-  'alert',
-  'formula',
-  'link',
-  'grid',
-  'idea',
-  'arrows',
-])
+const ID_RE = ATLAS_ID_RE
+const CATEGORIES = new Set<Category>(categories)
+const ICONS = new Set<IconName>(icons)
 
 export interface DslMapContent {
   title: string

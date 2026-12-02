@@ -166,16 +166,24 @@ const sampleDsl = [
   '- api [layers, blue] 接口 | 请求入口',
 ].join('\n')
 
-test('统一 6 工具契约：dsl 自动建草稿、报错 draftFile 局部重试、notesDir、幂等与跨工作区隔离', async () => {
+test('统一 7 工具契约：atlas_guide 按需读手册、dsl 自动建草稿、报错 draftFile 局部重试、notesDir、幂等与跨工作区隔离', async () => {
   const h = harness()
   assert.deepEqual([...h.tools.keys()].sort(), [
     'atlas_apply',
     'atlas_cleanup_create',
     'atlas_create',
+    'atlas_guide',
     'atlas_list',
     'atlas_preview',
     'atlas_read',
   ])
+
+  const guide = await h.call('atlas_guide', { topics: ['create', 'plots'] })
+  assert.equal(guide.status, 'success')
+  assert.deepEqual(guide.topics, ['create', 'plots'])
+  assert.equal(guide.guides.length, 2)
+  assert.match(guide.guides[0].content, /新建思维导图手册/)
+  assert.match(guide.guides[1].content, /dsh-plot/)
 
   // 1. 故意传坏 DSL：自动落盘草稿并返回 draftFile，正式目录零写入
   const badCreate = await h.call('atlas_create', {
