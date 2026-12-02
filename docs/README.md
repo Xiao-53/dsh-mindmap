@@ -9,7 +9,9 @@
 | 路径 | 说明 |
 | --- | --- |
 | [mindmap-storage-format.md](mindmap-storage-format.md) | 现行数据契约（`map.json`、`layout.json`、Markdown 笔记、图块与 `library.json`） |
-| [mindmap-authoring-prompts.md](mindmap-authoring-prompts.md) | 运行时 `/mindmap` Skill 入口说明与内容格式参考（运行时源文件位于 `src/server/prompts/SKILL.md`） |
+| [mindmap-authoring-prompts.md](mindmap-authoring-prompts.md) | 运行时 `/mindmap` 渐进式 Skill 目录与 `atlas_guide` 按需手册说明（源文件位于 `src/server/prompts/mindmap/`） |
+| [architecture-remediation-handoff.md](architecture-remediation-handoff.md) | 架构全面审核后的分专题整改交接文档（`#2`–`#9` 深化清单、高危 Bug 定位与新会话启动提示词） |
+| [adr/0001-bundled-progressive-skill-via-guide-tool.md](adr/0001-bundled-progressive-skill-via-guide-tool.md) | 架构决策记录（ADR）：通过 `atlas_guide` 按需分发内联渐进式 Skill 手册 |
 | [plugin-development.md](plugin-development.md) | 插件工程构建、打包（`npm run pack:plugin`）与 DSH 加载说明 |
 | [dsh-development.md](dsh-development.md) | DSH 官方文档、仓库链接与本地工具入口索引 |
 | [validation/release-status.md](validation/release-status.md) | 持续维护的版本发布与构建状态主记录（当前最新：`v0.4.7`） |
