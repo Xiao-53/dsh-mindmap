@@ -64,14 +64,14 @@
   4. DSL 更新已有完整目标图，却绕行 500 行遗留 19-op 链路：`diffMapToChanges` → `changesSchema` → `candidate`（含死 op `insert_note_content`）→ `warnings.ts`（180 行 op switch 且漏判 `delete_view`）。
   5. 缩进的 `dsh-plot` 会绕过硬校验静默落盘，事后仅发非阻塞 `P0` 告警；`invalid_katex_syntax` 缺少文件与精确行号。
 - **深化方向**：合并数学感知多错 DSL 解析、直接 `(beforeSnapshot, target)` 差异/删除/受影响范围计算、统一校验与带精确行号的诊断进一个 deep `ProposalCompiler` module；撤除 19-op `diffMapToChanges` 与 `warnings.ts` op 解码链（仅为 `edit-service.ts` 保留最小单节点辅助）。完成后同步删除 `references/create.md` 中的竖线转义补丁说明。
-- **开干前需拍板点**：`indented_dsh_plot` / `invalid_katex_syntax` 这类确定性 `P0` 缺陷是继续保持非阻塞但补齐文件+行号，还是升级为 `atlas_create`/`atlas_apply` 落盘前硬拦截？
+- **已拍板决策**：
+  - `indented_dsh_plot` / `invalid_katex_syntax` 等 `P0` 缺陷**保持非阻塞告警**，补齐精确文件与行号，不打断正常落盘。
 
 #### `#3` 深化 LLM 变更与读取 `interface`（视图级局部编辑与协议内化）
-- **推荐强度**：`Worth exploring` ｜ **依赖类别**：`local-substitutable`
+- **推荐强度**：`Worth exploring`（**用户已确认纳入本轮范围**，每波独立 Git 检查点） ｜ **依赖类别**：`local-substitutable`
 - **涉及文件**：`src/server/tools/engine.ts`（`195-217`, `327`, `348-386`, `508-566`, `761-803`）、`schemas.ts`（`49-76`）、`src/shared/draft-paths.ts`（`34-53`, `97-137`）
 - **核心问题**：改单个节点或单个子图也要重发整图 DSL（`atlas_read` 即便传了 `viewIds` 仍回全图 DSL）；删除需 3 轮往返（`apply -> preview_required -> preview -> apply`）；`mapId = hash(operationId)` 与草稿目录启发式正则把持久化细节泄漏给模型。
-- **深化方向**：支持视图级局部 DSL 读写、可选/自动生成幂等键、`preview_required` 直接附带 `removals` 与 `previewToken`（3 步缩为 2 步），同时保留 `notesDir` 批量长文路径。
-- **开干前需拍板点**：涉及调整 Spec 015/017 外部工具契约，需确认是否保持旧参向后兼容。
+- **深化方向**：支持视图级局部 DSL 读写（同时保持旧整图调用向后兼容）、可选/自动生成幂等键、`preview_required` 直接附带 `removals` 与 `previewToken`（3 步缩为 2 步），并保留 `notesDir` 批量长文路径。
 
 ---
 
@@ -112,10 +112,10 @@
        - 用 `.dsh-atlas` / `[data-atlas-theme="dark"]` 语义 CSS 变量替代 JS 调色板，让数据图与模型手写 SVG 共享亮暗主题；
        - 若需在通用 SVG 上叠放数学公式，不开放 `<foreignObject>`，改为可选归一化坐标标注经 `mathMarkup()` 渲染为受控 HTML 叠加（或沿用标题/图例 KaTeX）。
   - 同步更新 `src/server/prompts/mindmap/references/plots.md`（或扩充为视觉手册），教模型在“函数/统计数据 → `dsh-plot`”与“示意图/原理图/几何图 → 安全通用 SVG 围栏”之间清晰分流。
-- **开干前需拍板点**：
-  1. 通用 SVG 的 Markdown 围栏语法选型：独立围栏（如 ```` ```dsh-svg ```` 带可选元信息或直接 `<svg viewBox="...">`），还是继续复用 ```` ```dsh-plot ```` 新增 `"kind": "svg"`？
-  2. 通用 SVG 块是否需要唯一 `id` 与侧栏拖拽/右键引用/定点插入（`insertNote`）同等支持？
-  3. 主题色规范：模型写通用 SVG 时是约定使用一组极简语义 CSS 变量（如 `var(--atlas-ink)` / `var(--atlas-accent)` / `var(--atlas-surface)`），还是允许 `currentColor` + 少量白名单调色板？
+- **已确认需求与围栏格式建议**：
+  1. **拖拽、右键引用与 `insertNote` 全套复用**：已确认通用 SVG 必须与现有 `dsh-plot` 一样支持拖拽排序、右键引用、定位回跳与 `insertNote`。这通过在 `#5`/`#4` 统一 `VisualBlockToken`（共享 `id`/`title`/源码偏移/安全 SVG 产物 `seam`）实现，**不需要**把 SVG 硬塞进 JSON 字符串。
+  2. **强烈推荐独立围栏 ```` ```dsh-svg id="..." title="..." ````（而非 `dsh-plot` JSON 内嵌 `"svg": "<svg...>"`）**：原因在于 SVG 属性充满双引号 `"` 且天然多行，放进 `dsh-plot` JSON 要求模型把每个引号转义成 `\"`、换行写成 `\n`，极易因漏转义导致整块 JSON 解析失败且人工无法直接编辑；而 ```` ```dsh-svg ```` 在共享同一套拖拽/引用/渲染管线的同时，允许直接写零转义、可读可改的原生多行 `<svg viewBox="...">...</svg>`（注：实现时仍可选择让 `dsh-plot` 的 `kind: "svg"` 作为宽松降级或明确提示切用 `dsh-svg`）。
+  3. **主题色**：统一暴露一组语义 CSS 变量（如 `var(--atlas-ink)` / `var(--atlas-muted)` / `var(--atlas-accent)` / `var(--atlas-surface)`）与 `currentColor`，亮/暗模式与离线 HTML 自动同步。
 
 ---
 
@@ -152,7 +152,7 @@
 - **深化方向**：合并两份边路由为单一 deep `EdgeRouting` module 并向 `layout.ts` 代理评分共享几何原语；隐藏 `layout.ts` 内部权重并单源导出卡片默认几何；把测试改为在稳定 `interface` 断言可观测结果。
 
 #### `#9` 收敛多 Ref 纠缠的阅读 Hooks 与重叠主题样式表
-- **推荐强度**：`Worth exploring` ｜ **依赖类别**：`in-process`
+- **推荐强度**：`Worth exploring`（**用户已确认纳入本轮范围**，每波独立 Git 检查点） ｜ **依赖类别**：`in-process`
 - **涉及文件**：
   - `src/client/{AtlasPane.tsx:33-246, 405-676, edit-session.ts:62-527, navigation.ts:1-503, register-sidebar.tsx:61-63}`
   - `src/client/hooks/{useMapDocument.ts:32-556, useReadingNavigation.ts:40-584, useViewportLayout.ts:12-231, useLibraryCatalog.ts:15-258}`
@@ -164,14 +164,22 @@
 
 ## 5. 新会话可直接复制的启动提示词
 
-### 启动专题 B（通用安全 SVG 绘图 `#4` + 围栏/XSS 修复 `#5`，推荐最先解决你的 SVG 诉求）
-> 请先阅读 `docs/architecture-remediation-handoff.md`、`GLOSSARY.md` 与 `AGENTS.md`。本会话专门推进专题 B（`#5` 统一多行视觉围栏扫描、删除死代码 `render-note.tsx` 并补齐生产 XSS 测试 + `#4` 建立 `NoteVisual` deep module，在保留现有 7 类 `dsh-plot` 的同时开放安全通用声明式 SVG 绘图并适配亮/暗主题与离线 HTML）。请先用 `grilling` 方式和我确认关键设计决策，达成一致后再动手实现。
+### 推荐：单会话分波多 Agent 协同一次跑完 `#2`–`#9`（`/teamwork`）
+> `/teamwork` 请先阅读 `docs/architecture-remediation-handoff.md`、`GLOSSARY.md` 与 `AGENTS.md`。我要你作为主协调者，按“分波隔离工作区子 Agent 并行 + 主协调者逐波合入、跑 `npm.cmd run typecheck`、非 UI 测试与 `npm.cmd run build`、每波完成后执行本地 `git commit` 检查点”的方式完成 `#2`–`#9` 全部整改，全部完成后再统一向我汇报（注意：不要自动执行 `npm.cmd run pack:plugin`，不要暂存 `docs/research/`，不要运行浏览器 E2E，不要 `git push`）。
+>
+> **分波安排（避免文件硬冲突）**：
+> 1. **第 1 波（2 路并行隔离工作区）**：子 Agent 1 负责专题 B（`#5` 统一多行视觉围栏 + 删死 `render-note.tsx` 补生产 XSS 测试 + `#4` `NoteVisual` 通用安全 SVG）；子 Agent 2 负责 `#8`（收窄 `layout.ts` + 合并循环依赖边路由）。主协调者合入、通过验证并做第 1 波 `git commit` 后再进第 2 波。
+> 2. **第 2 波（2 路并行隔离工作区）**：子 Agent 3 负责专题 C（`#6` 下沉双宿主存储 `seam` + 单源 Zod Schema + `#7` `MapRepository` 并发锁/缓存逐出/轻量列表/删死 `saveLayout`）；子 Agent 4 负责 `#9`（`ReadingController` + 修复 `retainedLayouts` 泄漏 + 语义化 CSS Token 供 UI 与 SVG 共用）。主协调者合入、验证并做第 2 波 `git commit` 后再进第 3 波。
+> 3. **第 3 波（1 路收尾）**：子 Agent 5 负责专题 A（`#2` `ProposalCompiler` 数学竖线感知解析、多错带行号诊断、撤除 19-op 遗留链 + `#3` 视图级局部 DSL 读写、可选幂等键与两步删除确认，并保持旧参向后兼容与更新 `src/server/prompts/mindmap/` 手册）。主协调者合入、全量验证、执行 `npm.cmd run build` 并做最终本地 `git commit`。
+>
+> **已拍板约束（直接按此执行）**：
+> - `#4` 通用 SVG 必须与 `dsh-plot` 共享同一套拖拽、右键引用、定位回跳、`insertNote` 与亮/暗/离线渲染管线；语法采用独立围栏 ```` ```dsh-svg id="..." title="..." ````（零 JSON 转义、支持空行与直接可读可改），并在 `#5` 统一视觉围栏扫描中与 ```` ```dsh-plot ```` 共走同一 `VisualBlockToken` `seam`。
+> - `#2` 的 `P0` 缺陷（`indented_dsh_plot`、`invalid_katex_syntax`）保持非阻塞告警，补齐精确文件与行号。
+> - `#3` 与 `#9` 均纳入本轮实施，做好每波 Git 检查点并同步更新 `GLOSSARY.md` / `docs/adr/`。
 
-### 启动专题 A（DSL 编译器与公式竖线修复 `#2`，进一步提升 Skill 成功率）
-> 请先阅读 `docs/architecture-remediation-handoff.md`、`GLOSSARY.md` 与 `AGENTS.md`。本会话专门推进专题 A 的 `#2`（合并 DSL 数学上下文竖线解析、多错误单趟带行号诊断、直接前后快照比对与统一校验为 `ProposalCompiler` deep module，清理 19-op 遗留往返链路并精简 `src/server/prompts/mindmap/` 规则）。请先用 `grilling` 方式与我确认关键决策后再实施。
+### 备选：单专题独立会话启动词
 
-### 启动专题 C（双宿主存储去重 `#6` + 并发/缓存收口 `#7`）
-> 请先阅读 `docs/architecture-remediation-handoff.md`、`GLOSSARY.md` 与 `AGENTS.md`。本会话专门推进专题 C（`#6` 下沉 DSH/MCP 存储 `seam` 为 `WorkspaceFs` 并单源编译 Zod Schema + `#7` 收拢写入/并发锁/缓存逐出/轻量列表为 `MapRepository` 并删除死路径 `saveLayout`）。请先用 `grilling` 方式与我确认关键取舍后再实施。
-
-### 启动专题 D（排版引擎收窄 `#8` + 客户端状态与 CSS Token 化 `#9`）
-> 请先阅读 `docs/architecture-remediation-handoff.md`、`GLOSSARY.md` 与 `AGENTS.md`。本会话专门推进专题 D（`#8` 合并循环依赖边路由并收窄 `layout.ts` `interface` + `#9` 收敛多 Ref 阅读 Hooks、修复 `retainedLayouts` 泄漏并合并重叠样式为语义 CSS Token）。请先用 `grilling` 方式与我确认关键取舍后再实施。
+- **仅专题 B（`#4` + `#5` 通用安全 SVG）**：
+  > 请先阅读 `docs/architecture-remediation-handoff.md`、`GLOSSARY.md` 与 `AGENTS.md`，直接推进专题 B（`#5` + `#4`），按文档内已确认方案落地、跑 typecheck/测试/build 并提交本地 Git 检查点。
+- **仅专题 A（`#2` + `#3` DSL 编译器与局部编辑）**：
+  > 请先阅读 `docs/architecture-remediation-handoff.md`、`GLOSSARY.md` 与 `AGENTS.md`，直接推进专题 A（`#2` + `#3`），按文档内已确认方案落地、跑 typecheck/测试/build 并提交本地 Git 检查点。
