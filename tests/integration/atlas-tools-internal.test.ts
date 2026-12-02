@@ -968,10 +968,13 @@ test('017 US2: atlas_create/preview/apply 返回非阻塞 P0/P1 warnings、合�
   const created = await h.call('atlas_create', createReq)
   assert.equal(created.status, 'success', JSON.stringify(created))
   assert.ok(Array.isArray(created.warnings) && created.warnings.length >= 4)
-  assert.ok(created.warnings.some((w: any) => w.code === 'indented_dsh_plot' && w.severity === 'P0' && w.scope === 'node:p1'))
+  const plotWarn = created.warnings.find((w: any) => w.code === 'indented_dsh_plot' && w.scope === 'node:p1')
+  assert.ok(plotWarn && plotWarn.severity === 'P0')
+  assert.equal(plotWarn.location, 'notes/p1.md:4')
   const katexWarn = created.warnings.find((w: any) => w.code === 'invalid_katex_syntax' && w.scope === 'node:p1')
   assert.ok(katexWarn && katexWarn.severity === 'P0')
-  assert.match(katexWarn.fixHint, /\\lvert/)
+  assert.equal(katexWarn.location, 'node:p1.title')
+  assert.match(katexWarn.message, /node:p1\.title/)
   assert.ok(created.warnings.some((w: any) => w.code === 'shallow_subgraph' && w.severity === 'P1' && w.scope === 'view:sub-shallow'))
   assert.ok(created.warnings.some((w: any) => w.code === 'zero_edge_or_spaghetti' && w.severity === 'P1' && w.scope === 'view:overview'))
 
@@ -1364,4 +1367,136 @@ test('专题C #7: atlas_list 仅读 map.json 头部不读笔记与图片、工�
   const noteReads = readPaths.filter((p) => p.endsWith('/notes/api.md')).length
   assert.equal(mapJsonReads, 1, `migrateLegacyMap 冷缓存下 map.json 应仅单趟读取 1 次，实际=${mapJsonReads}`)
   assert.equal(noteReads, 1, `migrateLegacyMap 冷缓存下 notes/api.md 应仅单趟读取 1 次，实际=${noteReads}`)
+})
+
+test('专题A #2/#3: 视图级局部 DSL 读写、可选 operationId、两步删除确认与非阻塞 P0 精确行号告警', async () => {
+  const h = harness()
+
+  // 1) 省略 operationId 创建两张同名导图：自动生成互不冲突的 mapId（不覆盖已有同名地图）
+  const multiViewDsl = [
+    '# 分布式存储',
+    '',
+    '## view overview | 全局总览',
+    '### group g-root | 1. 核心子系统 [blue]',
+    '- wal [layers] 预写日志 $|L|$ -> sub:sub-wal | 保证崩溃恢复的顺序写日志模块。',
+    '- mem [layers] 内存表 $\\|M\\|_2$ -> sub:sub-mem | 承接高频写入并周期刷盘。',
+    '### edges',
+    '- wal -> mem',
+    '',
+    '## view sub-wal | WAL 子图',
+    '- seg [book] 日志分段 | 按固定大小切分便于顺序回收。',
+    '- crc [check] 校验和 | 防止半页写坏导致恢复异常。',
+    '### edges',
+    '- seg -> crc',
+    '',
+    '## view sub-mem | 内存表子图',
+    '- skip [atom] 跳表索引 | 有序插入与范围扫描结构。',
+  ].join('\n')
+
+  const auto1 = await h.call('atlas_create', { dsl: multiViewDsl })
+  const auto2 = await h.call('atlas_create', { dsl: multiViewDsl })
+  assert.equal(auto1.status, 'success', JSON.stringify(auto1))
+  assert.equal(auto2.status, 'success', JSON.stringify(auto2))
+  assert.notEqual(auto1.mapId, auto2.mapId, '省略 operationId 创建同名导图应分配独立 mapId')
+  assert.ok(auto1.operationId && auto2.operationId)
+
+  // 2) 视图级局部读取：仅返回 sub-wal 局部 DSL（dslScope: 'partial'），不回传 overview/sub-mem
+  const fullRead = await h.call('atlas_read', { mapId: auto1.mapId })
+  assert.equal(fullRead.dslScope, 'full')
+  assert.deepEqual(fullRead.includedViewIds, ['overview', 'sub-wal', 'sub-mem'])
+
+  const partialRead = await h.call('atlas_read', { mapId: auto1.mapId, viewIds: ['sub-wal'] })
+  assert.equal(partialRead.status, 'success', JSON.stringify(partialRead))
+  assert.equal(partialRead.dslScope, 'partial')
+  assert.deepEqual(partialRead.includedViewIds, ['sub-wal'])
+  assert.deepEqual(partialRead.allViewIds, ['overview', 'sub-wal', 'sub-mem'])
+  assert.match(partialRead.dsl, /## view sub-wal/)
+  assert.equal(partialRead.dsl.includes('## view overview'), false)
+  assert.equal(partialRead.dsl.includes('## view sub-mem'), false)
+
+  // 3) 视图级局部更新（同时省略 operationId）：仅更新 sub-wal，完全保留 overview 与 sub-mem
+  const updatedSubWal = [
+    '## view sub-wal | WAL 细节子图',
+    '- seg [book, blue] 日志分段 | 按固定大小切分便于顺序回收。',
+    '- crc [check, blue] 校验和 | 防止半页写坏导致恢复异常。',
+    '- sync [arrows, sage] 批量刷盘 | 组提交合并 fsync 降低延迟。',
+    '### edges',
+    '- seg -> crc',
+    '- crc -> sync',
+  ].join('\n')
+
+  const partialApplied = await h.call('atlas_apply', {
+    mapId: auto1.mapId,
+    expectedFingerprint: partialRead.fingerprint,
+    viewIds: ['sub-wal'],
+    dsl: updatedSubWal,
+  })
+  assert.equal(partialApplied.status, 'success', JSON.stringify(partialApplied))
+  assert.equal(partialApplied.nodeCount, 6)
+
+  const afterPartial = await h.call('atlas_read', { mapId: auto1.mapId })
+  assert.match(afterPartial.dsl, /## view overview/)
+  assert.match(afterPartial.dsl, /## view sub-mem/)
+  assert.match(afterPartial.dsl, /skip \[atom, blue\] 跳表索引/)
+  assert.match(afterPartial.dsl, /sync \[arrows, sage\] 批量刷盘/)
+
+  // 4) 两步删除确认（无需中间调用 atlas_preview）：首次 atlas_apply 直接返回 preview_required + removals + previewToken
+  const deleteSubWalNode = [
+    '## view sub-wal | WAL 细节子图',
+    '- seg [book, blue] 日志分段 | 按固定大小切分便于顺序回收。',
+    '- crc [check, blue] 校验和 | 防止半页写坏导致恢复异常。',
+    '### edges',
+    '- seg -> crc',
+  ].join('\n')
+
+  const step1Delete = await h.call('atlas_apply', {
+    mapId: auto1.mapId,
+    expectedFingerprint: afterPartial.fingerprint,
+    viewIds: ['sub-wal'],
+    dsl: deleteSubWalNode,
+  })
+  assert.equal(step1Delete.status, 'preview_required')
+  assert.ok(typeof step1Delete.previewToken === 'string' && step1Delete.previewToken.length > 0)
+  assert.equal(step1Delete.expectedFingerprint, afterPartial.fingerprint)
+  assert.ok(Array.isArray(step1Delete.removals) && step1Delete.removals.includes('节点 sync'))
+  assert.ok(step1Delete.draftFile?.startsWith('dsh-knowledge-maps/.drafts/'))
+
+  // 直接携该 previewToken 二次调用 atlas_apply 即落盘（零 atlas_preview 往返）
+  const step2Delete = await h.call('atlas_apply', {
+    mapId: auto1.mapId,
+    expectedFingerprint: step1Delete.expectedFingerprint,
+    viewIds: ['sub-wal'],
+    dslFile: step1Delete.draftFile,
+    previewToken: step1Delete.previewToken,
+  })
+  assert.equal(step2Delete.status, 'success', JSON.stringify(step2Delete))
+  assert.equal(step2Delete.nodeCount, 5)
+
+  // 5) 非阻塞 P0 告警补齐精确文件与行号（缩进 dsh-svg + 多行笔记内坏 KaTeX）
+  const p0NotesDir = `${afterPartial.suggestedDraftDir}/notes`
+  h.setFile(
+    `/one/${p0NotesDir}/seg.md`,
+    [
+      '## 分段结构',
+      '',
+      '正常段。',
+      '',
+      '坏公式 $\\frac{1}{\\left( x}$ 位于第 5 行。',
+      '',
+      '- 缩进的 dsh-svg 位于第 8 行：',
+      '  ```dsh-svg id="seg-svg" title="分段"',
+      '  <svg viewBox="0 0 100 40"><rect x="0" y="0" width="100" height="40"/></svg>',
+      '  ```',
+    ].join('\n'),
+  )
+  const p0Saved = await h.call('atlas_apply', {
+    mapId: auto1.mapId,
+    expectedFingerprint: step2Delete.fingerprint,
+    notesDir: p0NotesDir,
+  })
+  assert.equal(p0Saved.status, 'success', JSON.stringify(p0Saved))
+  const svgWarn = p0Saved.warnings?.find((w: any) => w.code === 'indented_dsh_plot')
+  const katexWarn = p0Saved.warnings?.find((w: any) => w.code === 'invalid_katex_syntax')
+  assert.ok(svgWarn && svgWarn.severity === 'P0' && svgWarn.location === 'notes/seg.md:8')
+  assert.ok(katexWarn && katexWarn.severity === 'P0' && katexWarn.location === 'notes/seg.md:5')
 })

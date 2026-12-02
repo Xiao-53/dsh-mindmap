@@ -21,6 +21,7 @@ export const noteAnchorSchema = z.discriminatedUnion('kind', [
   }),
 ])
 export const noteInsertKind = z.enum(['inline_formula', 'display_formula', 'plot'])
+export type NoteInsertKind = z.infer<typeof noteInsertKind>
 export type NoteAnchor = z.infer<typeof noteAnchorSchema>
 type Block = ReturnType<typeof noteBlocks>['blocks'][number]
 type NoteLocation = { inline: number; after?: number; block?: Block; gapIndex?: number }

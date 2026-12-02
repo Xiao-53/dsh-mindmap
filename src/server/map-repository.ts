@@ -21,7 +21,7 @@ import type {
 import { collectLocalImageHrefs, manualPlotDelta } from '../shared/note-markdown.ts'
 import { isValidNormalizedPlot } from '../shared/note-visual.ts'
 import { layoutSchema, validateLayout } from '../shared/validate-layout.ts'
-import { idSchema } from '../shared/validate-map.ts'
+import { idSchema, validateMap } from '../shared/validate-map.ts'
 import { normalizeNotePathKey, workspaceComparisonKey } from '../shared/workspace-path.ts'
 import {
   SNAPSHOT_CONCURRENCY,
@@ -39,7 +39,6 @@ import {
 } from './atlas-storage.ts'
 import { createDshWorkspaceFs } from './dsh-fs-adapter.ts'
 import { serializeMap } from './map-queue.ts'
-import { candidate } from './tools/candidate.ts'
 import { CommitError, Transactions, type Mutation, type TransactionPort } from './transaction.ts'
 import {
   AtlasError,
@@ -1282,15 +1281,14 @@ export function createMapRepository(
         for (const [id, raw] of delta.removed) {
           plotChanges.removed.push([key(id), await digest(raw)])
         }
-        const proposal = candidate(snapshot, [
-          { op: 'update_node', nodeId: e.nodeId, fields: { title: e.title, summary: e.summary } },
-          e.markdown
-            ? { op: 'set_note', nodeId: e.nodeId, markdown: e.markdown }
-            : { op: 'remove_note', nodeId: e.nodeId },
-        ])
-        const note = proposal.map.nodes.find((n) => n.id === e.nodeId)!
-        if (e.markdown && !node.notePath && memory.paths.has(e.nodeId)) {
-          note.notePath = memory.paths.get(e.nodeId)
+        const draftMap: KnowledgeMap = structuredClone(snapshot.map)
+        const note = draftMap.nodes.find((n) => n.id === e.nodeId)!
+        note.title = e.title
+        note.summary = e.summary
+        if (e.markdown) {
+          note.notePath = node.notePath ?? memory.paths.get(e.nodeId) ?? `notes/${e.nodeId}.md`
+        } else {
+          delete note.notePath
         }
         if (
           note.notePath &&
@@ -1303,17 +1301,22 @@ export function createMapRepository(
         ) {
           throw new AtlasError('invalid_data', '原笔记路径已被其他节点占用')
         }
-        nextMap = proposal.map
-        nextNotes = { ...snapshot.notes, [e.nodeId]: e.markdown }
-        if (JSON.stringify(proposal.map) !== JSON.stringify(snapshot.map)) {
-          files.set('map.json', json(proposal.map))
+        const checkedMap = validateMap(draftMap, snapshot.map.id)
+        if (!checkedMap.ok) {
+          throw new AtlasError('invalid_data', '候选结构无效', checkedMap.diagnostics)
         }
-        if (note.notePath) {
-          if (!node.notePath && (await txPort.read(note.notePath))) {
+        const validatedNode = checkedMap.value.nodes.find((n) => n.id === e.nodeId)!
+        nextMap = checkedMap.value
+        nextNotes = { ...snapshot.notes, [e.nodeId]: e.markdown }
+        if (JSON.stringify(nextMap) !== JSON.stringify(snapshot.map)) {
+          files.set('map.json', json(nextMap))
+        }
+        if (validatedNode.notePath) {
+          if (!node.notePath && (await txPort.read(validatedNode.notePath))) {
             throw new AtlasError('version_conflict', '笔记目标已有文件，保留本地内容')
           }
           if (!node.notePath || e.markdown !== (snapshot.notes[e.nodeId] ?? '')) {
-            files.set(note.notePath, e.markdown)
+            files.set(validatedNode.notePath, e.markdown)
           }
         } else if (node.notePath) {
           files.set(node.notePath, null)

@@ -135,7 +135,94 @@ test('findInvalidKatexInInline 与 findInvalidKatexInNote 准确检出坏公式�
   const hits = findInvalidKatexInNote(noteWithBadAndGood)
   assert.equal(hits.length, 2)
   assert.equal(hits[0].display, false)
+  assert.equal(hits[0].line, 3)
   assert.equal(hits[1].display, true)
+  assert.equal(hits[1].line, 9)
+})
+
+test('P0 软告警补齐精确文件路径与行号（缩进 dsh-plot/dsh-svg 与多行笔记/标题/边标签坏 KaTeX）', () => {
+  const map: KnowledgeMap = {
+    schemaVersion: 1,
+    id: 'map-p0-loc',
+    title: 'P0 定位测试',
+    rootViewId: 'root',
+    nodes: [
+      {
+        id: 'n1',
+        title: '正常标题',
+        summary: '第一行正常\n第二行坏公式 $\\frac{1}{$',
+        category: 'blue',
+        icon: 'formula',
+        notePath: 'notes/n1.md',
+      },
+      {
+        id: 'n2',
+        title: '普通节点',
+        summary: '正常摘要',
+        category: 'sage',
+        icon: 'book',
+        notePath: 'notes/n2.md',
+      },
+    ],
+    views: [
+      {
+        id: 'root',
+        title: '根视图',
+        parentViewId: null,
+        groups: [],
+        occurrences: [{ nodeId: 'n1' }, { nodeId: 'n2' }],
+        relationIds: ['r1'],
+      },
+    ],
+    relations: [
+      { id: 'r1', fromNodeId: 'n1', toNodeId: 'n2', type: 'dependency', label: '$\\sqrt{$' },
+    ],
+  }
+  const notes: Record<string, string> = {
+    n1: [
+      '## 推导说明',
+      '',
+      '正常文本。',
+      '',
+      '坏行内 $\\frac{1}{\\left( x}$ 公式。',
+      '',
+      '- 缩进示意图：',
+      '  ```dsh-svg id="s1" title="示意"',
+      '  <svg viewBox="0 0 100 50"><rect x="0" y="0" width="100" height="50"/></svg>',
+      '  ```',
+    ].join('\n'),
+    n2: [
+      '## 多行公式',
+      '',
+      '$$',
+      '\\sum_{i=1}^{',
+      '$$',
+    ].join('\n'),
+  }
+
+  const report = collectWarningsWithContext(map, notes, fullCreateContext(map, true))
+  const svgWarn = report.warnings.find(w => w.code === 'indented_dsh_plot' && w.scope === 'node:n1')
+  assert.ok(svgWarn)
+  assert.equal(svgWarn.severity, 'P0')
+  assert.equal(svgWarn.location, 'notes/n1.md:8')
+  assert.match(svgWarn.message, /notes\/n1\.md:8/)
+  assert.match(svgWarn.message, /dsh-svg/)
+
+  const n1Katex = report.warnings.find(w => w.code === 'invalid_katex_syntax' && w.scope === 'node:n1')
+  assert.ok(n1Katex)
+  assert.equal(n1Katex.location, 'node:n1.summary:2')
+  assert.match(n1Katex.message, /node:n1\.summary:2/)
+  assert.match(n1Katex.message, /notes\/n1\.md:5/)
+
+  const n2Katex = report.warnings.find(w => w.code === 'invalid_katex_syntax' && w.scope === 'node:n2')
+  assert.ok(n2Katex)
+  assert.equal(n2Katex.location, 'notes/n2.md:3')
+  assert.match(n2Katex.message, /notes\/n2\.md:3/)
+
+  const relKatex = report.warnings.find(w => w.code === 'invalid_katex_syntax' && w.scope === 'relation:r1')
+  assert.ok(relKatex)
+  assert.equal(relKatex.location, 'relation:r1.label')
+  assert.match(relKatex.message, /relation:r1\.label/)
 })
 
 test('visualCharWidth 按视觉等效宽度估算并保护规范 LaTeX 公式卡片', () => {

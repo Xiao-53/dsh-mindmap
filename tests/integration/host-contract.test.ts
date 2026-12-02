@@ -178,22 +178,27 @@ test('/mindmap 渐进式 Skill 目录、<=450 字符描述门禁、atlas_guide �
   assert.equal(multi.guides.length, 2)
   assert.deepEqual(Object.keys(mindmapGuides).sort(), [...GUIDE_TOPICS].sort())
 
-  // 关键规则在各分主题手册中完整覆盖
-  for (const rule of ['黑盒与白盒分工', '-> sub:', '- @<nodeId>', '236px', '\\lvert', '\\lVert', '\\mid', 'notesDir', 'P0', 'indented_dsh_plot', 'invalid_katex_syntax']) {
+  // 关键规则在各分主题手册中完整覆盖（create.md 已撤除旧竖线绕行补丁，直接使用原生 $|x|$ 与 $\|w\|_2^2$）
+  for (const rule of ['黑盒与白盒分工', '-> sub:', '- @<nodeId>', '236px', 'notesDir', 'P0', 'indented_dsh_plot', 'invalid_katex_syntax']) {
     assert.ok(mindmapGuides.create.content.includes(rule), `create.md 缺少关键约束：${rule}`)
   }
-  for (const rule of ['expectedFingerprint', 'removeNoteIds', 'insertNote', 'preview_required', 'incompleteCreates', 'create_discarded']) {
+  assert.equal(mindmapGuides.create.content.includes('\\lvert'), false, 'create.md 不应再保留旧竖线解析 Bug 的 \\lvert 绕行说明')
+  assert.equal(mindmapGuides.create.content.includes('\\lVert'), false, 'create.md 不应再保留旧竖线解析 Bug 的 \\lVert 绕行说明')
+  assert.ok(mindmapGuides.create.content.includes('$\\|w\\|_2^2$'), 'create.md 示例应直接演示原生 $\\|w\\|_2^2$')
+  assert.ok(mindmapGuides.create.content.includes('$|x|$'), 'create.md 示例应直接演示原生 $|x|$')
+  for (const rule of ['expectedFingerprint', 'viewIds', 'removeNoteIds', 'insertNote', 'preview_required', 'previewToken', 'incompleteCreates', 'create_discarded']) {
     assert.ok(mindmapGuides.edit.content.includes(rule), `edit.md 缺少关键约束：${rule}`)
   }
   for (const rule of ['dsh-plot', 'dsh-svg', '--atlas-ink', 'viewBox', 'function', 'bar', 'line', 'area', 'scatter', 'pie', 'donut']) {
     assert.ok(mindmapGuides.plots.content.includes(rule), `plots.md 缺少关键约束：${rule}`)
   }
 
-  // create.md 中的完整 DSL 示例可直接解析且行内公式合法
+  // create.md 中的完整 DSL 示例可直接解析（含数学与行内代码竖线）且行内公式合法
   const exampleMatch = /```markdown\n([\s\S]*?)\n```/.exec(mindmapGuides.create.content)
   assert.ok(exampleMatch, 'create.md 应包含完整 DSL 示例')
-  const parsed = parseAtlasDsl(exampleMatch[1])
+  const parsed = parseAtlasDsl(exampleMatch[1], { requireBoundSubgraphs: true })
   assert.equal(parsed.content.views.length, 2)
+  assert.equal(parsed.content.nodes.find(n => n.id === 'item-1')?.title, '范数 $\\|w\\|_2^2$ 与 $|x|$')
   let checkedFormulas = 0
   for (const node of parsed.content.nodes) {
     for (const field of [node.title, node.summary]) {

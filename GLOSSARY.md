@@ -79,3 +79,15 @@ _Avoid_: Exit prompt, save hook
 **Semantic Theme Tokens**:
 The shared CSS custom property vocabulary governing both interface chrome and embedded **Note Visual** graphics across light mode, dark mode, and offline HTML export.
 _Avoid_: Dark overrides, inline palette
+
+**Proposal Compiler**:
+The single compiler translating authoring inputs (full or view-scoped DSL, note updates, note removals, or anchored insertions) into a validated candidate **Knowledge Map**, file mutation plan, removal impact list, and incremental quality warning report via direct before/after snapshot diffing.
+_Avoid_: Change ops, diff-to-changes pipeline, candidate engine
+
+**View-Scoped Partial DSL**:
+A compact DSL slice representing one or more selected views of an existing **Knowledge Map**, enabling targeted reads and edits of those views while preserving all untouched views, nodes, and relations.
+_Avoid_: Partial patch, fragment text
+
+**Two-Step Delete Confirmation**:
+The mutation confirmation flow in which a destructive `atlas_apply` call immediately returns `preview_required` together with the computed removal list and a bound confirmation token so the caller can confirm directly on the next `atlas_apply` call without an extra preview round-trip.
+_Avoid_: Three-step preview, delete lock

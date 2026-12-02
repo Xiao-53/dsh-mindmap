@@ -374,6 +374,8 @@ test('Stdio MCP Server：统一 7 工具极简 Schema、atlas_guide 按需读手
     assert.equal(blocked.isError, true)
     assert.equal(blocked.payload.status, 'preview_required')
     assert.ok(blocked.payload.draftFile.startsWith('dsh-knowledge-maps/.drafts/'))
+    assert.ok(typeof blocked.payload.previewToken === 'string' && blocked.payload.previewToken.length > 0)
+    assert.ok(Array.isArray(blocked.payload.removals) && blocked.payload.removals.some((r: string) => r.includes('node-item-12')))
 
     const preview = await client.callTool('atlas_preview', {
       mapId,
@@ -771,6 +773,69 @@ test('Stdio MCP Server：透传新版 <=450 字符描述、同源 instructions �
     assert.equal(huge.isError, false)
     assert.equal(huge.payload.warnings.length, 12)
     assert.ok(typeof huge.payload.warningsTruncated === 'number' && huge.payload.warningsTruncated > 0)
+
+    // 4. Stdio MCP 端到端：可选 operationId、视图级局部读写与两步删除确认（零 atlas_preview 往返）
+    const autoCreated = await client.callTool('atlas_create', {
+      dsl: [
+        '# 局部读写 MCP 实测',
+        '',
+        '## view overview | 总览',
+        '- root-a [layers, blue] 主干 A -> sub:sub-a | 含公式 $|x|$ 与 $\\|w\\|_2^2$',
+        '- root-b [book, sage] 主干 B | 保持不动',
+        '### edges',
+        '- root-a -> root-b',
+        '',
+        '## view sub-a | 子图 A',
+        '- leaf-1 [book, sage] 叶子 1 | 保留项',
+        '- leaf-2 [book, sage] 叶子 2 | 待删项',
+        '### edges',
+        '- leaf-1 -> leaf-2',
+      ].join('\n'),
+    })
+    assert.equal(autoCreated.isError, false, JSON.stringify(autoCreated.payload))
+    assert.equal(autoCreated.payload.status, 'success')
+
+    const partialRead = await client.callTool('atlas_read', {
+      mapId: autoCreated.payload.mapId,
+      viewIds: ['sub-a'],
+    })
+    assert.equal(partialRead.isError, false, JSON.stringify(partialRead.payload))
+    assert.equal(partialRead.payload.dslScope, 'partial')
+    assert.deepEqual(partialRead.payload.includedViewIds, ['sub-a'])
+    assert.equal(partialRead.payload.dsl.includes('## view overview'), false)
+
+    // 局部删掉 leaf-2 -> 首轮直接拿 previewToken -> 二轮直接 atlas_apply 落盘
+    const partialDeleteDsl = [
+      '## view sub-a | 子图 A',
+      '- leaf-1 [book, sage] 叶子 1 | 保留项',
+    ].join('\n')
+    const needConfirm = await client.callTool('atlas_apply', {
+      mapId: autoCreated.payload.mapId,
+      expectedFingerprint: partialRead.payload.fingerprint,
+      viewIds: ['sub-a'],
+      dsl: partialDeleteDsl,
+    })
+    assert.equal(needConfirm.isError, true)
+    assert.equal(needConfirm.payload.status, 'preview_required')
+    assert.ok(needConfirm.payload.removals.includes('节点 leaf-2'))
+    assert.ok(typeof needConfirm.payload.previewToken === 'string')
+
+    const confirmed = await client.callTool('atlas_apply', {
+      mapId: autoCreated.payload.mapId,
+      expectedFingerprint: needConfirm.payload.expectedFingerprint,
+      viewIds: ['sub-a'],
+      dslFile: needConfirm.payload.draftFile,
+      previewToken: needConfirm.payload.previewToken,
+    })
+    assert.equal(confirmed.isError, false, JSON.stringify(confirmed.payload))
+    assert.equal(confirmed.payload.status, 'success')
+    assert.equal(confirmed.payload.nodeCount, 3)
+
+    const verifyFull = await client.callTool('atlas_read', { mapId: autoCreated.payload.mapId })
+    assert.equal(verifyFull.isError, false)
+    assert.equal(verifyFull.payload.dslScope, 'full')
+    assert.match(verifyFull.payload.dsl, /root-b \[book, sage\] 主干 B/)
+    assert.equal(verifyFull.payload.dsl.includes('leaf-2'), false)
   } finally {
     await client.close()
     await rm(workspace, { recursive: true, force: true })

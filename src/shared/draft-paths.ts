@@ -112,11 +112,6 @@ export function validateDraftDirName(name: string): DraftDirValidation {
   if (!isValidCalendarDate(date)) {
     return { ok: false, reason: `草稿子目录日期前缀无效：${date}` }
   }
-  const fullBody = name.slice(9)
-  const bodyRandomReason = findRandomTopicReason(fullBody)
-  if (bodyRandomReason) {
-    return { ok: false, reason: bodyRandomReason }
-  }
   const topicChars = [...topic]
   if (topicChars.length < 1 || topicChars.length > MAX_TOPIC_LENGTH) {
     return { ok: false, reason: `草稿子目录主题名长度须在 1–${MAX_TOPIC_LENGTH} 字符内：${name}` }
@@ -124,7 +119,7 @@ export function validateDraftDirName(name: string): DraftDirValidation {
   if (WINDOWS_RESERVED_RE.test(topic)) {
     return { ok: false, reason: `草稿子目录主题名不能为系统保留名：${topic}` }
   }
-  const randomReason = findRandomTopicReason(topic)
+  const randomReason = findRandomTopicReason(name.slice(9))
   if (randomReason) {
     return { ok: false, reason: randomReason }
   }

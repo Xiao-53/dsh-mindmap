@@ -1,33 +1,37 @@
 import { randomUUID } from 'node:crypto'
-import { z } from 'zod'
+import type { z } from 'zod'
 import { DRAFT_NOTES_SUBDIR, extractDslTopic } from '../../shared/draft-paths.ts'
-import { assertNoteTargetNodes, diffMapToChanges, formatAtlasDsl, parseAtlasDsl } from '../../shared/dsl.ts'
+import { formatAtlasDsl, orderViewsCanonical } from '../../shared/dsl.ts'
 import { digest } from '../../shared/fingerprint.ts'
-import { fillLayout } from '../../shared/layout.ts'
-import { planLegacyMapMigration } from '../../shared/legacy-migrate.ts'
 import type { LibraryState } from '../../shared/library.ts'
-import type { Diagnostic, MapSnapshot } from '../../shared/map-types.ts'
-import { isValidNormalizedPlot } from '../../shared/note-visual.ts'
-import { insertAnchoredNote } from '../../shared/note-position.ts'
-import { validateMap } from '../../shared/validate-map.ts'
-import { normalizeNotePathKey, sameWorkspaceKey, workspaceComparisonKey } from '../../shared/workspace-path.ts'
+import type { Diagnostic } from '../../shared/map-types.ts'
+import { sameWorkspaceKey, workspaceComparisonKey } from '../../shared/workspace-path.ts'
 import { defaultRepositoryCache, fileMutations, overlayFiles, type MapRepository } from '../map-repository.ts'
 import { AtlasError, errorCode, inspectCreatePlaceholder, listMapHeaders, mapPath, readSnapshot, type MapFilePort } from '../map-files.ts'
 import { serializeMap } from '../map-queue.ts'
-import { Transactions, type TransactionPort } from '../transaction.ts'
-import { candidate, validateCandidatePlots } from './candidate.ts'
-import type { DraftPort, SavedDslDraft } from './draft-storage.ts'
-import { applySchema, cleanupCreateSchema, createSchema, guideSchema, listSchema, previewSchema, readSchema } from './schemas.ts'
 import { readAuthoringGuides } from '../prompts/authoring.ts'
-import { buildCreateInspectionContext, buildInspectionContext, collectToolWarnings, withWarningFields } from './warnings.ts'
+import { Transactions, type TransactionPort } from '../transaction.ts'
+import type { DraftPort, SavedDslDraft } from './draft-storage.ts'
+import {
+  compileApplyProposal,
+  compileCreateProposal,
+  withWarningFields,
+} from './proposal-compiler.ts'
+import { applySchema, cleanupCreateSchema, createSchema, guideSchema, listSchema, previewSchema, readSchema } from './schemas.ts'
 
 export { guideSchema, listSchema }
 
-export interface DraftErrorContext {
+export interface ToolErrorExtra {
   draftDir?: string
   draftFile?: string
   notesDir?: string
+  previewToken?: string
+  expectedFingerprint?: string
+  affectedIds?: string[]
+  removals?: string[]
 }
+
+export type DraftErrorContext = ToolErrorExtra
 
 export class AtlasToolError extends Error {
   status: string
@@ -36,24 +40,36 @@ export class AtlasToolError extends Error {
   draftDir?: string
   draftFile?: string
   notesDir?: string
-  constructor(status: string, message: string, diagnostics: Diagnostic[] = [], draft?: DraftErrorContext) {
+  previewToken?: string
+  expectedFingerprint?: string
+  affectedIds?: string[]
+  removals?: string[]
+  constructor(status: string, message: string, diagnostics: Diagnostic[] = [], extra?: ToolErrorExtra) {
     super(
       JSON.stringify({
         status,
         message,
         diagnostics,
-        ...(draft?.draftDir ? { draftDir: draft.draftDir } : {}),
-        ...(draft?.draftFile ? { draftFile: draft.draftFile } : {}),
-        ...(draft?.notesDir ? { notesDir: draft.notesDir } : {}),
+        ...(extra?.draftDir ? { draftDir: extra.draftDir } : {}),
+        ...(extra?.draftFile ? { draftFile: extra.draftFile } : {}),
+        ...(extra?.notesDir ? { notesDir: extra.notesDir } : {}),
+        ...(extra?.previewToken ? { previewToken: extra.previewToken } : {}),
+        ...(extra?.expectedFingerprint ? { expectedFingerprint: extra.expectedFingerprint } : {}),
+        ...(extra?.affectedIds ? { affectedIds: extra.affectedIds } : {}),
+        ...(extra?.removals ? { removals: extra.removals } : {}),
       }),
     )
     this.name = 'AtlasToolError'
     this.status = status
     this.code = status
     this.diagnostics = diagnostics
-    this.draftDir = draft?.draftDir
-    this.draftFile = draft?.draftFile
-    this.notesDir = draft?.notesDir
+    this.draftDir = extra?.draftDir
+    this.draftFile = extra?.draftFile
+    this.notesDir = extra?.notesDir
+    this.previewToken = extra?.previewToken
+    this.expectedFingerprint = extra?.expectedFingerprint
+    this.affectedIds = extra?.affectedIds
+    this.removals = extra?.removals
   }
 }
 
@@ -96,25 +112,25 @@ export const ATLAS_TOOLS: readonly AtlasToolDef[] = [
   {
     name: 'atlas_read',
     schema: readSchema,
-    description: '只读读取思维导图：返回实时转译的轻量 Markdown DSL、分页笔记、稳定版本指纹与建议草稿目录；沿 nextCursor 读取剩余笔记。',
+    description: '只读读取思维导图：返回整图或按 viewIds 筛选的视图级局部 DSL、分页笔记、稳定版本指纹与建议草稿目录；沿 nextCursor 读取剩余笔记。',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: 'atlas_create',
     schema: createSchema,
-    description: '创建通用思维导图：传轻量 Markdown DSL（自动存为 .drafts/YYYYMMDD-<主题>/map.atlas.md 并建 notes/ 目录）或已修正的 dslFile；节点长正文通过 notesDir 原生 Markdown 文件提供。',
+    description: '创建通用思维导图：传轻量 Markdown DSL（自动存草稿并返回草稿路径）或已修正的 dslFile；长正文经 notesDir 提供；operationId 可选。',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: 'atlas_preview',
     schema: previewSchema,
-    description: '只读预览轻量 DSL、notesDir、removeNoteIds 或 insertNote 变更及删除影响，不写盘，返回 previewToken。',
+    description: '只读预览整图或 viewIds 视图级局部 DSL、notesDir、removeNoteIds 或 insertNote 变更及删除影响，不写盘，返回 previewToken。',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: 'atlas_apply',
     schema: applySchema,
-    description: '条件提交最小变更（支持 dsl 自动建草稿、dslFile、notesDir、removeNoteIds 或侧栏右键 insertNote），默认在同一次原子事务中静默升级旧格式。删除须先经 atlas_preview 取得 previewToken；相同请求重试复用 operationId。',
+    description: '条件提交变更（支持整图或 viewIds 局部 DSL、notesDir、removeNoteIds 或侧栏右键 insertNote），默认静默升级旧格式；遇删除直接返回 removals 与 previewToken 供二次确认，operationId 可选。',
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
   {
@@ -152,8 +168,27 @@ interface PreviewEntry {
 const PREVIEW_TTL_MS = 15 * 60 * 1000
 const MAX_PREVIEWS = 128
 
-const text = (value: unknown) => JSON.stringify(value, null, 2) + '\n'
 const hash = (value: unknown) => digest(new TextEncoder().encode(JSON.stringify(value)))
+
+function generateAutoOperationId(): string {
+  return `auto-${randomUUID().replaceAll('-', '').slice(0, 16)}`
+}
+
+function allocateAutoMapId(topic: string, takenLower: ReadonlySet<string>): string {
+  const asciiSlug = topic
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 24)
+    .replace(/-+$/, '')
+  const prefix = asciiSlug ? `map-${asciiSlug}` : 'map'
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const suffix = randomUUID().replaceAll('-', '').slice(0, 8)
+    const candidate = `${prefix}-${suffix}`
+    if (!takenLower.has(candidate.toLowerCase())) return candidate
+  }
+  return `map-${randomUUID().replaceAll('-', '').slice(0, 16)}`
+}
 
 function extractDiagnostics(e: unknown): Diagnostic[] {
   if (e && typeof e === 'object' && 'diagnostics' in e && Array.isArray((e as { diagnostics: unknown }).diagnostics)) {
@@ -201,6 +236,17 @@ export class AtlasToolEngine {
     while (this.previews.size >= MAX_PREVIEWS) this.previews.delete(this.previews.keys().next().value!)
   }
 
+  private createPreviewToken(entry: Omit<PreviewEntry, 'approved' | 'createdAt'>): string {
+    this.prunePreviews()
+    const token = randomUUID()
+    this.previews.set(token, {
+      ...entry,
+      approved: false,
+      createdAt: Date.now(),
+    })
+    return token
+  }
+
   async execute(name: AtlasToolName, raw: unknown, env: AtlasToolEnv): Promise<any> {
     try {
       if (name === 'atlas_guide') {
@@ -208,15 +254,15 @@ export class AtlasToolEngine {
         return readAuthoringGuides(args.topics)
       }
       const parsed = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
-      const id =
+      const lockId =
         name === 'atlas_create'
-          ? typeof parsed.operationId === 'string'
+          ? typeof parsed.operationId === 'string' && parsed.operationId.length > 0
             ? 'map-' + (await hash({ operationId: parsed.operationId })).slice(0, 32)
-            : ''
+            : '__auto_create__'
           : typeof parsed.mapId === 'string'
             ? parsed.mapId
             : ''
-      return await serializeMap(`${workspaceComparisonKey(env.workspaceRoot)}\0${id}`, () =>
+      return await serializeMap(`${workspaceComparisonKey(env.workspaceRoot)}\0${lockId}`, () =>
         this.invoke(name, raw, env),
       )
     } catch (e) {
@@ -274,17 +320,211 @@ export class AtlasToolEngine {
       throw new AtlasError('permission_denied', '当前会话为只读')
     }
 
-    const mapId =
-      name === 'atlas_create'
-        ? 'map-' + (await hash({ operationId: args.operationId })).slice(0, 32)
-        : args.mapId
-
     const libraryState = (await env.readLibrary()).data
+
+    // ── atlas_create ────────────────────────────────────────────────────
+    if (name === 'atlas_create') {
+      if (args.dsl !== undefined && args.dslFile !== undefined) {
+        throw new AtlasError('invalid_data', '不能同时指定 dsl 与 dslFile')
+      }
+      if (args.dsl === undefined && args.dslFile === undefined) {
+        throw new AtlasError('invalid_data', '创建导图必须提供 dsl 或 dslFile')
+      }
+
+      const hasExplicitOpId = typeof args.operationId === 'string' && args.operationId.length > 0
+      const operationId: string = hasExplicitOpId ? args.operationId : generateAutoOperationId()
+
+      let explicitMapId: string | undefined
+      if (hasExplicitOpId) {
+        explicitMapId = 'map-' + (await hash({ operationId })).slice(0, 32)
+        if (libraryState.deletedMapIds?.includes(explicitMapId) || libraryState.purgedMapIds?.includes(explicitMapId)) {
+          throw new AtlasError('map_deleted', '导图已在回收站')
+        }
+        if (libraryState.retiredCreateIds?.includes(explicitMapId)) {
+          throw new AtlasError('create_discarded', '此创建请求已被清理并作废；如需重新创建，请使用新的operationId')
+        }
+      }
+
+      const readDsl = args.dslFile !== undefined ? await drafts.readDslFile(args.dslFile) : undefined
+      const readNotes = args.notesDir !== undefined ? await drafts.readNotesDir(args.notesDir) : undefined
+      const dslText = args.dsl ?? readDsl!.text
+      const notes = readNotes?.notes ?? {}
+      const topic = extractDslTopic(dslText, 'untitled')
+
+      let mapId: string
+      if (explicitMapId) {
+        mapId = explicitMapId
+      } else {
+        const existingDirs = await port.list()
+        const takenLower = new Set<string>([
+          ...existingDirs.map(id => id.toLowerCase()),
+          ...(libraryState.deletedMapIds ?? []).map(id => id.toLowerCase()),
+          ...(libraryState.purgedMapIds ?? []).map(id => id.toLowerCase()),
+          ...(libraryState.retiredCreateIds ?? []).map(id => id.toLowerCase()),
+        ])
+        mapId = allocateAutoMapId(topic, takenLower)
+      }
+
+      const txPort = env.transactionPort(mapId)
+      const tx = new Transactions(txPort, this.owner)
+      if (await txPort.read('.transactions/discarded-create.json')) {
+        throw new AtlasError('create_discarded', '此创建请求已被清理并作废；如需重新创建，请使用新的operationId')
+      }
+
+      const request = await hash({ kind: 'create', dslText, notes })
+
+      if (hasExplicitOpId) {
+        const replay = await tx.replay(operationId, request)
+        if (replay !== undefined) return replay
+
+        const reservationPath = `.transactions/${operationId}/reservation.json`
+        const reservation = await txPort.read(reservationPath)
+        if (reservation && reservation.text !== request) {
+          throw new AtlasError('operation_conflict', '创建请求ID已用于其他内容')
+        }
+        const failed = await txPort.read(`.transactions/${operationId}/failed.json`)
+        if (failed) {
+          const record = JSON.parse(failed.text)
+          if (!record || record.kind !== 'failed_create' || record.operationId !== operationId || record.request !== request) {
+            throw new AtlasError('operation_conflict', '失败创建请求ID已用于其他内容或记录无效')
+          }
+        }
+      }
+
+      // 传行内 dsl 时先自动落盘到草稿目录并建 notes/，校验失败时返回 draftFile 供局部修复后用 dslFile 重试。
+      let savedDraft: SavedDslDraft | undefined
+      if (args.dsl !== undefined) {
+        savedDraft = await drafts.saveDslDraft(topic, args.dsl)
+      }
+
+      const finalDraftDir = savedDraft?.draftDir ?? readDsl!.draftDir
+      const finalNotesDir = readNotes?.notesDir ?? savedDraft?.notesDir ?? `${finalDraftDir}/${DRAFT_NOTES_SUBDIR}`
+      const reservationPath = `.transactions/${operationId}/reservation.json`
+
+      try {
+        const proposal = await compileCreateProposal({
+          mapId,
+          dslText,
+          notes,
+          hasNotesDir: args.notesDir !== undefined,
+        })
+
+        const overlay = overlayFiles(port, mapId, proposal.files)
+        await readSnapshot(overlay, mapId)
+
+        let reservationReady = false
+        try {
+          signal.throwIfAborted()
+          if (await txPort.read('.transactions/discarded-create.json')) {
+            throw new AtlasError('create_discarded', '创建请求已被清理并作废，停止占位')
+          }
+          const latestReservation = await txPort.read(reservationPath)
+          if (latestReservation && latestReservation.text !== request) {
+            throw new AtlasError('operation_conflict', '创建请求ID已用于其他内容')
+          }
+          if ((await port.list()).includes(mapId)) {
+            const placeholder = await inspectCreatePlaceholder(port, mapId)
+            if (
+              !placeholder ||
+              placeholder.state === 'discarded' ||
+              placeholder.state === 'cleanup_pending' ||
+              placeholder.operationId !== operationId ||
+              placeholder.request !== request
+            ) {
+              throw new AtlasError('unknown_directory', '不接管已有未知目录、已清理或非空创建目录')
+            }
+          }
+          reservationReady = true
+          if (!latestReservation) await txPort.put(reservationPath, request, null)
+
+          const mutations = await fileMutations(txPort, proposal.files)
+          const result = withWarningFields(
+            {
+              status: 'success',
+              operationId,
+              mapId,
+              affectedIds: proposal.affectedIds,
+              draftDir: finalDraftDir,
+              notesDir: finalNotesDir,
+              ...formatSaveReceipt(
+                'create',
+                proposal.map.nodes.length,
+                proposal.writtenNotesCount,
+                proposal.writtenNotesCount,
+                0,
+              ),
+            },
+            proposal.warningReport,
+          )
+          const verifyCreate = async () => {
+            signal.throwIfAborted()
+            if (await txPort.read('.transactions/discarded-create.json')) {
+              throw new AtlasError('create_discarded', '创建请求已被清理并作废，停止提交')
+            }
+            if (!(await port.absent(mapPath(mapId, 'map.json')))) {
+              throw new AtlasError('version_conflict', '创建目标已存在')
+            }
+          }
+          const finalizeCreate = async () => ({
+            ...result,
+            fingerprint: (
+              await readSnapshot(
+                { ...port, absent: async path => (path === mapPath(mapId, '.transactions/active.json') ? true : port.absent(path)) },
+                mapId,
+              )
+            ).fingerprint,
+          })
+          if (env.repository) {
+            return await env.repository.commitToolTransaction(
+              mapId,
+              this.owner,
+              operationId,
+              request,
+              mutations,
+              result,
+              verifyCreate,
+              finalizeCreate,
+            )
+          }
+          try {
+            return await tx.commit(
+              operationId,
+              request,
+              mutations,
+              result,
+              verifyCreate,
+              finalizeCreate,
+            )
+          } finally {
+            defaultRepositoryCache.evictMap(env.workspaceRoot, mapId, { includeReceipts: true })
+          }
+        } catch (e) {
+          if (reservationReady && errorCode(e) !== 'recovery_required') {
+            try {
+              if (!(await env.releaseFailedCreate(mapId, operationId, request, errorCode(e)))) {
+                throw new Error('发现未知内容或活动状态，保留创建资料')
+              }
+            } catch (cleanup) {
+              throw new AtlasError(errorCode(e), String(e), [
+                ...extractDiagnostics(e),
+                { path: mapPath(mapId, '.'), code: 'cleanup_incomplete', message: `创建清理未完成，原资料保留：${String(cleanup)}` },
+              ])
+            }
+          }
+          throw e
+        }
+      } catch (e) {
+        if (savedDraft) {
+          if (e instanceof AtlasToolError) throw e
+          throw new AtlasToolError(errorCode(e), e instanceof Error ? e.message : String(e), extractDiagnostics(e), savedDraft)
+        }
+        throw e
+      }
+    }
+
+    const mapId: string = args.mapId
     if (libraryState.deletedMapIds?.includes(mapId) || libraryState.purgedMapIds?.includes(mapId)) {
       throw new AtlasError('map_deleted', '导图已在回收站')
-    }
-    if (name === 'atlas_create' && libraryState.retiredCreateIds?.includes(mapId)) {
-      throw new AtlasError('create_discarded', '此创建请求已被清理并作废；如需重新创建，请使用新的operationId')
     }
 
     const txPort = env.transactionPort(mapId)
@@ -293,16 +533,34 @@ export class AtlasToolEngine {
       throw new AtlasError('create_discarded', '此创建请求已被清理并作废；如需重新创建，请使用新的operationId')
     }
 
-    // ── atlas_read（严格只读）────────────────────────────────────────────
+    // ── atlas_read（严格只读，支持视图级局部 DSL 读取）────────────────────
     if (name === 'atlas_read') {
       const snapshot = await readSnapshot(port, mapId)
+      const requestedViewIds =
+        Array.isArray(args.viewIds) && args.viewIds.length > 0 ? [...new Set<string>(args.viewIds)] : undefined
+      const allOrderedViews = orderViewsCanonical(snapshot.map)
+      const allViewIds = allOrderedViews.map(v => v.id)
+      if (requestedViewIds) {
+        const existingViewSet = new Set(allViewIds)
+        const missingViews = requestedViewIds.filter(id => !existingViewSet.has(id))
+        if (missingViews.length > 0) {
+          throw new AtlasError(
+            'invalid_data',
+            `请求的视图 ID 不存在：${missingViews.join(', ')}。有效视图 ID：${allViewIds.join(', ')}`,
+          )
+        }
+      }
+      const includedViewIds = requestedViewIds
+        ? allOrderedViews.filter(v => requestedViewIds.includes(v.id)).map(v => v.id)
+        : allViewIds
+
       const selected = snapshot.map.nodes.filter(
         n =>
           (!args.nodeIds || args.nodeIds.includes(n.id)) &&
-          (!args.viewIds ||
+          (!requestedViewIds ||
             snapshot.map.views.some(
               v =>
-                args.viewIds.includes(v.id) &&
+                requestedViewIds.includes(v.id) &&
                 (v.centerNodeId === n.id || v.occurrences.some(o => o.nodeId === n.id)),
             )) &&
           (!args.query ||
@@ -311,7 +569,7 @@ export class AtlasToolEngine {
               .toLowerCase()
               .includes(args.query.toLowerCase())),
       )
-      const selector = await hash({ nodeIds: args.nodeIds, viewIds: args.viewIds, query: args.query })
+      const selector = await hash({ nodeIds: args.nodeIds, viewIds: requestedViewIds, query: args.query })
       let offset = 0
       if (args.cursor) {
         let cursor
@@ -339,7 +597,12 @@ export class AtlasToolEngine {
         status: 'success',
         mapId,
         title: snapshot.map.title,
-        dsl: formatAtlasDsl(snapshot.map),
+        dsl: requestedViewIds
+          ? formatAtlasDsl(snapshot.map, { viewIds: includedViewIds })
+          : formatAtlasDsl(snapshot.map),
+        dslScope: requestedViewIds ? 'partial' : 'full',
+        includedViewIds,
+        ...(requestedViewIds ? { allViewIds } : {}),
         notes: Object.fromEntries(page.map(n => [n.id, snapshot.notes[n.id]])),
         fingerprint: snapshot.fingerprint,
         notesTotal: selected.length,
@@ -359,184 +622,6 @@ export class AtlasToolEngine {
       }
     }
 
-    // ── atlas_create ────────────────────────────────────────────────────
-    if (name === 'atlas_create') {
-      if (args.dsl !== undefined && args.dslFile !== undefined) {
-        throw new AtlasError('invalid_data', '不能同时指定 dsl 与 dslFile')
-      }
-      if (args.dsl === undefined && args.dslFile === undefined) {
-        throw new AtlasError('invalid_data', '创建导图必须提供 dsl 或 dslFile')
-      }
-
-      const readDsl = args.dslFile !== undefined ? await drafts.readDslFile(args.dslFile) : undefined
-      const readNotes = args.notesDir !== undefined ? await drafts.readNotesDir(args.notesDir) : undefined
-      const dslText = args.dsl ?? readDsl!.text
-      const notes = readNotes?.notes ?? {}
-      const request = await hash({ kind: 'create', dslText, notes })
-
-      const replay = await tx.replay(args.operationId, request)
-      if (replay !== undefined) return replay
-
-      const reservationPath = `.transactions/${args.operationId}/reservation.json`
-      const reservation = await txPort.read(reservationPath)
-      if (reservation && reservation.text !== request) {
-        throw new AtlasError('operation_conflict', '创建请求ID已用于其他内容')
-      }
-      const failed = await txPort.read(`.transactions/${args.operationId}/failed.json`)
-      if (failed) {
-        const record = JSON.parse(failed.text)
-        if (!record || record.kind !== 'failed_create' || record.operationId !== args.operationId || record.request !== request) {
-          throw new AtlasError('operation_conflict', '失败创建请求ID已用于其他内容或记录无效')
-        }
-      }
-
-      // 传行内 dsl 时先自动落盘到 .drafts/YYYYMMDD-<主题>/map.atlas.md 并建 notes/ 目录，
-      // 这样即便后续解析/结构/图块校验失败，也会返回 draftFile 供 AI 局部修改后用 dslFile 重试。
-      let savedDraft: SavedDslDraft | undefined
-      if (args.dsl !== undefined) {
-        savedDraft = await drafts.saveDslDraft(extractDslTopic(args.dsl, 'untitled'), args.dsl)
-      }
-
-      const finalDraftDir = savedDraft?.draftDir ?? readDsl!.draftDir
-      const finalNotesDir = readNotes?.notesDir ?? savedDraft?.notesDir ?? `${finalDraftDir}/${DRAFT_NOTES_SUBDIR}`
-
-      try {
-        const parsed = parseAtlasDsl(dslText, { requireBoundSubgraphs: true })
-        const map: any = { ...parsed.content, id: mapId, schemaVersion: 1 }
-        assertNoteTargetNodes(Object.keys(notes), map)
-        for (const n of map.nodes) {
-          if (notes[n.id]) n.notePath = `notes/${n.id}.md`
-        }
-        const checked = validateMap(map, mapId)
-        if (!checked.ok) throw new AtlasError('invalid_data', '创建结构无效', checked.diagnostics)
-
-        const proposal = {
-          map: checked.value,
-          notes,
-          affectedIds: checked.value.nodes.map(n => n.id),
-          removals: [] as string[],
-        }
-        proposal.removals.push(...validateCandidatePlots({}, proposal.notes, proposal.map))
-
-        const files = new Map<string, string | null>()
-        files.set('map.json', text(proposal.map))
-        for (const n of proposal.map.nodes) {
-          if (n.notePath) files.set(n.notePath, proposal.notes[n.id] ?? '')
-        }
-
-        const overlay = overlayFiles(port, mapId, files)
-        await readSnapshot(overlay, mapId)
-
-        let reservationReady = false
-        try {
-          signal.throwIfAborted()
-          if (await txPort.read('.transactions/discarded-create.json')) {
-            throw new AtlasError('create_discarded', '创建请求已被清理并作废，停止占位')
-          }
-          const latestReservation = await txPort.read(reservationPath)
-          if (latestReservation && latestReservation.text !== request) {
-            throw new AtlasError('operation_conflict', '创建请求ID已用于其他内容')
-          }
-          if ((await port.list()).includes(mapId)) {
-            const placeholder = await inspectCreatePlaceholder(port, mapId)
-            if (
-              !placeholder ||
-              placeholder.state === 'discarded' ||
-              placeholder.state === 'cleanup_pending' ||
-              placeholder.operationId !== args.operationId ||
-              placeholder.request !== request
-            ) {
-              throw new AtlasError('unknown_directory', '不接管已有未知目录、已清理或非空创建目录')
-            }
-          }
-          reservationReady = true
-          if (!latestReservation) await txPort.put(reservationPath, request, null)
-
-          const mutations = await fileMutations(txPort, files)
-          const warningReport = collectToolWarnings(
-            proposal.map,
-            proposal.notes,
-            buildCreateInspectionContext(proposal.map, args.notesDir !== undefined, Object.keys(notes).length),
-          )
-          const notedCount = proposal.map.nodes.filter(n => Boolean(n.notePath)).length
-          const result = withWarningFields(
-            {
-              status: 'success',
-              operationId: args.operationId,
-              mapId,
-              affectedIds: proposal.affectedIds,
-              draftDir: finalDraftDir,
-              notesDir: finalNotesDir,
-              ...formatSaveReceipt('create', proposal.map.nodes.length, notedCount, notedCount, 0),
-            },
-            warningReport,
-          )
-          const verifyCreate = async () => {
-            signal.throwIfAborted()
-            if (await txPort.read('.transactions/discarded-create.json')) {
-              throw new AtlasError('create_discarded', '创建请求已被清理并作废，停止提交')
-            }
-            if (!(await port.absent(mapPath(mapId, 'map.json')))) {
-              throw new AtlasError('version_conflict', '创建目标已存在')
-            }
-          }
-          const finalizeCreate = async () => ({
-            ...result,
-            fingerprint: (
-              await readSnapshot(
-                { ...port, absent: async path => (path === mapPath(mapId, '.transactions/active.json') ? true : port.absent(path)) },
-                mapId,
-              )
-            ).fingerprint,
-          })
-          if (env.repository) {
-            return await env.repository.commitToolTransaction(
-              mapId,
-              this.owner,
-              args.operationId,
-              request,
-              mutations,
-              result,
-              verifyCreate,
-              finalizeCreate,
-            )
-          }
-          try {
-            return await tx.commit(
-              args.operationId,
-              request,
-              mutations,
-              result,
-              verifyCreate,
-              finalizeCreate,
-            )
-          } finally {
-            defaultRepositoryCache.evictMap(env.workspaceRoot, mapId, { includeReceipts: true })
-          }
-        } catch (e) {
-          if (reservationReady && errorCode(e) !== 'recovery_required') {
-            try {
-              if (!(await env.releaseFailedCreate(mapId, args.operationId, request, errorCode(e)))) {
-                throw new Error('发现未知内容或活动状态，保留创建资料')
-              }
-            } catch (cleanup) {
-              throw new AtlasError(errorCode(e), String(e), [
-                ...extractDiagnostics(e),
-                { path: mapPath(mapId, '.'), code: 'cleanup_incomplete', message: `创建清理未完成，原资料保留：${String(cleanup)}` },
-              ])
-            }
-          }
-          throw e
-        }
-      } catch (e) {
-        if (savedDraft) {
-          if (e instanceof AtlasToolError) throw e
-          throw new AtlasToolError(errorCode(e), e instanceof Error ? e.message : String(e), extractDiagnostics(e), savedDraft)
-        }
-        throw e
-      }
-    }
-
     // ── atlas_preview / atlas_apply ─────────────────────────────────────
     const hasDsl = args.dsl !== undefined
     const hasDslFile = args.dslFile !== undefined
@@ -544,12 +629,17 @@ export class AtlasToolEngine {
     const removeNoteIds: string[] = Array.isArray(args.removeNoteIds) ? [...new Set<string>(args.removeNoteIds)] : []
     const hasRemoveNotes = removeNoteIds.length > 0
     const hasInsertNote = args.insertNote !== undefined
+    const scopedViewIds: string[] | undefined =
+      Array.isArray(args.viewIds) && args.viewIds.length > 0 ? [...new Set<string>(args.viewIds)] : undefined
 
     if (hasDsl && hasDslFile) {
       throw new AtlasError('invalid_data', '不能同时指定 dsl 与 dslFile')
     }
-    if (hasInsertNote && (hasDsl || hasDslFile || hasNotesDir || hasRemoveNotes)) {
-      throw new AtlasError('invalid_data', 'insertNote 不能与 dsl、dslFile、notesDir 或 removeNoteIds 同时使用')
+    if (hasInsertNote && (hasDsl || hasDslFile || hasNotesDir || hasRemoveNotes || scopedViewIds)) {
+      throw new AtlasError('invalid_data', 'insertNote 不能与 dsl、dslFile、viewIds、notesDir 或 removeNoteIds 同时使用')
+    }
+    if (scopedViewIds && !hasDsl && !hasDslFile) {
+      throw new AtlasError('invalid_data', 'viewIds 仅可与 dsl 或 dslFile 配合使用')
     }
     if (!hasDsl && !hasDslFile && !hasNotesDir && !hasRemoveNotes && !hasInsertNote) {
       throw new AtlasError('invalid_data', '至少提供 dsl、dslFile、notesDir、removeNoteIds 或 insertNote 之一')
@@ -560,18 +650,22 @@ export class AtlasToolEngine {
     const dslText = hasDsl ? (args.dsl as string) : readDsl?.text
     const notesUpdates = readNotes?.notes
 
+    const hasExplicitOpId = name === 'atlas_apply' && typeof args.operationId === 'string' && args.operationId.length > 0
+    const operationId: string = hasExplicitOpId ? args.operationId : generateAutoOperationId()
+
     const request = await hash({
       kind: 'apply',
       mapId,
       expectedFingerprint: args.expectedFingerprint,
+      viewIds: scopedViewIds ?? null,
       dslText: dslText ?? null,
       notes: notesUpdates ?? null,
       removeNoteIds,
       insertNote: args.insertNote ?? null,
     })
 
-    if (name === 'atlas_apply') {
-      const replay = await tx.replay(args.operationId, request)
+    if (name === 'atlas_apply' && hasExplicitOpId) {
+      const replay = await tx.replay(operationId, request)
       if (replay !== undefined) return replay
     }
 
@@ -583,141 +677,49 @@ export class AtlasToolEngine {
       savedDraft = await drafts.saveDslDraft(extractDslTopic(args.dsl, snapshot.map.title), args.dsl)
     }
 
-    const draftMeta: { draftDir?: string; notesDir?: string } = {}
+    const draftMeta: { draftDir?: string; draftFile?: string; notesDir?: string } = {}
     if (savedDraft) {
       draftMeta.draftDir = savedDraft.draftDir
+      draftMeta.draftFile = savedDraft.draftFile
       draftMeta.notesDir = readNotes?.notesDir ?? savedDraft.notesDir
     } else if (readDsl || readNotes) {
       const dir = readDsl?.draftDir ?? readNotes!.draftDir
       draftMeta.draftDir = dir
+      if (readDsl) draftMeta.draftFile = readDsl.draftFile
       draftMeta.notesDir = readNotes?.notesDir ?? `${dir}/${DRAFT_NOTES_SUBDIR}`
     }
+
+    const resultDraftMeta: { draftDir?: string; notesDir?: string } = {}
+    if (draftMeta.draftDir) resultDraftMeta.draftDir = draftMeta.draftDir
+    if (draftMeta.notesDir) resultDraftMeta.notesDir = draftMeta.notesDir
 
     try {
       if (snapshot.fingerprint !== args.expectedFingerprint) {
         throw new AtlasError('version_conflict', '地图变化，请重新读取')
       }
 
-      let computedChanges: Record<string, unknown>[] = []
-      let proposal: {
-        map: MapSnapshot['map']
-        notes: Record<string, string>
-        affectedIds: string[]
-        removals: string[]
-      }
-      let newAnchoredPath: string | undefined
+      const proposal = await compileApplyProposal({
+        snapshot,
+        dslText,
+        viewIds: scopedViewIds,
+        notesUpdates,
+        hasNotesDir,
+        removeNoteIds,
+        insertNote: args.insertNote,
+      })
 
-      if (hasInsertNote) {
-        const change = args.insertNote
-        const node = snapshot.map.nodes.find(item => item.id === change.nodeId)
-        if (!node || change.anchor.mapId !== mapId || change.anchor.nodeId !== node.id) {
-          throw new AtlasError('invalid_data', '正文位置引用与目标地图或节点不一致')
-        }
-        let markdown: string
-        try {
-          markdown = await insertAnchoredNote(snapshot.notes[node.id] ?? '', change.anchor, change.kind, change.markdown)
-        } catch (error) {
-          throw new AtlasError('invalid_data', (error as Error).message)
-        }
-        computedChanges = [{ op: 'set_note', nodeId: node.id, markdown }]
-        proposal = candidate(snapshot, computedChanges)
-        if (!node.notePath) {
-          newAnchoredPath = proposal.map.nodes.find(item => item.id === node.id)?.notePath
-          if (newAnchoredPath && (await txPort.read(newAnchoredPath))) {
-            throw new AtlasError('version_conflict', '笔记目标已被占用，原文件已保留')
-          }
-        }
-      } else if (dslText !== undefined) {
-        const parsed = parseAtlasDsl(dslText)
-        const existingViewIds = new Set(snapshot.map.views.map(v => v.id))
-        const newlyAddedUnbound = parsed.content.views.filter(
-          v => v.id !== parsed.content.rootViewId && !v.centerNodeId && !existingViewIds.has(v.id),
-        )
-        if (newlyAddedUnbound.length > 0) {
-          const diagnostics: Diagnostic[] = newlyAddedUnbound.map(v => {
-            const lineNo = parsed.viewLineNumbers?.[v.id] ?? 1
-            return {
-              path: `dsl:${lineNo}`,
-              code: 'unbound_subgraph',
-              message: `新增子图 ${v.id} 未绑定到任何父节点，侧栏将无法下钻；请在父视图节点后添加 \`-> sub:${v.id}\` 或在子图头注明 \`(of <nodeId>)\``,
-            }
-          })
-          const list = newlyAddedUnbound
-            .map(v => `${v.id}（第 ${parsed.viewLineNumbers?.[v.id] ?? '?'} 行）`)
-            .join('、')
-          throw new AtlasError(
-            'invalid_data',
-            `存在 ${newlyAddedUnbound.length} 个未绑定入口节点的新增子图，侧栏无法下钻：${list}。请在父视图对应节点后加 \`-> sub:<子图ID>\` 或在子图头注明 \`(of <nodeId>)\``,
-            diagnostics,
-          )
-        }
-        computedChanges = diffMapToChanges(snapshot.map, parsed.content, {
-          currentNotes: snapshot.notes,
-          ...(notesUpdates !== undefined ? { notesUpdates } : {}),
-          ...(hasRemoveNotes ? { removeNoteIds } : {}),
-        })
-        proposal =
-          computedChanges.length > 0
-            ? candidate(snapshot, computedChanges)
-            : {
-                map: structuredClone(snapshot.map),
-                notes: { ...snapshot.notes },
-                affectedIds: [],
-                removals: [],
-              }
-      } else {
-        const removeSet = new Set(removeNoteIds)
-        if (notesUpdates) {
-          assertNoteTargetNodes(Object.keys(notesUpdates), snapshot.map)
-          for (const [nodeId, markdown] of Object.entries(notesUpdates)) {
-            if (removeSet.has(nodeId)) {
-              throw new AtlasError('invalid_data', `节点 ${nodeId} 不能同时出现在 notesDir 与 removeNoteIds 中`)
-            }
-            if ((snapshot.notes[nodeId] ?? '') === markdown) continue
-            computedChanges.push({ op: 'set_note', nodeId, markdown })
-          }
-        }
-        for (const nodeId of removeSet) {
-          const existingNode = snapshot.map.nodes.find(n => n.id === nodeId)
-          if (!existingNode) {
-            throw new AtlasError('invalid_data', `要清空正文的节点不存在：${nodeId}`)
-          }
-          if (!existingNode.notePath && !snapshot.notes[nodeId]) continue
-          computedChanges.push({ op: 'remove_note', nodeId })
-        }
-        proposal =
-          computedChanges.length > 0
-            ? candidate(snapshot, computedChanges)
-            : {
-                map: structuredClone(snapshot.map),
-                notes: { ...snapshot.notes },
-                affectedIds: [],
-                removals: [],
-              }
+      if (proposal.newAnchoredPath && (await txPort.read(proposal.newAnchoredPath))) {
+        throw new AtlasError('version_conflict', '笔记目标已被占用，原文件已保留')
       }
 
-      // 默认静默规划旧格式升级（v1/columns 布局、旧 dsh-plot、旧图片引用），损坏旧图块原样保留。
-      const legacyPlan = planLegacyMapMigration(snapshot, isValidNormalizedPlot)
-      for (const [nodeId, migratedMarkdown] of Object.entries(legacyPlan.notes)) {
-        if (!proposal.map.nodes.some(n => n.id === nodeId)) continue
-        if ((proposal.notes[nodeId] ?? '') === (snapshot.notes[nodeId] ?? '') && !removeNoteIds.includes(nodeId)) {
-          proposal.notes[nodeId] = migratedMarkdown
-          if (!proposal.affectedIds.includes(nodeId)) proposal.affectedIds.push(nodeId)
-        }
-      }
-
-      if (computedChanges.length === 0 && !legacyPlan.needsMigration) {
+      if (proposal.noChange) {
         if (name === 'atlas_preview') {
-          this.prunePreviews()
-          const token = randomUUID()
-          this.previews.set(token, {
+          const token = this.createPreviewToken({
             workspace: env.workspaceRoot,
             mapId,
             fingerprint: snapshot.fingerprint,
-            request: await hash(computedChanges),
+            request: proposal.previewRequestHash,
             removals: [],
-            approved: false,
-            createdAt: Date.now(),
           })
           return {
             status: 'preview',
@@ -730,78 +732,26 @@ export class AtlasToolEngine {
         }
         return {
           status: 'success',
-          operationId: args.operationId,
+          operationId,
           mapId,
           affectedIds: [],
           fingerprint: snapshot.fingerprint,
           noChange: true,
-          ...draftMeta,
+          ...resultDraftMeta,
           summary: '内容与当前导图一致，无需变更',
         }
       }
 
-      proposal.removals.push(...validateCandidatePlots(snapshot.notes, proposal.notes, proposal.map))
-
-      const files = new Map<string, string | null>()
-      if (JSON.stringify(snapshot.map) !== JSON.stringify(proposal.map)) {
-        files.set('map.json', text(proposal.map))
-      }
-      for (const n of proposal.map.nodes) {
-        if (n.notePath) files.set(n.notePath, proposal.notes[n.id] ?? '')
-      }
-      for (const n of snapshot.map.nodes) {
-        if (
-          n.notePath &&
-          !proposal.map.nodes.some(next => next.notePath && normalizeNotePathKey(next.notePath) === normalizeNotePathKey(n.notePath!))
-        ) {
-          files.set(n.notePath, null)
-        }
-      }
-
-      const membership = (map: MapSnapshot['map']) =>
-        map.views.map(v => ({ id: v.id, groups: v.groups.map(g => g.id), occurrences: v.occurrences }))
-      const baseLayout = legacyPlan.layout ?? snapshot.layout
-      const membershipChanged = JSON.stringify(membership(snapshot.map)) !== JSON.stringify(membership(proposal.map))
-      if (baseLayout && membershipChanged) {
-        files.set('layout.json', text(fillLayout(proposal.map, baseLayout, {})))
-      } else if (legacyPlan.layout) {
-        files.set('layout.json', text(legacyPlan.layout))
-      }
-
-      const overlay = overlayFiles(port, mapId, files)
+      const overlay = overlayFiles(port, mapId, proposal.files)
       await readSnapshot(overlay, mapId)
 
-      // previewToken 绑定编译后的规范化变更集合哈希，使 dsl -> preview_required(draftFile) -> atlas_preview(dslFile) -> atlas_apply(dslFile) 100% 匹配。
-      const previewRequestHash = await hash(computedChanges)
-
-      const inspectionMode = hasInsertNote ? 'insert_note' : dslText !== undefined ? 'structural' : 'notes_only'
-      const warningReport = collectToolWarnings(
-        proposal.map,
-        proposal.notes,
-        buildInspectionContext({
-          mode: inspectionMode,
-          beforeMap: snapshot.map,
-          beforeNotes: snapshot.notes,
-          afterMap: proposal.map,
-          computedChanges,
-          hasNotesDir,
-          hasRemoveNotes,
-          notesUpdateCount: notesUpdates ? Object.keys(notesUpdates).length : 0,
-          ...(hasInsertNote ? { insertNodeId: args.insertNote.nodeId } : {}),
-        }),
-      )
-
       if (name === 'atlas_preview') {
-        this.prunePreviews()
-        const token = randomUUID()
-        this.previews.set(token, {
+        const token = this.createPreviewToken({
           workspace: env.workspaceRoot,
           mapId,
           fingerprint: snapshot.fingerprint,
-          request: previewRequestHash,
+          request: proposal.previewRequestHash,
           removals: proposal.removals,
-          approved: false,
-          createdAt: Date.now(),
         })
         return withWarningFields(
           {
@@ -811,21 +761,41 @@ export class AtlasToolEngine {
             removals: proposal.removals,
             summary: '候选已校验，尚未保存',
           },
-          warningReport,
+          proposal.warningReport,
         )
       }
 
-      if (proposal.removals.length) {
-        const preview = this.previews.get(args.previewToken)
-        if (
-          !preview ||
-          Date.now() - preview.createdAt > PREVIEW_TTL_MS ||
-          !sameWorkspaceKey(preview.workspace, env.workspaceRoot) ||
-          preview.mapId !== mapId ||
-          preview.fingerprint !== snapshot.fingerprint ||
-          preview.request !== previewRequestHash
-        ) {
-          throw new AtlasError('preview_required', '删除须先预览当前版本影响')
+      // 两步删除确认：首次触发删除时直接签发 previewToken 并随 removals 返回，免去额外 atlas_preview 往返。
+      if (proposal.removals.length > 0) {
+        const preview = args.previewToken ? this.previews.get(args.previewToken) : undefined
+        const validPreview =
+          preview &&
+          Date.now() - preview.createdAt <= PREVIEW_TTL_MS &&
+          sameWorkspaceKey(preview.workspace, env.workspaceRoot) &&
+          preview.mapId === mapId &&
+          preview.fingerprint === snapshot.fingerprint &&
+          preview.request === proposal.previewRequestHash
+
+        if (!validPreview) {
+          const token = this.createPreviewToken({
+            workspace: env.workspaceRoot,
+            mapId,
+            fingerprint: snapshot.fingerprint,
+            request: proposal.previewRequestHash,
+            removals: proposal.removals,
+          })
+          throw new AtlasToolError(
+            'preview_required',
+            '删除影响须确认：请核对 removals 后携带本次返回的 previewToken 再次调用 atlas_apply 提交',
+            [],
+            {
+              ...draftMeta,
+              previewToken: token,
+              expectedFingerprint: snapshot.fingerprint,
+              affectedIds: proposal.affectedIds,
+              removals: proposal.removals,
+            },
+          )
         }
         if (!preview.approved && env.requestApproval) {
           const approved = await env.requestApproval('删除影响：' + proposal.removals.join('、'), name)
@@ -834,24 +804,31 @@ export class AtlasToolEngine {
         }
       }
 
-      const mutations = await fileMutations(txPort, files)
-      if (newAnchoredPath && !mutations.some(item => item.path === newAnchoredPath && item.before === null)) {
+      const mutations = await fileMutations(txPort, proposal.files)
+      if (
+        proposal.newAnchoredPath &&
+        !mutations.some(item => item.path === proposal.newAnchoredPath && item.before === null)
+      ) {
         throw new AtlasError('version_conflict', '笔记目标已被占用，原文件已保留')
       }
 
       const totalNoted = proposal.map.nodes.filter(n => Boolean(n.notePath)).length
-      const writtenNotes = computedChanges.filter(c => c.op === 'set_note').length
-      const removedNotes = computedChanges.filter(c => c.op === 'remove_note').length
       const result = withWarningFields(
         {
           status: 'success',
-          operationId: args.operationId,
+          operationId,
           mapId,
           affectedIds: proposal.affectedIds,
-          ...draftMeta,
-          ...formatSaveReceipt('apply', proposal.map.nodes.length, totalNoted, writtenNotes, removedNotes),
+          ...resultDraftMeta,
+          ...formatSaveReceipt(
+            'apply',
+            proposal.map.nodes.length,
+            totalNoted,
+            proposal.writtenNotesCount,
+            proposal.removedNotesCount,
+          ),
         },
-        warningReport,
+        proposal.warningReport,
       )
 
       const verifyApply = async () => {
@@ -880,7 +857,7 @@ export class AtlasToolEngine {
         ? await env.repository.commitToolTransaction(
             mapId,
             this.owner,
-            args.operationId,
+            operationId,
             request,
             mutations,
             result,
@@ -890,7 +867,7 @@ export class AtlasToolEngine {
         : await (async () => {
             try {
               return await tx.commit(
-                args.operationId,
+                operationId,
                 request,
                 mutations,
                 result,

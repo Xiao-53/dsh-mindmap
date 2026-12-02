@@ -21,6 +21,6 @@ whenToUse: 当用户需要把知识体系、论文、系统架构、业务流程
 
 ## 通用约束
 
-- 正式目录 `dsh-knowledge-maps/<mapId>/` 只通过 `atlas_*` 工具读写，不直接用文件工具操作；草稿文件放在工具返回或工作区内的 `dsh-knowledge-maps/.drafts/YYYYMMDD-<主题简名>/`。
+- 正式目录 `dsh-knowledge-maps/<mapId>/` 只通过 `atlas_*` 工具读写，不直接用文件工具操作；草稿文件放在工具返回的草稿目录（`dsh-knowledge-maps/.drafts/`）内。
 - 只依据真实材料建模与写作，不编造统计数据、来源或路径，不确定项标明待核实。
 - 工具报错时按返回诊断与行号局部修复后重试；权限、审批或恢复类错误如实反馈。

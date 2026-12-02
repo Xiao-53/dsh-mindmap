@@ -2,7 +2,7 @@ import { walkTokens } from 'marked'
 import { AUTHORING_THRESHOLDS } from './authoring-policy.ts'
 import type { Group, KnowledgeMap, KnowledgeNode, Relation, View } from './map-types.ts'
 import { visualCharWidth } from './inline-visual.ts'
-import { inlineFormulaSpans, isFormula, lexNote, noteVisuals } from './note-markdown.ts'
+import { inlineFormulaSpans, isFormula, lexNote, noteBlocks, noteVisuals } from './note-markdown.ts'
 import { mathMarkup } from './note-math.ts'
 import { hasVisualFence, scanVisualFences, type VisualFenceKind } from './visual-fence.ts'
 
@@ -25,6 +25,7 @@ export interface AtlasWarning {
   code: AtlasWarningCode
   severity: WarningSeverity
   scope: string
+  location?: string
   message: string
   fixHint: string
 }
@@ -147,6 +148,18 @@ export interface InvalidFormulaHit {
   source: string
   tex: string
   display: boolean
+  line: number
+}
+
+function lineNumberAtOffset(source: string, offset: number): number {
+  let line = 1
+  const limit = Math.min(offset, source.length)
+  for (let i = 0; i < limit; i++) {
+    const code = source.charCodeAt(i)
+    if (code === 10) line++
+    else if (code === 13 && source.charCodeAt(i + 1) !== 10) line++
+  }
+  return line
 }
 
 function truncateSnippet(raw: string, limit = 60): string {
@@ -155,7 +168,7 @@ function truncateSnippet(raw: string, limit = 60): string {
   return `${compact.slice(0, limit - 3)}...`
 }
 
-/** 检测行内文本（如 node.title / node.summary）中无法被 KaTeX 同步渲染的公式片段。 */
+/** 检测行内文本（如 node.title / node.summary）中无法被 KaTeX 同步渲染的公式片段，并附带 1-based 行号。 */
 export function findInvalidKatexInInline(text: string): InvalidFormulaHit[] {
   if (!text || (!text.includes('$') && !text.includes('\\('))) return []
   const hits: InvalidFormulaHit[] = []
@@ -165,28 +178,46 @@ export function findInvalidKatexInInline(text: string): InvalidFormulaHit[] {
         source: span.token.source,
         tex: span.token.tex,
         display: false,
+        line: lineNumberAtOffset(text, span.start),
       })
     }
   }
   return hits
 }
 
-/** 检测 Markdown 节点正文中无法被 KaTeX 同步渲染的行内或块级公式（自动跳过代码块）。 */
+/** 检测 Markdown 节点正文中无法被 KaTeX 同步渲染的行内或块级公式（自动跳过代码块），并附带精确 1-based 行号。 */
 export function findInvalidKatexInNote(markdown: string): InvalidFormulaHit[] {
   if (!markdown || (!markdown.includes('$') && !markdown.includes('\\(') && !markdown.includes('\\['))) {
     return []
   }
+  const tokens = lexNote(markdown)
+  const indexed = noteBlocks(markdown, tokens)
+  const normalized = markdown.replace(/\r\n?/g, '\n')
+  let fallbackCursor = 0
   const hits: InvalidFormulaHit[] = []
-  walkTokens(lexNote(markdown), token => {
+  walkTokens(tokens, token => {
     if (!isFormula(token)) return
     const display = token.type === 'formulaBlock'
-    if (mathMarkup(token.tex, display) === null) {
-      hits.push({
-        source: token.source,
-        tex: token.tex,
-        display,
-      })
+    if (mathMarkup(token.tex, display) !== null) return
+    const pos = indexed.positions.get(token)
+    let line = 1
+    if (pos) {
+      line = lineNumberAtOffset(markdown, pos.start)
+      const normStart = normalized.indexOf(token.raw, fallbackCursor)
+      if (normStart >= 0) fallbackCursor = normStart + token.raw.length
+    } else {
+      const at = normalized.indexOf(token.raw, fallbackCursor)
+      if (at >= 0) {
+        line = lineNumberAtOffset(normalized, at)
+        fallbackCursor = at + token.raw.length
+      }
     }
+    hits.push({
+      source: token.source,
+      tex: token.tex,
+      display,
+      line,
+    })
   })
   return hits
 }
@@ -198,35 +229,60 @@ function checkNodeP0Warnings(
   checkNote: boolean,
 ): AtlasWarning[] {
   const warnings: AtlasWarning[] = []
+  const notePath = node.notePath ?? `notes/${node.id}.md`
   if (checkNote && markdown) {
     const plotHits = findIndentedDshPlots(markdown)
     if (plotHits.length > 0) {
       const first = plotHits[0]
       const fenceTag = first.kind === 'svg' ? 'dsh-svg' : 'dsh-plot'
+      const firstLoc = `${notePath}:${first.line}`
+      const extra =
+        plotHits.length > 1
+          ? `（共 ${plotHits.length} 处：${plotHits.map(h => `${notePath}:${h.line}`).join('、')}）`
+          : ''
       warnings.push({
         code: 'indented_dsh_plot',
         severity: 'P0',
         scope: `node:${node.id}`,
-        message: `节点 ${node.id} 正文第 ${first.line} 行存在缩进或位于引用块内的 ${fenceTag} 图块（${first.snippet}），前端将静默退化为普通代码块。`,
-        fixHint: `请将该 ${fenceTag} 围栏取消缩进并移至 Markdown 顶层，前后各保留一个空行。`,
+        location: firstLoc,
+        message: `节点 ${node.id} 正文 ${firstLoc} 存在缩进或位于引用块内的 ${fenceTag} 图块（${first.snippet}）${extra}，前端将静默退化为普通代码块。`,
+        fixHint: `请将 ${firstLoc} 处的 ${fenceTag} 围栏取消缩进并移至 Markdown 顶层，前后各保留一个空行。`,
       })
     }
   }
 
-  const invalidInline = checkInline
-    ? [...findInvalidKatexInInline(node.title), ...findInvalidKatexInInline(node.summary)]
-    : []
-  const invalidNote = checkNote ? findInvalidKatexInNote(markdown) : []
-  const allInvalid = [...invalidInline, ...invalidNote]
+  const allInvalid: Array<{ location: string; hit: InvalidFormulaHit }> = []
+  if (checkInline) {
+    for (const hit of findInvalidKatexInInline(node.title)) {
+      allInvalid.push({ location: `node:${node.id}.title`, hit })
+    }
+    for (const hit of findInvalidKatexInInline(node.summary)) {
+      allInvalid.push({
+        location: hit.line > 1 ? `node:${node.id}.summary:${hit.line}` : `node:${node.id}.summary`,
+        hit,
+      })
+    }
+  }
+  if (checkNote) {
+    for (const hit of findInvalidKatexInNote(markdown)) {
+      allInvalid.push({ location: `${notePath}:${hit.line}`, hit })
+    }
+  }
   if (allInvalid.length > 0) {
-    const snippet = truncateSnippet(allInvalid[0].source, 60)
+    const first = allInvalid[0]
+    const snippet = truncateSnippet(first.hit.source, 60)
+    const locations = [...new Set(allInvalid.map(item => item.location))]
+    const detail =
+      allInvalid.length === 1
+        ? `在 ${first.location} 包含无法渲染的 LaTeX 公式片段（${snippet}）`
+        : `在 ${locations.join('、')} 包含无法渲染的 LaTeX 公式片段（共 ${allInvalid.length} 处，首个：${snippet}）`
     warnings.push({
       code: 'invalid_katex_syntax',
       severity: 'P0',
       scope: `node:${node.id}`,
-      message: `节点 ${node.id} 包含无法渲染的 LaTeX 公式片段（共 ${allInvalid.length} 处，首个：${snippet}）。`,
-      fixHint:
-        '请修正出错的 LaTeX 语法（核对括号匹配、命令拼写与定界符）；若在节点标题中书写绝对值、范数或条件竖线，请改用 \\lvert/\\lVert/\\mid。',
+      location: first.location,
+      message: `节点 ${node.id} ${detail}。`,
+      fixHint: '请按定位路径与行号修正出错的 LaTeX 语法（核对括号匹配、命令拼写与定界符）。',
     })
   }
   return warnings
@@ -238,11 +294,13 @@ function checkRelationP0Warning(rel: Relation): AtlasWarning | undefined {
   const invalid = findInvalidKatexInInline(label)
   if (invalid.length === 0) return undefined
   const snippet = truncateSnippet(invalid[0].source, 60)
+  const loc = `relation:${rel.id}.label`
   return {
     code: 'invalid_katex_syntax',
     severity: 'P0',
     scope: `relation:${rel.id}`,
-    message: `连线 ${rel.fromNodeId} -> ${rel.toNodeId} 的标签包含无法渲染的 LaTeX 公式片段（共 ${invalid.length} 处，首个：${snippet}）。`,
+    location: loc,
+    message: `连线 ${rel.fromNodeId} -> ${rel.toNodeId} 的标签（${loc}）包含无法渲染的 LaTeX 公式片段（共 ${invalid.length} 处，首个：${snippet}）。`,
     fixHint: '请修正出错的 LaTeX 语法（核对括号匹配、命令拼写与定界符），或精简为普通短语。',
   }
 }

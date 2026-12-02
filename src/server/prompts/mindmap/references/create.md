@@ -30,7 +30,7 @@
 
 ## Step 3：写成轻量 Markdown DSL 并调用 `atlas_create`
 
-将 Step 1–2 的结构写成如下 DSL，直接调用 `atlas_create({ operationId, dsl })`（工具自动建草稿目录并返回 `mapId`、`fingerprint`、`draftFile`、`notesDir`）：
+将 Step 1–2 的结构写成如下 DSL，直接调用 `atlas_create({ dsl })`（`operationId` 可选，重试同一请求时复传即可；工具自动保存草稿并返回 `mapId`、`fingerprint`、`draftDir`、`notesDir`）：
 
 ```markdown
 # 导图总标题
@@ -44,7 +44,7 @@
 
 ## view sub-a | 主模块 A 的子图 (parent: overview, center: node-a)
 ### group g-a1 | 1. 内部原子拆解 [sage]
-- item-1 [atom] 原子概念 $\lVert w \rVert_2^2$ | 标题里公式竖线用 \lvert/\lVert/\mid，摘要里可直接写 $\|w\|_2^2$
+- item-1 [atom] 范数 $\|w\|_2^2$ 与 $|x|$ | 数学公式与行内代码内的竖线原生安全，如 $P(A|B)$、`a|b`
 - item-2 [check] 原子判据 | 支持 **粗体**、`行内代码` 与行内 LaTeX，多行摘要下方写缩进续行
   > 续行内容（可省略）
 - @node-b
@@ -54,24 +54,24 @@
 ```
 
 **写法要点（与上方语法一一对应）**：
-- **ID**：视图、分组、节点、关系与 `operationId` 仅用 `[A-Za-z0-9_-]+`；零散节点放 `### ungrouped`。
+- **ID**：视图、分组、节点、关系 ID 仅用 `[A-Za-z0-9_-]+`；零散节点放 `### ungrouped`。
 - **卡片篇幅**：卡片宽度固定较窄（236px），标题尽量简短、1–2 行内能放下（题号、长括号说明放进摘要或正文）；摘要写 1–2 句实质要点，同组卡片篇幅相近，主图不写“含 X 个节点”报数。
-- **行内格式**：`title` 与 `summary` 支持行内 Markdown 与行内 LaTeX（`$…$` 首尾不贴空格、不用反引号包、金额写 `\$`，不用块级语法）；数学符号、上下标、分数与复杂度直接写 LaTeX。
+- **行内格式**：`title` 与 `summary` 支持行内 Markdown 与行内 LaTeX（`$…$` 首尾不贴空格、不用反引号包、金额写 `\$`，不用块级语法）；数学区间（`$…$`、`\(...\)`）和行内代码（`` `…` ``）内的 `|`/`\|` 原生受保护，普通标题文字中的字面竖线写 `\|`。
 - **连线与详情胶囊**：`->` 表真实前置依赖、因果或流转，`..>` 表并列对比、权衡、补充或回馈（并列项用 `..>`，不串 `->`）；两端须在当前视图内，允许多个独立起点，单节点连线尽量 ≤ 5。当前视图连线会自动生成节点详情顶部的「前置依赖 / 后续节点 / 补充关联」跳转胶囊，真实关系应连完整。**`: 标签` 默认省略**，仅在分支条件或非显然权衡时写极短词（列距窄，写长会被截断）。
 - **枚举速查**：
   - `category`（5 色）：`blue` 主干/基础、`sage` 推导/产出、`plum` 抽象/对比、`gold` 流程/判据/题型、`terra` 风险/易错/极值。
   - `icon`（14 种，省写时带子图默认 `layers`，否则 `book`）：`book` 定义、`atom` 原理、`layers` 分层/子图、`branch` 分支、`target` 目标/题型、`spark` 亮点、`flask` 实验/算例、`check` 判据/验收、`alert` 风险/极值、`formula` 公式、`link` 接口、`grid` 对比/相图、`idea` 权衡、`arrows` 流转/迭代。
 
-若 `atlas_create` 返回 `invalid_data`（零正式写入），仅局部修改返回的 `draftFile` 出错行，用**同一个 `operationId`** 传 `dslFile` 重试。
+若 `atlas_create` 返回 `invalid_data`（零正式写入），会一次性列出全部带行号的 `diagnostics`（`dsl:<行号>`）；按行号一次性修完返回的 `draftFile` 后传 `dslFile` 重试（如传入过 `operationId` 则复用同一值）。
 
 ---
 
 ## Step 4：补齐原子笔记、提交并交付
 
-为所有实质节点在 `notesDir/<nodeId>.md` 中写入原子笔记（原生 GFM，支持标题、表格、代码块、列表与独占成行的 `$$…$$` 公式，不建空文件），调用 `atlas_apply({ mapId, expectedFingerprint, operationId: "<新ID>", notesDir })` 一次提交（大材料分批时保持每批骨架与笔记完整并说明剩余范围）：
+为所有实质节点在 `notesDir/<nodeId>.md` 中写入原子笔记（原生 GFM，支持标题、表格、代码块、列表与独占成行的 `$$…$$` 公式，不建空文件），调用 `atlas_apply({ mapId, expectedFingerprint, notesDir })` 一次提交（大材料分批时保持每批骨架与笔记完整并说明剩余范围）：
 
 - **带子图父节点**：模块总览、主线脉络/总表、适用范围与子图阅读导引。
 - **原子叶节点**：比卡片 `summary` 更深一层，可独立查阅和复习——概念写定义、机制与易错辨析；公式写完整 `$$…$$`、符号单位、适用前提与推导；流程/题型写已知条件、标准步骤、衔接公式与演算要点。
-- **何时主动插图**：当用户要求绘图或配图能够更直观地展示有关知识点时，调用 `atlas_guide({ topics: ["plots"] })`（或阅读 [plots.md](./plots.md)）并插入原生 SVG `dsh-plot` 图块。
+- **何时主动插图**：当用户要求绘图或配图能更直观展示知识点时，调用 `atlas_guide({ topics: ["plots"] })`（或阅读 [plots.md](./plots.md)）插入原生 SVG `dsh-plot` 或 `dsh-svg` 图块。
 
-提交后若 `warnings` 含 `P0`（`indented_dsh_plot`、`invalid_katex_syntax`），按 `fixHint` 局部修复 1 轮；`P1`/`P2` 按需调整并尊重用户明确要求。保存成功后插件自动刷新并打开目标图，回复时简述标题、`mapId`、覆盖范围、未纳入范围、推荐阅读起点及待核实项。
+提交后若 `warnings` 含 `P0`（`indented_dsh_plot`、`invalid_katex_syntax`），按返回的精确文件路径与行号及 `fixHint` 局部修复 1 轮；`P1`/`P2` 按需调整并尊重用户明确要求。保存成功后插件自动刷新并打开目标图，回复时简述标题、`mapId`、覆盖范围、未纳入范围、推荐阅读起点及待核实项。
