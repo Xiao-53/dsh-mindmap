@@ -54,7 +54,7 @@
 ## 2026-12-02 按需打包与本地构建约定
 
 - 本地测试安装方式已自动同步当前仓库插件产物，**删除每次改动后自动执行 `npm.cmd run pack:plugin` 的逻辑**。日常影响插件产物（`src/`、构建脚本、依赖及随包资源）的改动完成后，仅需按需执行 `npm.cmd run build` 更新 `lib/` 供本地同步，**不再自动打包 `.tgz`**。
-- **仅在用户明确要求打包时**，才执行 `npm.cmd run pack:plugin` 生成预览包（产物位于 `dist/previews/xiao-53-dsh-mindmap-0.4.9-preview.n.tgz`）；打包前核对 `dist/previews/` 中已有编号避免重复或跳号，并保持 `package.json` 与 `package-lock.json`（根节点 `version` 及 `packages[""].version`）版本号同步。
+- **仅在用户明确要求打包时**，才执行 `npm.cmd run pack:plugin` 生成预览包（产物位于 `dist/previews/xiao-53-dsh-mindmap-0.4.10-preview.n.tgz`）；打包前核对 `dist/previews/` 中已有编号避免重复或跳号，并保持 `package.json` 与 `package-lock.json`（根节点 `version` 及 `packages[""].version`）版本号同步。
 - 构建与打包均不等同于验收通过，交付时仍须说明未验证项；基础版本号升级或正式发布仍须用户明确指示，不创建 Git 标签、不推送、不发布。
 
 ## 2026-11-24 交付前 Git 本地保存约定

@@ -1,3 +1,15 @@
+# 正式版本 v0.4.9
+
+2026-12-07，按用户要求构建、打包并发布正式版本 `v0.4.9`。该版本在 `v0.4.8` 基础上整合渐进式 Skill 目录化重构及三波核心架构整改：
+- **渐进式 `/mindmap` Skill 目录与 `atlas_guide` 按需手册**：将原单体提示词拆分为精简路由入口 `src/server/prompts/mindmap/SKILL.md` 及分主题手册（`references/create.md`、`references/edit.md`、`references/plots.md`），新增 `atlas_guide` 工具与 `AuthoringPolicy` 单一策略源，关闭外部 MCP 初始化全量正文注入，同时随构建完整内嵌至 `lib/index.js`。
+- **安全声明式矢量示意图 `dsh-svg` 与统一 `NoteVisual` 围栏（Wave 1）**：在 7 类原生 SVG `dsh-plot` 数据图基础上新增白名单净化静态矢量图块 `dsh-svg`（自适应亮/暗语义 CSS Token 与离线 HTML 导出，补齐 XSS 净化防护），并收口 `EdgeRouting` 与排版几何实现。
+- **存储仓储分层、单源 Schema 与阅读控制器收敛（Wave 2）**：下沉 `WorkspaceFs` 与 `MapRepository` 边界，统一 DSH 与 MCP 7 工具单一 Zod Schema 编译源，收敛前端 `ReadingController` 及语义 CSS Token（`--atlas-*`）。
+- **ProposalCompiler、数学感知多错 DSL、视图级局部读写与两步删除确认（Wave 3）**：原生保护数学区间（`$…$`、`\(...\)`）与行内代码内竖线 `|`/`\|` 并支持一次聚合全部带行号诊断；`atlas_read`/`atlas_apply` 支持 `viewIds` 视图级局部读写；删除变更由 `atlas_apply` 直接返回 `preview_required` 附带 `removals` 与可确认 `previewToken`。
+
+正式安装包已通过 Host 和 Client 类型检查（`npm.cmd run typecheck`）、本地构建打包（`npm.cmd run pack:plugin`）及安装包内容/内嵌新版 Skill 核验。`dist/releases/xiao-53-dsh-mindmap-0.4.9.tgz` SHA-256 为 `EDA1A4D300E4C73A4D6A0DA28607D525E26F7E17BEAFB033956E6DF417EBD0AE`。DSH 桌面真机、离线 HTML 人工验收及本轮自动化测试/浏览器 E2E 检查未在本次打包环节执行，待用户真机复核。
+
+[GitHub Release 与安装包](https://github.com/Xiao-53/dsh-mindmap/releases/tag/v0.4.9)
+
 # 正式版本 v0.4.8
 
 2026-12-01，按用户要求构建并打包正式版本 `v0.4.8`。该版本在 `v0.4.7` 基础上整合 `016`–`017` 与 `0.4.8-preview.1`–`0.4.8-preview.5` 的全部演进：
