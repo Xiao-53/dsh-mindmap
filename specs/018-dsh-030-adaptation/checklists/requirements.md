@@ -1,36 +1,25 @@
-# Specification Quality Checklist: DSH 0.3.0-rc.2+ 宿主适配与运行时升级
+# DSH 0.3.0-rc.2+ 宿主适配需求质量清单
 
-**Purpose**: Validate specification completeness and quality before proceeding to planning
-**Created**: 2026-12-14
-**Feature**: [spec.md](../spec.md)
+2026-12-14 修订。下列勾选仅记录[需求规范](../spec.md)的静态审核结果。插件开发和实际验收尚未完成。
 
-## Content Quality
+## 范围与约束
 
-- [x] No implementation details (languages, frameworks, APIs)
-- [x] Focused on user value and business needs
-- [x] Written for non-technical stakeholders
-- [x] All mandatory sections completed
+- [x] 保留用户确认的 Q1 C、Q2 A、Q3 A，明确宿主兼容范围、插件版本和切换工作树时的保护行为。
+- [x] 写明后续在独立 `dev` 工作区完成开发、修复和验收，验收通过后统一合并到 `main`。规范目录名不要求创建同名分支。
+- [x] 已区分宿主公开契约与插件内部实现，保留用户手动发送、未保存保护、旧图无损兼容和独立离线阅读要求。
 
-## Requirement Completeness
+## 验收覆盖
 
-- [x] No [NEEDS CLARIFICATION] markers remain
-- [x] Requirements are testable and unambiguous
-- [x] Success criteria are measurable
-- [x] Success criteria are technology-agnostic (no implementation details)
-- [x] All acceptance scenarios are defined
-- [x] Edge cases are identified
-- [x] Scope is clearly bounded
-- [x] Dependencies and assumptions identified
+- [x] SC-001 至 SC-003 覆盖安装与资源释放、核心交互、历史数据和手动布局。
+- [x] SC-004、SC-010 区分验证流程、文档更新、构建结果与实际验收。
+- [x] SC-005 包含 DSH 版本上下限及预发布版、精确版本豁免和 Node.js 支持范围，区分元数据核验与真机安装。
+- [x] SC-006 指定离线计时样本、环境记录、计时起止与判定方式，另行检查内容完整性和隐私。
+- [x] SC-007 覆盖引用选区和单步撤销、受保护状态下的导航、诊断与草稿信息、两步删除确认及不同阶段的取消结果。
+- [x] SC-008 覆盖审批与排队期间切换目录、在途事务、同 ID 地图、旧监听和令牌、只读与远端拒绝。
+- [x] SC-009 包含主题跟随、临时切换、浮层隔离及数学字体检查。
 
-## Feature Readiness
+## 后续核实
 
-- [x] All functional requirements have clear acceptance criteria
-- [x] User scenarios cover primary flows
-- [x] Feature meets measurable outcomes defined in Success Criteria
-- [x] No implementation details leak into specification
-
-## Notes
-
-- 全部 3 项澄清（`Q1: C`、`Q2: A`、`Q3: A`）已于 2026-12-14 由用户确认并回填至 [spec.md](../spec.md)，当前无残留 `[NEEDS CLARIFICATION]` 标记，全部质量校验项通过。
-- 目标宿主由 `v0.2.2-rc.3` 调整至 `v0.3.0-rc.2+` 涉及 `.specify/memory/constitution.md` 的产品边界条目，已记录在 Assumptions 中，待用户明确许可后另行修订宪章，不在本次 specify 阶段擅自修改。
-- 规范已就绪，可进入 `$speckit-plan` 生成技术实施计划并提交 Codex 审核。
+- [ ] 开发时核实目标运行环境与共享依赖，记录实际使用的版本。
+- [ ] 在 `dev` 完成验收并逐项记录 SC-001 至 SC-010 的证据、结果和未验证项，按仓库约定执行自动化验收。
+- [ ] [项目宪章](../../../.specify/memory/constitution.md)的目标宿主版本待用户明确许可后单独修订。
