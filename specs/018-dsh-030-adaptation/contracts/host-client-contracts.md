@@ -60,7 +60,7 @@
 
 1. **共享模块外置（`external`）**：
    - `external` 必须包含：`['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/cordis', '@deepseek-ai/dsh-client-store', 'zod']`。
-   - 严禁将 `react` 或 `react-dom` 打入 `lib/client.js`；离线导出产物（`src/client/offline.tsx`）继续独立内联 React 19 / ReactDOM 19。
+   - 只检查在线入口的依赖图是否外置 React 与 ReactDOM。`__OFFLINE_VIEWER__` 内是独立构建的离线脚本字符串，含自身的 React 19 / ReactDOM 19，不能用全文搜索判定重复运行时。
 2. **`__ModuleLoader__.load` 产物包装与 `meta().stylesheets`**：
    - `lib/client.js` 必须采用以下标准闭包格式：
      ```js
@@ -90,50 +90,57 @@
    - `['slots', 'sidebarRight', 'sidebarRightTabs', 'remote', 'remote.workspaceFiles', 'inputTriggers', 'conversation', 'sessions', 'theme']`
 2. **类型导入路径**：
    - `src/client/AtlasPane.tsx` 从 `@deepseek-ai/dsh-client-ui-slots/client` 导入 `PropsRuntime`、`PropsStore`；
-   - `src/client/register-sidebar.tsx` 保持 `import type {} from '@deepseek-ai/dsh-client-ui-theme/client'` 以获得 `GlobalStandardProps.useTheme` 声明合并。
-3. **主题消费契约**：
-   - `AtlasPane` 通过 `const hostTheme = props.useTheme(s => s.active.colorScheme)` 订阅宿主明暗状态，传递给 `useAtlasTheme(false, hostTheme)`；
-   - 宿主 `hostTheme` 变化时自动重置侧栏手动 `override`，恢复跟随宿主；离线模式忽略 `hostTheme`，沿用 `localStorage` + `prefers-color-scheme`。
-4. **文档浮层契约（`useDocumentPortal`）**：
-   - `AtlasPane` 将宿主注入的 `DocumentPortal = props.useDocumentPortal()` 透传至 `ReadingPane` → `NodeEditor` → `MarkdownNoteEditor`；
-   - `MarkdownNoteEditor` 的正文右键菜单（`.note-position-menu`）挂载到 `<DocumentPortal>` 内，并包裹带 `.dsh-atlas-shell` 与 `data-atlas-theme={theme.theme}` 的容器（无 `DocumentPortal` 时如离线/单测则回退 `createPortal(..., document.body)`）。
-5. **草稿引用插入契约（`SessionInput.addReferences`）**：
-   - `register-sidebar.tsx` 在 `slots.register` `inject(sessionId)` 中暴露：
-     ```ts
-     addReference: (ref: ReferenceInsert) => {
-       if (
-         !binding ||
-         sessions.binding(sessionId) !== binding ||
-         ctx.sidebarRight.mounted.getSnapshot() !== sessionId
-       ) return false
-       const input = ctx.conversation.input.for(binding.ctx)
-       if (!input.canInsertReferences()) return false
-       return input.addReferences([ref])
-     }
-     ```
-   - `insert-reference.ts` 与 `reading-controller.ts` 移除 `TokenSpan` / `captureInsertion()` / `draftRev` 依赖，点击“加入输入框”时直接校验会话存活并调用 `addReference(referenceInsert(snapshot))`；失败则保留 `pending` 并提示用户回原会话/原工作区手动重试。
+   - `src/client/register-sidebar.tsx` 增加 `import type {} from '@deepseek-ai/dsh-client-ui-theme/client'` 以获得 `GlobalStandardProps.useTheme` 声明合并。
+3. **主题消费（FR-008a）**
+   - 在线 `AtlasPane` 用 `props.useTheme(s => s.active.colorScheme)` 驱动 `useAtlasTheme(false, hostTheme)`。图库和 `ReadingPane` 共用该主题值及临时切换动作，移除在线阅读页独立读取宿主 DOM 的路径。宿主明暗变化清除临时覆盖。
+   - 离线 `ReadingPane` 保留独立主题提供者，沿用本地设置和系统偏好。在线与离线分支保持 React Hook 调用顺序固定。
+4. **正文菜单与文档浮层（FR-008b）**
+   - 在线从 `props.useDocumentPortal()` 取得组件，经 `ReadingPane → NoteInspector → NodeEditor → MarkdownNoteEditor` 传递。只有正文菜单迁到文档层。编辑器内嵌的图块继续使用原宿主元素。
+   - 文档层以 `clientX/clientY` 对应的视口坐标做固定定位，按可视边界限制菜单，停止扣减 `menu.panel` 的偏移和缩放。未提供浮层组件的独立测试保留原 `createPortal(menu, menu.panel)` 和面板坐标。
+   - 在浮层内提供带 `data-atlas-theme` 的 `.dsh-atlas` 祖先，复用明暗变量与 `.dsh-atlas .note-position-menu` 选择器。专用容器用 `display: contents` 避免复制整页面板布局。原 `.inspector:has(.note-position-menu)` 无法跨文档挂载点匹配，按菜单开关控制选文浮窗显隐。保留滚动关闭、焦点和键盘操作。
+5. **首次插入与重试（FR-006、FR-008c）**
+
+   使用 `@deepseek-ai/dsh-api-session-controller/client/directories` 的 `sessionDirectory`，由客户端构建内联。将当前 `ISessions` 服务传给它。`register-sidebar.tsx` 的投影示意如下。
+
+   ```ts
+   addReference: (ref: ReferenceInsert, workspaceKey: string) => {
+     if (!binding || sessions.binding(sessionId) !== binding ||
+         ctx.sidebarRight.mounted.getSnapshot() !== sessionId ||
+         !sameWorkspaceKey(workspaceKey, sessionDirectory(sessions, sessionId))) return false
+     const input = ctx.conversation.input.for(binding.ctx)
+     return input.canInsertReferences() && input.addReferences([ref])
+   }
+   ```
+
+   `insertPending` 先核对原会话和存活状态，再用同一份 `snapshot` 生成引用并传入 `snapshot.workspaceKey`。失败保留 `{ snapshot, sessionId }`，提示原因，仅回到原上下文后手动重试。插入位置和单步撤销由宿主管理，删除 `TokenSpan`、`captureInsertion` 与 `draftRev` 依赖。
+
+6. **结果导航与历史引用（FR-007c、FR-009b）**
+   - `open-completed-map.ts` 在实时 `tool/call` 按 `callId` 记录工具名、会话和当时目录。收到 `tool/result` 时校验当前绑定、来源目录与实时目录。历史回放不得用当前目录补造来源。来源不明、跨目录、失败、取消、重复结果均不导航。
+   - 仅 `atlas_create` / `atlas_apply` 的首次实时成功可打开目标，按工作区和 `operationId` 去重。当前工作区 `atlas_cleanup_create` 成功只刷新对应列表。查询和预览保持原画面。
+   - 导航参数与“查看更新”均携带来源目录。侧栏仍在旧目录时保留画面，等待手动切库。目标与当前图相同只刷新，编辑、拖拽、核对引用或保存结果待核实时只提示。点击后重新核对目录并走 `guard`。
+   - 点击历史引用也先保护编辑。用实时目录比对快照来源，读取时继续传 `expectedWorkspaceKey`。不匹配或来源失效时保留快照并说明，禁止按同 ID 打开其他目录地图。
+7. **手动刷新（FR-009b）**
+   - 同目录沿用原图刷新。检测到目录变化时，手动刷新先经 `guard`，取消则保留原画面和编辑。允许离开后解除旧图和旧库监听、分离旧编辑上下文、清空旧页历史与待导航目标，再加载当前目录导图库并恢复监听。
+   - `useLibraryCatalog` 的监听依赖包含工作区身份，避免两库地图列表相同时沿用旧监听。后台聚焦、文件事件和工具结果不得代替用户确认切库。
 
 ---
 
-## Contract 4: 服务端工具错误、取消透传与审批后复核契约
+## Contract 4: 工具错误、取消与工作区（FR-007a、FR-007b、FR-009a）
 
-1. **结构化工具错误（`src/server/tools/index.ts`）**：
-   - 定义 `class DshAtlasToolError extends HarnessError`（继承自 `@deepseek-ai/dsh-error` 的 `HarnessError`）：
-     - `constructor(message: string, code: string, options?: ErrorOptions)` 调用 `super(message, code, options)`，并将 `this.name = 'AtlasToolError'`；
-     - `execute` 捕获到 `AtlasToolError` 时，转为 `new DshAtlasToolError(err.message, err.code, { cause: err })` 抛出；
-     - `execute` 捕获到 `AtlasError`（如 `createEnv` 失败）时，构造 `AtlasToolError` 得到完整规范 JSON `message` 后同样包装为 `DshAtlasToolError`；
-     - **不变量（FR-007a）**：`error.message` 必须完整保留 JSON 负载中的 `status`、`message`、`diagnostics`、`draftDir`、`draftFile`、`notesDir`、`expectedFingerprint`、`affectedIds`、`removals`、`previewToken`。
-2. **取消异常原样透传（FR-007b）**：
-   - 定义判定 `isAbortError(error, signal)`：若 `signal.aborted && error === signal.reason` 或 `(error instanceof Error && error.name === 'AbortError')`（且非 `HarnessError`），**直接原样 `throw error`**，绝不包装为 `DshAtlasToolError`，交由 DSH `ToolExecutionPipeline` 统一记录为 `ABORTED`。
-3. **审批返回后复核（FR-009a）**：
-   - `requestApproval` 在 `ctx.approval.request(...)` 返回 `'allowed-once'` 后，重新执行：
-     ```ts
-     const latestPolicy = ctx.sandboxPolicy.resolve({ session: exec.agent!.session })
-     if (latestPolicy.mode === 'read-only') {
-       throw new AtlasError('permission_denied', '审批返回后当前会话已变为只读，已取消本次写入')
-     }
-     if (!sameWorkspaceKey(latestPolicy.workspaceRoot, workspaceRoot)) {
-       throw new AtlasError('workspace_changed', '会话工作目录已变更，请刷新切换至当前工作目录')
-     }
-     ```
-   - `MapService.request`（`src/server/map-service.ts`）中 `workspace_changed` 的提示文案同步明确包含“会话工作目录已变更，请刷新切换至当前工作目录”。
+### 4.1 业务错误
+
+- 在 `src/server/tools/index.ts` 中用同一个 `try/catch` 覆盖 `createEnv` 和 `return await engine.execute(...)`。只在 DSH 边界接入 `@deepseek-ai/dsh-error`。
+- `AtlasError` 先按现有业务规则转成 `AtlasToolError`。以 `DshAtlasToolError extends HarnessError` 保留 `name = 'AtlasToolError'`、原 `code`、原 JSON `message` 和 `cause`。保留 `status`、`message`、`diagnostics` 以及业务生成的 `draftDir`、`draftFile`、`notesDir`、`expectedFingerprint`、`affectedIds`、`removals`、`previewToken`。
+- 首次删除仍返回 `preview_required`。复用现有工作区、地图、请求摘要、版本与有效期校验，令牌失配重新确认。独立 MCP 仍消费 `AtlasToolError`。
+
+### 4.2 取消与事务
+
+- `requestApproval` 等待后立即检查 `exec.signal.throwIfAborted()`。宿主可能返回 `cancelled` 而没有抛异常。有取消信号时透传原原因。无信号的 `cancelled` 单独说明审批取消，区别于 `rejected` 和 `unavailable`，仅 `allowed-once` 可继续。
+- 工具出队时检查取消。`engine.ts` 在创建、修改的草稿错误包装及最外层捕获前均保留真实取消。信号已取消且异常是原 `signal.reason` 或普通 `AbortError` 时原样抛出。已有结构化业务失败保持原身份，不能仅凭 `signal.aborted` 改写错误。
+- `commitToolTransaction` 通过现有提交选项传递可选工具信号。在工具事务开始前、文件写入之间和标记提交前检查取消。`transaction.ts` 让 `CommitError` 保留原始原因，工具路径在确认安全回滚后透传原取消，不改变侧栏 `failed_rolled_back` 契约。回滚或清理失败时保留实际错误与恢复资料。已提交则保留结果和回执，通过相同 `operationId` 核实；清理和恢复继续使用原目录的不可中断端口。
+
+### 4.3 写入复核
+
+- 侧栏 `MapService.request` 保留 `expectedWorkspaceKey` 校验及 `serializeMap` 队列内重新取会话、解析策略的检查，覆盖自动保存、旧格式升级、清理和恢复。两处目录不符统一提示“会话工作目录已变更，请刷新切换至当前工作目录”。
+- 工具 `createEnv` 固定来源会话与 `workspaceRoot`，向 `AtlasToolEnv` 提供可选的写入复核回调。DSH 实现从原会话重新调用 `ctx.sandboxPolicy.resolve({ session })`，按 `sameWorkspaceKey` 比对目录，拒绝目录变化或只读降级。MCP 沿用本地只读规则。
+- `atlas_create`、`atlas_apply`、`atlas_cleanup_create` 在队列实际开始执行时复核。异步准备后，在写草稿、创建占位、开始正式事务或清理前复核，审批通过后同样复核。相邻无等待的检查可共用。已进入事务不切换工作目录。只读查询、读取、预览不写盘，非本地执行沿用宿主默认拒绝。

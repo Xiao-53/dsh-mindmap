@@ -37,12 +37,12 @@
 - **Decision**:
   - 在 `scripts/build.mjs` 的客户端打包配置中，将 `external` 扩充为 `['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/cordis', '@deepseek-ai/dsh-client-store', 'zod']`。
   - 离线导出入口（`src/client/offline.tsx`）继续打成独立浏览器 IIFE（内联 React 19 + ReactDOM 19，不依赖宿主模块表）。
-  - 将 `src/client/` 下 16 处无参 `useRef<T>()` 全部改为 `useRef<T | undefined>(undefined)`。
+  - 将 `src/client/` 下 19 处无参 `useRef<T>()` 全部改为 `useRef<T | undefined>(undefined)`。
   - 将 `src/client/AtlasPane.tsx` 中的 `@deepseek-ai/dsh-client-ui-slots` 导入统一为 `@deepseek-ai/dsh-client-ui-slots/client`。
 - **Rationale**:
   - 实查 `src/client/components/MarkdownNoteEditor.tsx:2` 和 `src/client/components/NodeEditor.tsx:2` 均从 `react-dom` 导入 `createPortal`；此前 `scripts/build.mjs:76` 漏掉了 `react-dom`，导致 esbuild 把 `react-dom` 副本打进了 `lib/client.js`。
   - 上游 `packages/client/web/src/platform.ts` 中 `PLATFORM_MODULES` 明确提供 `'react'`、`'react/jsx-runtime'`、`'react-dom'`、`'react-dom/client'`，且 `react-19-client-runtime` 升级指南明确要求全部保持 external，避免 React 19 内部 dispatcher 冲突。
-  - 全局扫描证实 `src/` 不存在 `findDOMNode`、`defaultProps`、`propTypes`、字符串 ref 或全局 `JSX.Element`，仅 16 处无参 `useRef<T>()` 需要适配 `@types/react@19.3`。
+  - 全局扫描证实 `src/` 不存在 `findDOMNode`、`defaultProps`、`propTypes`、字符串 ref 或全局 `JSX.Element`，可定位 19 处无参 `useRef<T>()`，其余类型适配以升级后的类型检查为准。
 - **Alternatives considered**:
   - 在客户端移除 `react-dom` 依赖：不可行，因为 CodeMirror 内部挂载体（`hosts`/`plots` DOM 节点）仍需 `createPortal` 渲染内嵌原生 SVG 图块组件。
 
@@ -53,10 +53,10 @@
 - **Decision**:
   - 在 `package.json` 的 `dsh.client.inject` 添加 `@deepseek-ai/dsh-client-ui-theme`，并在 `src/client/index.tsx` 的顶层 `inject` 列表添加 `'theme'`。
   - 在 `src/client/AtlasPane.tsx` 中通过 `props.useTheme(s => s.active.colorScheme)` 订阅宿主解析后的明暗色系（`'light' | 'dark'`），传入重构后的 `useAtlasTheme(offline, hostTheme)`。
-  - 保留用户侧栏内临时手动切换能力：当 `hostTheme` 变化时自动清除临时 `override` 恢复与宿主同步；离线模式（`offline = true`）以及未注入 `useTheme` 的独立单测继续保留 `localStorage` + `prefers-color-scheme`（或 `data-ds-dark-theme`）路径。
+  - `AtlasPane` 和 `ReadingPane` 当前各自调用一次 `useAtlasTheme`。在线共用宿主主题和临时覆盖，宿主明暗变化清除覆盖。离线入口直接渲染 `ReadingPane`，保留独立的 `localStorage` 和系统偏好。在线单测提供宿主主题替身。
 - **Rationale**:
   - 上游 `packages/client/ui-theme/src/client/index.ts` 证实：`ui-theme` 在提供 `theme` 服务前向所有 Slot scope 发布全局标准 prop `useTheme: SnapshotSelectorHook<ThemeSnapshot>`，且文档明确要求分支判断只读 `active.colorScheme`（不读 `preference` 或主题 `id`），并要求读取它的插件 `inject` `'theme'`。
-  - 脱离 `MutationObserver(document.body, ['data-ds-dark-theme'])` 可避免对宿主私有 DOM 属性的隐式耦合，同时天然兼容未来脚本隔离（Script Realm）环境。
+  - 在线主题同步不再依赖对宿主私有 DOM 属性的监听。
 - **Alternatives considered**:
   - 继续仅依赖 `document.body[data-ds-dark-theme]`：虽在非隔离模式暂未失效，但与 `FR-008a` 和上游 `theme-standard-prop` 指南不符，且在脚本隔离下不可靠。
 
@@ -67,7 +67,8 @@
 - **Decision**:
   - 将 `atlas.css`、`dark.css` 和内嵌 WOFF2 字体的 `mathCss` 从 `src/client/index.tsx` 的手动 `document.head.append(style)` 迁移至 `scripts/build.mjs` 输出的 `window.__ModuleLoader__.load({ id, factory, meta })` 中的 `meta: () => ({ stylesheets: { ... } })`。
   - 拆分为 3 个独立键注册到 `stylesheets`：`src/client/styles/atlas.css`、`src/client/styles/dark.css`、`src/client/styles/katex-math.css`，便于宿主 `DocumentStyles` 按路径标记 `<style data-plugin="@xiao-53/dsh-mindmap" data-path="...">` 并在异常时隔离单张表。
-  - 将 `MarkdownNoteEditor.tsx` 中挂载到 `document.body` 的正文右键浮动菜单（`.note-position-menu`）通过 `AtlasPane` 透传的 `useDocumentPortal()` 渲染（若离线或测试未提供则降级为 `createPortal(..., document.body)`）；同时在 `DocumentPortal` 内层包裹 `.dsh-atlas-shell` / `data-atlas-theme` 属性以确保主题变量与样式作用域在主文档 `body > [data-document-portal][data-plugin="..."]` 下正常命中。
+  - 正文菜单当前通过 `createPortal(..., menu.panel)` 挂到 `.inspector`（`MarkdownNoteEditor.tsx` 的 `positionMenu` 与菜单渲染处），现有坐标按面板偏移和缩放换算。迁入宿主文档浮层后改用视口坐标，保留面板挂载作为独立测试回退。
+  - `atlas.css` 将菜单样式和主题变量放在 `.dsh-atlas` 下，`dark.css` 用 `.dsh-atlas[data-atlas-theme="dark"]` 覆写。只包 `.dsh-atlas-shell` 无法匹配。浮层须保留前者的类名和主题属性，选文浮窗显隐改用菜单开关。
   - CodeMirror 内部挂载的图块（`MarkdownNoteEditor.tsx` 的 `hosts`、`NodeEditor.tsx` 的 `plots`）仍在 `.dsh-atlas` / `[data-plugin="..."]` 子树内部，继续使用 `createPortal(node, hostElement)` 即可保留样式作用域。
 - **Rationale**:
   - 上游 `packages/client/ui-renderer/src/client/styles/document-styles.ts` 与 `packages/util/package-manifest/src/client-module.ts` 证实：`DocumentStyles` 同步读取 `record.meta().stylesheets[path].text({ asset })` 并自动随模块卸载/HMR 回收 `<style>` 节点；当 `record.isolation.style` 为真时调用 `scopeStylesheet()` 包进 `@scope ([data-plugin="..."]) to ([data-plugin]:not([data-plugin="..."]))`。
@@ -82,62 +83,37 @@
 
 - **Decision**:
   - 在 `src/client/register-sidebar.tsx` 的 `slots.register` `inject` 中，将向 `AtlasPane` 暴露的引用插入能力改为基于 `SessionInput.addReferences` + `canInsertReferences`：
-    - 校验 `!binding || sessions.binding(sessionId) !== binding || ctx.sidebarRight.mounted.getSnapshot() !== sessionId`；
+    - 校验侧栏仍挂载原会话、绑定未变，且 `sameWorkspaceKey(snapshot.workspaceKey, sessionDirectory(sessions, sessionId))` 成立。首次和重试共用这一步。
     - 调用 `const input = ctx.conversation.input.for(binding.ctx)`；
     - 先检查 `input.canInsertReferences()`，再调用 `input.addReferences([ref])`。
-  - 相应简化 `src/client/insert-reference.ts`、`src/client/reading-controller.ts`、`src/client/hooks/useReadingController.ts` 与 `src/client/AtlasPane.tsx`：移除对 `inputActions.captureInsertion()` 和 `TokenSpan`/`draftRev` 的依赖；待重试状态 `PendingInsertion` 仅保留 `{ snapshot, sessionId, workspaceKey }`，失败时保留并提示用户回到原会话和原工作区后手动重试。
+  - 相应简化 `src/client/insert-reference.ts`、`src/client/reading-controller.ts`、`src/client/hooks/useReadingController.ts` 与 `src/client/AtlasPane.tsx`：移除对 `inputActions.captureInsertion()` 和 `TokenSpan`/`draftRev` 的依赖；待重试状态 `PendingInsertion` 仅保留 `{ snapshot, sessionId }`（目录已在 `snapshot.workspaceKey` 中），失败时保留并提示用户回到原会话和原工作区后手动重试。
 - **Rationale**:
   - 实查上游 `packages/client/ui-conversation/src/client/input/facade.ts` 与 `editor/runtime.ts` 源码确认：
     - `SessionInput.addReferences(references: readonly ReferenceInsert[]): boolean` 先检查 `canInsertReferences()`（涵盖 disposed、提交冻结期、已删除或不可续跑子智能体、composer block 锁定），再调用 `draftEditor.insertFileReferences(references)`；
     - `insertFileReferences` 对任意 `ReferenceInsert`（**不限制 `source`，完全支持 `source: 'dsh-mindmap'`**）执行：`at = projection.selection?.end ?? projection.detectText.length`，在 `{ start: at, end: at }` 插入引用芯片并自动补空格、保留原选中文本、使用 `PASTE_TAG` 形成单步可撤销编辑，且不依赖任何过期的 `draftRev`。
-  - 100% 精准满足 `spec.md` 故事 2 第 1 项与 `FR-008c`。
+  - `canInsertReferences()` 仅判断输入能力。`@deepseek-ai/dsh-api-session-controller/client/directories` 提供纯函数 `sessionDirectory`，优先读取当前会话 `workingDirectory` 投影，再回退列表。读取发生在用户操作时，避免以原项目目录或旧快照替代实时目录。
 - **Alternatives considered**:
   - 保留旧版 `insertReference(ref, span)`：存在 `draftRev` 过期导致草稿刚被编辑后插入失败的竞态问题，且需要从 `inputActions.captureInsertion` 提前抓取 span，已不如 `addReferences` 稳健。
 
 ---
 
-## R6. 工具结构化错误（`HarnessError`）与取消透传
+## R6. 工具失败、审批与取消
 
-- **Decision**:
-  - 新增 `@deepseek-ai/dsh-error` 为 `peerDependencies`（`>=0.3.0-rc.2 <0.4.0-0`）与 `devDependencies`（`0.3.0-rc.2`）。
-  - 保持 `src/server/tools/engine.ts` 与 `src/mcp/` 完全独立无 DSH 依赖（`AtlasToolError` 保持原有 JSON `message` 构造，完整携带 `status`、`message`、`diagnostics`、`draftDir`、`draftFile`、`notesDir`、`expectedFingerprint`、`affectedIds`、`removals`、`previewToken`）。
-  - 在 `src/server/tools/index.ts`（DSH 工具适配层）新增轻薄子类 `DshAtlasToolError extends HarnessError`：
-    - 若捕获到取消异常（`exec.signal.aborted` 且异常为 `exec.signal.reason` 或 `error.name === 'AbortError'`），**原样重新抛出，绝不包装**，以便宿主 `ToolExecutionPipeline` 标记为 `ABORTED`；
-    - 若捕获到 `AtlasToolError`，包装为 `new DshAtlasToolError(err.message, err.code, { cause: err })`（并将 `name` 保持为 `'AtlasToolError'` 或清晰子类名），使宿主 `errorInfo(error)` 通过 `instanceof HarnessError` 识别 `{ name, code }`，同时 `error.message` 原样保留完整业务 JSON 给智能体。
-- **Rationale**:
-  - 实查上游 `packages/util/error/src/index.ts` 与 `packages/core/tools/src/pipeline.ts` 源码确认：
-    - `HarnessError` 位于轻量化独立包 `@deepseek-ai/dsh-error`（`@deepseek-ai/dsh-llm` 仅转导出它），构造函数为 `constructor(message: string, code: string, options?: ErrorOptions)`；
-    - `pipeline.ts` 仅当 `error instanceof HarnessError` 时保留结构化 `{ name: error.name, code: error.code }`，并把 `error.message` 作为工具失败内容返回给模型；
-    - 当调用已取消且抛出 `AbortError`（或 signal.reason）且非 `HarnessError` 时，`pipeline.ts` 自动归类为 `TOOL_ABORTED` (`ABORTED`)。
-- **Alternatives considered**:
-  - 让 `engine.ts` 直接继承 `HarnessError`：会污染独立 MCP Server 的零 DSH 运行时依赖边界，故采用适配层薄包装。
+- DSH `dsh-tools/src/pipeline.ts` 的 `errorInfo` 用 `instanceof HarnessError` 读取错误名和代码，失败内容保留原消息。`isUnclassifiedCancellation` 排除已有结构化错误。只有调用已取消且抛出信号原因或普通 `AbortError` 时才按取消分类。`dsh-error` 作为共享依赖，仅在 DSH 适配层导入。
+- `dsh-user-approval/src/index.ts` 的 `decide` 在信号中止时可以返回 `cancelled`。现有 `outcome === 'allowed-once'` 会把取消和审批拒绝都归为 `false`，因此审批返回后先检查信号，再区分结果。
+- `src/server/tools/engine.ts` 的 `execute`、创建与修改的草稿异常处理均会包装异常。`transaction.ts` 成功回滚后抛出 `failed_rolled_back`，目前没有保留原异常。仅在外层识别取消已太晚。按[契约 4](./contracts/host-client-contracts.md)在包装前保留取消，恢复失败和已提交结果仍按事务记录处理。
+- `map-repository.ts` 的 `commitToolTransaction` 沿用不可中断事务端口。工具取消检查放在业务写入与提交前，回滚、清理和回执核实继续走原端口。保持 `src/mcp/` 与工具引擎无 DSH 运行时依赖。
 
----
+## R7. 工作树切换、导航与写入时点
 
-## R7. Worktree 切换边界保护与审批返回后复核
+- **工具队列**。`tools/index.ts` 在 `serializeMap` 前取策略，`engine.ts` 的普通创建和修改可直接写草稿，无需审批。仅审批返回后检查会漏掉排队期间的目录或权限变化。沿用现有队列，通过 `AtlasToolEnv` 传入 DSH 复核回调，出队、写入前和获批后检查。
+- **侧栏写入**。`map-service.ts` 已在队列内获取当前会话策略，保留原检查并统一目录变化提示。上游 `dsh-api-workspace-files` 对活跃会话用 `sandboxPolicy.resolve({ session }).workspaceRoot` 构造文件作用域。
+- **手动刷新**。`ReadingController.refresh` 目前并发加载旧图和新列表，`load` 带旧工作区键。`useLibraryCatalog` 切库时仅清理历史，监听依赖缺少工作区键。需在跨目录刷新前接入 `guard`，允许切换后释放旧上下文并重订阅。聚焦和文件变化不得抢先切库。
+- **工具结果**。`open-completed-map.ts` 原先仅记录工具名，结果按 `operationId` 去重。工作树切换不会必然改变会话绑定。将实时调用目录与 `callId` 一同暂存，在结果到达和用户查看时重新比对。保留现有历史回放过滤及未保存保护。
+- **引用**。继续通过 `expectedWorkspaceKey` 限定读取。手动插入、重试和回跳用 R5 的实时目录核对原始来源，避免跨目录同 ID 误定位。
 
-- **Decision**:
-  - **服务端工具审批后复核**（`src/server/tools/index.ts`）：在 `requestApproval` 收到 `'allowed-once'` 后、返回 `true` 之前，额外重新调用一次 `ctx.sandboxPolicy.resolve({ session: exec.agent.session })`，核对 `nextPolicy.mode !== 'read-only'` 且 `sameWorkspaceKey(nextPolicy.workspaceRoot, workspaceRoot)`；若权限已降级或工作目录已变更，分别抛出 `AtlasError('permission_denied', ...)` 或 `AtlasError('workspace_changed', ...)` 阻止写入。
-  - **服务端 RPC 与客户端写入提示**（`src/server/map-service.ts`、`src/client/hooks/useLibraryCatalog.ts`、`src/client/reading-controller.ts`）：
-    - `workspace_changed` 错误文案明确提示：“会话工作目录已变更，请刷新切换至当前工作目录”；
-    - 确认客户端在手动刷新切换目录前会走既有未保存编辑保护（`guard` / `confirmDiscard`），确认切换后重置 `libraryWorkspace`、释放旧 `watch`/`watchLibrary` 订阅并按新目录重新拉取；
-    - 确认 `reference-navigation.ts` / `reading-controller.ts` 跳转引用时校验 `sameWorkspaceKey(reference.workspaceKey, snapshot.workspaceKey)`，跨目录即使 `mapId` 相同也拒绝误定位并保留原文快照提示。
-- **Rationale**:
-  - 上游 `v0.2.2-rc.4/workspace-write-boundary-follows-root` 确认 `ctx.sandboxPolicy.resolve({ session }).workspaceRoot` 与 `workspaceFileScope.workspaceRoot` 跟随 Session 当前工作目录。
-  - 在现有 `map-service.ts` `sameWorkspaceKey` 校验基础上，补上审批返回后的 5 行复核和清晰提示文案，即可低成本、零冗余状态机地完整覆盖 `FR-009a`、`FR-009b` 与 `SC-008`。
-- **Alternatives considered**:
-  - 自动监听工作目录变化强制切换导图库：已按用户 `Q3: A` 否决，避免在用户阅读/编辑中途打断上下文。
+## R8. 验证依据
 
----
-
-## R8. 自动化测试、契约测试与 E2E 环境核验
-
-- **Decision**:
-  - **本机前置**：在 `dev` 工作区执行依赖升级与测试前，本机 Node.js 需由 `v24.19.0` 升级至 `>=24.22.3`（或 `>=26.13.1`）。
-  - **契约与 DOM 测试适配**：
-    - `tests/integration/client-contract.test.ts`：适配 `window.__ModuleLoader__.load({ id, factory, meta })`（验证 `meta().stylesheets` 包含 3 张样式表且非空、不再通过 `document.head.append` 注入），补齐 `react-dom` external 解析，更新 `dsh.client.inject` 断言（含 `@deepseek-ai/dsh-client-ui-theme`、不含 `@deepseek-ai/dsh-client-store`），补充 `addReferences`/`canInsertReferences` 调用验证与版本边界矩阵断言（`SC-005`）。
-    - `tests/integration/atlas-tools-internal.test.ts`：补充 `DshAtlasToolError instanceof HarnessError`、`error.code`/`error.message` 完整 JSON 字段保留、`AbortError` 原样透传，以及审批返回后权限/目录变化拦截的测试用例。
-    - `tests/integration/dom.test.ts`：核对 React 19 + jsdom 下的挂载/刷新行为，同步更新引用插入 mock（适配 `addReferences`）与 `useTheme`/`useDocumentPortal` 注入测试。
-  - **两层 E2E 脚本**（`scripts/e2e-env.mjs`）：保持与本机 `0.3.0-rc.2` Desktop 内置 CLI 对接，核对 `storages/workspace.json` 初始化格式与 `--profile web --no-open` 启动兼容（遵循仓库约定，仅在用户明确要求由 Agent 执行自动化验收时运行，日常构建交付说明未验证项）。
-- **Rationale**:
-  - 现有测试架构基于 `node --experimental-strip-types --test` 与 `jsdom`，无需引入新测试框架，保持最小改动原则。
+- `tests/integration/reference.test.ts` 仍断言 `span.draftRev`。与客户端契约和 DOM 测试一并改为验证最新输入、失败保留和手动重试。
+- `atlas-tools-internal.test.ts` 的工具调用辅助函数目前按 `instanceof AtlasToolError` 解码。改为检查适配后的宿主错误身份、原始消息和实际写入结果。侧栏 RPC 的队列与权限检查由 `host-contract.test.ts` 覆盖。
+- 使用现有 Node.js 测试运行器、jsdom 与 `scripts/e2e-env.mjs`。核对隔离工作区初始化、`--profile web --no-open` 与目标运行时。测试和真机清单见 [quickstart.md](./quickstart.md)，本阶段未执行。

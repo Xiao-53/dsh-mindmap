@@ -2,7 +2,7 @@
 
 **Feature**: `018-dsh-030-adaptation` | **Date**: 2026-12-14
 
-本次升级不改变磁盘持久化存储格式（`dsh-knowledge-maps/` 下的 `library.json`、`map.json`、`layout.json` 与节点 Markdown 笔记保持 100% 向后兼容）。本文档描述本次适配涉及的**清单契约模型、运行时状态模型与交互边界模型**。
+本次升级不改变磁盘持久化存储格式（`dsh-knowledge-maps/` 下的 `library.json`、`map.json`、`layout.json` 与节点 Markdown 笔记按 SC-003 核对向后兼容性）。本文档描述本次适配涉及的**清单契约模型、运行时状态模型与交互边界模型**。
 
 ---
 
@@ -49,7 +49,7 @@ online (宿主侧栏)
   ├── 用户点击侧栏切换按钮: override = 'light' | 'dark'（仅内存临时覆写，不写宿主设置）
   └── 宿主切换主题 (hostTheme 变化): 自动清空 override -> 恢复同步为最新 hostTheme
 
-offline (离线 HTML 导出 / 独立单测)
+offline (离线 HTML 导出)
   ├── 优先级 1: 内存 override
   ├── 优先级 2: localStorage['dsh-mindmap-offline-theme']
   └── 优先级 3: window.matchMedia('(prefers-color-scheme: dark)') -> 默认 'light'
@@ -65,40 +65,40 @@ offline (离线 HTML 导出 / 独立单测)
 
 | 概念 | 0.2.2-rc.3 旧模型 | 0.3.0-rc.2+ 目标模型 |
 | --- | --- | --- |
-| 插入入口 | `insertReference(ref: ReferenceInsert, span: TokenSpan): boolean` | `addReference(ref: ReferenceInsert): boolean`（内部经 `canInsertReferences()` + `addReferences([ref])`） |
+| 插入入口 | `insertReference(ref: ReferenceInsert, span: TokenSpan): boolean` | `addReference(ref: ReferenceInsert, workspaceKey: string): boolean`（内部经 `canInsertReferences()` + `addReferences([ref])`） |
 | 选区捕获 | 依赖 `inputActions.captureInsertion()` 预抓 `{ start, end, draftRev }` | 无需预抓 span；由宿主 `DraftEditorRuntime.insertFileReferences` 实时读取当前选区末端或草稿末尾 |
 | `PendingInsertion` | `{ snapshot, sessionId, span }` | `{ snapshot, sessionId }`（`snapshot.workspaceKey` 已内置工作区身份） |
-| 失败兜底 | 保留 `pending`，拒绝向其他会话写入 | 保持不变：会话切换/关闭、输入框冻结或工作区不符时保留 `pending` 并提示仅回原上下文重试 |
-| 撤销行为 | 依赖替换 span | 宿主 `PASTE_TAG` 独立单步撤销，保留原有草稿文本、选区与附件 |
+| 失败兜底 | 保留 `pending`，拒绝向其他会话写入 | 首次和手动重试都核对原会话、`sessionDirectory` 与输入框状态，失败保留 `pending` |
+| 撤销行为 | 依赖替换 span | 宿主 `PASTE_TAG` 独立单步撤销，保留原有草稿文本、选中文字、引用与附件 |
 
 ---
 
-## 5. 工具结构化失败与取消模型（Tool Failure & Cancellation Model）
+## 5. 工具结果与导航（FR-007c）
 
-```text
-AtlasToolEngine.execute(...)
-  ├── 正常返回 -> Lossless JSON 规范值 -> output.render(...)
-  ├── 取消路径 (exec.signal.aborted 且异常为 signal.reason 或 AbortError)
-  │     └── 适配层原样透传 -> DSH ToolExecutionPipeline 归类为 ABORTED
-  └── 业务失败 (AtlasToolError / AtlasError)
-        ├── 适配层检查取消标志（避免取消被错包）
-        └── 包装为 DshAtlasToolError extends HarnessError:
-              ├── name: 'AtlasToolError'（供宿主 errorInfo.name 识别）
-              ├── code: err.code / err.status（供宿主 errorInfo.code 识别）
-              ├── message: 原样保留规范 JSON 字符串（含 status, message, diagnostics,
-              │            draftDir, draftFile, notesDir, expectedFingerprint,
-              │            affectedIds, removals, previewToken）
-              └── cause: 原异常对象
-```
+- 实时调用以 `callId` 关联工具名、来源会话和调用时的 `workspaceKey`。结果按当前会话内的 `(工作区, operationId)` 去重。来源目录只用于客户端导航，不增加智能体输出字段。
+- `AtlasNavigation` 的自动打开参数与 `pendingAutoOpen` 均携带 `{ mapId, workspaceKey }`。收到结果和点击“查看更新”时都比对实时目录及当前侧栏所属目录。清理成功只通知相应目录的列表。
+- 历史引用沿用 `ReferenceSnapshot`，保留原文与来源。来源不符时显示快照，不按同 ID 重定位。
 
----
+## 6. 工作区与刷新（FR-009 至 FR-009b）
 
-## 6. 会话工作区上下文与写入前复核（Session Workspace Context）
+区分侧栏正在展示的目录、宿主此刻的会话目录、写入请求绑定的来源目录。三者在切换工作树后可以短暂不同。
 
-- **实体属性**：`{ sessionId: SessionId, workspaceRoot: string, mode: 'read-only' | 'workspace-write' | 'danger-full-access' }`
-- **检查点（状态转移防越界）**：
-  1. **RPC 入口（`MapService.request`）**：校验 `expectedWorkspaceKey` 与 `workspaceFileScope.workspaceRoot` 一致，写操作再校验 `ctx.sandboxPolicy.resolve({ session })` 非 `read-only` 且 `policy.workspaceRoot` 一致；不一致抛出 `workspace_changed`（提示“会话工作目录已变更，请刷新切换至当前工作目录”）。
-  2. **工具执行入口（`tools/index.ts` `createEnv`）**：捕获当前 `policy = ctx.sandboxPolicy.resolve({ session: exec.agent.session })` 与 `workspaceRoot`。
-  3. **审批返回后复核（`tools/index.ts` `requestApproval`）**：用户点击允许（`'allowed-once'`）后、正式落盘前，重新调用 `ctx.sandboxPolicy.resolve({ session: exec.agent.session })` 复核 `mode` 未降级为 `read-only` 且 `workspaceRoot` 未漂移。
-  4. **侧栏手动刷新切目录**：走既有未保存编辑保护（可取消）；确认后释放旧目录 `watch`/`watchLibrary`、清空旧工作区上下文并重载新目录导图库。
-  5. **历史引用回跳**：强校验 `sameWorkspaceKey(reference.workspaceKey, currentWorkspaceKey)`，跨目录即使 `mapId` 相同也不误跳转，展示快照与工作区不符提示。
+| 时点 | 身份与状态变化 |
+| --- | --- |
+| 进入或退出工作树 | 侧栏保留原画面，实时目录由 `sessionDirectory` 读取。后台通知不切库。 |
+| 手动刷新 | 同目录刷新当前图。跨目录经 `guard`，取消则留在原图，允许离开后解绑旧监听与编辑上下文，再加载新库并恢复监听。 |
+| 侧栏或工具出队 | 复核来源会话、`workspaceRoot` 和权限。目录不符返回 `workspace_changed`，只读返回 `permission_denied`。 |
+| 工具写入前、审批通过后 | 复核当前有效策略，未开始的旧写入停止。删除令牌仍绑定原目录、地图、请求摘要、指纹及有效期。 |
+| 事务开始后 | 保持原目录完成提交或回滚，不将事务转移到新目录。 |
+
+## 7. 工具结束状态（FR-007a、FR-007b）
+
+| 实际结果 | DSH 边界行为 |
+| --- | --- |
+| 业务失败 | `DshAtlasToolError` 保留原 JSON、错误码和原因，独立 MCP 保留 `AtlasToolError`。 |
+| 审批未获准 | 区分拒绝、不可用与取消。信号已取消时保留原取消原因。 |
+| 未开始写入或已安全回滚的取消 | 原样上抛取消原因，由宿主判定 `ABORTED`。 |
+| 回滚或清理失败 | 保留恢复资料和实际错误，不能报告为已安全回滚。 |
+| 已提交后取消 | 以磁盘及原操作回执为准。宿主回合显示取消不代表提交已撤销。 |
+
+各检查点与字段见[契约 3 和 4](./contracts/host-client-contracts.md)。
