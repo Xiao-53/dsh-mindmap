@@ -14,6 +14,7 @@ import type { ReadingStore } from '../../src/client/reading-state.ts'
 import type { AtlasNavigation } from '../../src/client/register-sidebar.tsx'
 import type { AtlasTheme } from '../../src/client/theme.ts'
 import { emptyLibrary } from '../../src/shared/library.ts'
+import type { MapSnapshot } from '../../src/shared/map-types.ts'
 import { captureSelection } from '../../src/client/selection.ts'
 import { reference } from '../support/reference.ts'
 import { MemoryFiles } from '../support/files.ts'
@@ -1354,7 +1355,7 @@ test('014 MapScene 单击选中挂载高亮光晕、悬停不提层，水平短�
 })
 
 
-test('014 非离线工具栏“整理未锁定节点”保留手动拖动节点、整理未锁定节点且可撤销；离线模式不显示入口', async () => {
+test('整理画布保留拖动位置且可撤销，详情支持固定与取消固定，离线隐藏入口、只读禁用大头钉', async () => {
   const { emptyMap } = await import('../support/maps.ts')
   const map = emptyMap()
   map.id = 'tidy-map'
@@ -1374,8 +1375,8 @@ test('014 非离线工具栏“整理未锁定节点”保留手动拖动节点�
     { id: 'bc', fromNodeId: 'b', toNodeId: 'c', type: 'dependency' },
   ]
   map.views[0].relationIds = ['ab', 'bc']
-  // 初始布局故意把 b 和 c 对调，便于观察“整理未锁定节点”整理效果与一步撤销
-  let snapshot: any = {
+  // 将 b 放在组框外，便于区分整理前后的位置。
+  let snapshot: MapSnapshot = {
     map,
     layout: {
       schemaVersion: 2 as const,
@@ -1386,7 +1387,7 @@ test('014 非离线工具栏“整理未锁定节点”保留手动拖动节点�
           mode: 'vertical' as const,
           nodes: [
             { nodeId: 'a', x: 66, y: 110, width: 236, manual: false },
-            { nodeId: 'b', x: 720, y: 110, width: 236, manual: false },
+            { nodeId: 'b', x: 1250, y: 110, width: 236, manual: false },
             { nodeId: 'c', x: 393, y: 110, width: 236, manual: false },
           ],
           groups: [{ groupId: 'g1', x: 42, y: 48, width: 938, height: 178 }],
@@ -1455,12 +1456,12 @@ test('014 非离线工具栏“整理未锁定节点”保留手动拖动节点�
   const host = {
     list: async () => listing(snapshot.workspaceKey, 'tidy-map', '局部整理图'),
     read: async () => snapshot,
-    commitEdit: async (req: any) => {
-      if (req.edit.kind === 'layout') {
+    commitEdit: async ({ edit }: Parameters<NonNullable<HostAdapter['commitEdit']>>[0]) => {
+      if (edit.kind === 'layout') {
         const nextLayout = {
           schemaVersion: 2 as const,
           mapId: snapshot.map.id,
-          views: [...(snapshot.layout?.views ?? []).filter((v: any) => v.viewId !== req.edit.viewId), req.edit.layout],
+          views: [...(snapshot.layout?.views ?? []).filter(v => v.viewId !== edit.viewId), edit.layout],
         }
         saveSeq++
         snapshot = { ...snapshot, layout: nextLayout, fingerprint: `tidy-saved-${saveSeq}` }
@@ -1496,8 +1497,26 @@ test('014 非离线工具栏“整理未锁定节点”保留手动拖动节点�
         }),
       )
     })
-    const tidyBtn = container.querySelector<HTMLButtonElement>('[aria-label="整理未锁定节点"]')
-    assert.ok(tidyBtn, '非离线模式应渲染整理未锁定节点按钮')
+    const button = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
+    const openDetails = async (id: string) => {
+      await act(async () => {
+        container.querySelector<HTMLElement>(`.map-scene [data-node="${id}"]`)!.click()
+      })
+      assert.ok(container.querySelector('.inspector.open .inspector-head'), '应已打开节点详情')
+    }
+    const pinButton = (pinned: boolean) => {
+      const pin = button(pinned ? '取消固定节点位置' : '固定节点位置')
+      assert.ok(pin)
+      assert.ok(pin.closest('.inspector-head'))
+      assert.equal(pin.previousElementSibling?.textContent, '节点详情')
+      assert.equal(pin.getAttribute('aria-pressed'), String(pinned))
+      return pin
+    }
+    assert.equal(button('整理画布')?.disabled, false)
+    assert.equal(button('取消本视图全部固定'), null)
+    assert.equal(button('整理未锁定节点'), null)
+    assert.equal(button('重置为纵向排列'), null)
+    assert.equal(container.querySelector('button[aria-label*="田字型"]'), null)
 
     const nodeA = container.querySelector<HTMLElement>('[data-node="a"]')!
     const nodeB = container.querySelector<HTMLElement>('[data-node="b"]')!
@@ -1515,7 +1534,7 @@ test('014 非离线工具栏“整理未锁定节点”保留手动拖动节点�
     assert.equal(pinnedA.y, startA.y + 20)
 
     await act(async () => {
-      container.querySelector<HTMLButtonElement>('[aria-label="整理未锁定节点"]')!.click()
+      button('整理画布')!.click()
     })
     const afterTidyA = parsePos(container.querySelector<HTMLElement>('[data-node="a"]')!)
     const afterTidyB = parsePos(container.querySelector<HTMLElement>('[data-node="b"]')!)
@@ -1529,12 +1548,35 @@ test('014 非离线工具栏“整理未锁定节点”保留手动拖动节点�
     })
     assert.deepEqual(parsePos(container.querySelector<HTMLElement>('[data-node="b"]')!), startB, '撤销应一步恢复整理前布局')
 
-    // 2) 离线只读模式：不渲染“整理未锁定节点”入口
+    // 2) a 已因拖动而固定。详情单独切换 b，再固定 c 使本视图全部固定。
+    assert.ok(button('取消本视图全部固定'))
+    await openDetails('b')
+    assert.equal(pinButton(false).disabled, false)
+    await act(async () => pinButton(false).click())
+    assert.equal(pinButton(true).disabled, false)
+    assert.deepEqual(parsePos(nodeB), startB)
+    await act(async () => pinButton(true).click())
+    assert.equal(pinButton(false).disabled, false)
+    await act(async () => pinButton(false).click())
+    await openDetails('c')
+    await act(async () => pinButton(false).click())
+    assert.equal(pinButton(true).disabled, false)
+    assert.equal(button('整理画布')?.disabled, true)
+    assert.ok(snapshot.layout!.views[0].nodes.every(n => n.manual))
+    const allPinned = snapshot
+    await act(async () => button('取消本视图全部固定')!.click())
+    assert.equal(button('取消本视图全部固定'), null)
+    assert.equal(button('整理画布')?.disabled, false)
+    assert.equal(pinButton(false).disabled, false)
+    assert.ok(snapshot.layout!.views[0].nodes.every(n => !n.manual))
+    assert.deepEqual(parsePos(nodeA), pinnedA)
+
+    // 3) 即使导出内容含固定节点，离线详情和工具栏也不渲染修改入口。
     await act(async () => {
       root.render(
         createElement(ReadingPane, {
           offline: true,
-          host: { list: host.list, read: host.read },
+          host: { list: host.list, read: async () => allPinned },
           sessionId: 's-offline',
           actions,
           useStore,
@@ -1544,7 +1586,23 @@ test('014 非离线工具栏“整理未锁定节点”保留手动拖动节点�
       )
     })
     assert.ok(container.querySelector('.map-scene'))
-    assert.equal(container.querySelector('[aria-label="整理未锁定节点"]'), null, '离线模式不得渲染整理未锁定节点按钮')
+    await openDetails('b')
+    for (const label of ['整理画布', '取消本视图全部固定', '固定节点位置', '取消固定节点位置'])
+      assert.equal(button(label), null)
+
+    // 4) 在线只读地图保留固定状态提示，禁止修改。
+    const savedCount = saveSeq
+    await act(async () => {
+      root.render(createElement(AtlasPane, {
+        host: { ...host, read: async () => ({ ...snapshot, writable: false }) },
+        sessionId: 's-tidy-readonly', actions, useStore, useTabInfo: () => ({ tab }),
+        ...onlineProps(() => snapshot.workspaceKey),
+      }))
+    })
+    await openDetails('b')
+    assert.equal(pinButton(false).disabled, true)
+    await act(async () => pinButton(false).click())
+    assert.equal(saveSeq, savedCount)
   } finally {
     await act(async () => root.unmount())
     for (const [key, original] of originals) {

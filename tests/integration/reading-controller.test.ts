@@ -1,7 +1,8 @@
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { access, readFile } from 'node:fs/promises'
-import type { MapLayout, MapListing, MapSnapshot } from '../../src/shared/map-types.ts'
+import type { MapLayout, MapListing, MapSnapshot, ViewLayout } from '../../src/shared/map-types.ts'
+import type { OfflineMapData } from '../../src/client/export-html.ts'
 import {
   ReadingController,
   closeReadingControllers,
@@ -46,6 +47,14 @@ function createTestSnapshot(id = 'map-a', fingerprint = 'fp-1'): MapSnapshot {
     workspaceKey: 'ws-ctrl',
     fingerprint,
     writable: true,
+  }
+}
+
+function updatedLayout(snapshot: MapSnapshot, view: ViewLayout): MapLayout {
+  return {
+    schemaVersion: 2,
+    mapId: snapshot.map.id,
+    views: [...(snapshot.layout?.views ?? []).filter(v => v.viewId !== view.viewId), view],
   }
 }
 
@@ -114,6 +123,129 @@ function installBeforeUnloadStub() {
   }
 }
 
+function layoutController(t: TestContext, initial: MapSnapshot) {
+  const { stubWindow, restore } = installBeforeUnloadStub()
+  const store = createStoreHarness(initial.map.id)
+  const commits: ViewLayout[] = []
+  let saved = initial
+  const host: ReadingHost = {
+    list: async () => ({ maps: [{ id: saved.map.id, title: saved.map.title }], diagnostics: [] }),
+    read: async () => saved,
+    commitEdit: async ({ edit }) => {
+      assert.equal(edit.kind, 'layout')
+      assert.equal(edit.viewId, 'root')
+      commits.push(structuredClone(edit.layout))
+      saved = { ...saved, layout: updatedLayout(saved, edit.layout), fingerprint: `saved-${commits.length}` }
+      return { snapshot: saved, committedFingerprint: saved.fingerprint, noChange: false }
+    },
+  }
+  const controller = new ReadingController({
+    sessionId: `s-${initial.map.id}`, host, actions: store.actions,
+    callbacks: { onLibrary: () => {} }, initialStore: store.getStore(),
+  })
+  t.after(() => {
+    controller.dispose()
+    disposeEditSessions()
+    restore()
+  })
+  return { controller, commits, stubWindow }
+}
+
+test('ReadingController: AI 失效布局按实高派生，离线 HTML 保留实测组框且不产生编辑或写入', async t => {
+  const snapshot = createTestSnapshot('map-derived')
+  snapshot.map.views[0].groups = [
+    { id: 'g1', title: '第一组', number: '1', category: 'blue' },
+    { id: 'g2', title: '第二组', number: '2', category: 'sage' },
+  ]
+  snapshot.map.views[0].occurrences = [{ nodeId: 'a', groupId: 'g1' }, { nodeId: 'b', groupId: 'g2' }]
+  const pinned = { nodeId: 'a', x: -90, y: 150, width: 236, manual: true }
+  snapshot.layout!.views = [{ viewId: 'root', mode: 'vertical', nodes: [pinned], groups: [] }]
+  const original = structuredClone(snapshot.layout)
+  const { controller, commits, stubWindow } = layoutController(t, snapshot)
+  await controller.load()
+  const initial = controller.getSnapshot()
+  controller.setMeasuredHeights({ 'root/a': 375, 'root/b': 240 }, initial.contentSignature)
+  const measured = controller.getSnapshot()
+  const root = measured.layout!.views[0]
+  assert.deepEqual(root.nodes[0], pinned)
+  assert.ok(root.groups[0].height > initial.layout!.views[0].groups[0].height)
+  assert.ok(root.groups[1].y >= pinned.y + 375 + 48)
+  assert.equal(measured.editorDirty, false)
+  assert.deepEqual(measured.editor?.working.layout, original)
+  assert.equal(controller.travelHistory(false), false)
+
+  // 截取下载的 HTML 数据，避免只验证屏幕布局而遗漏导出时使用了默认卡高。
+  let download: Blob | undefined
+  t.mock.method(URL, 'createObjectURL', (blob: Blob) => {
+    download = blob
+    return 'blob:atlas-export'
+  })
+  const link = { click: t.mock.fn() }
+  for (const [key, value] of Object.entries({
+    document: { createElement: () => link },
+    __OFFLINE_VIEWER__: '',
+  })) {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(globalThis, key)
+    Object.defineProperty(globalThis, key, { configurable: true, value })
+    t.after(() => {
+      if (originalDescriptor) Object.defineProperty(globalThis, key, originalDescriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    })
+  }
+  await controller.exportOfflineMap('root')
+  assert.equal(link.click.mock.callCount(), 1)
+  assert.ok(download)
+  const data = /<script id="atlas-data" type="application\/json">([\s\S]*?)<\/script>/.exec(await download.text())
+  assert.ok(data)
+  const exported: OfflineMapData = JSON.parse(data[1])
+  assert.deepEqual(exported.layout, measured.layout)
+  assert.equal(controller.hasUnsavedChanges(), false)
+  assert.equal(stubWindow.listenerCount(), 0)
+  assert.deepEqual(commits, [])
+})
+
+test('ReadingController: 固定、整理、取消本视图全部固定逐次通过 EditSession 保存且各可一步撤销', async t => {
+  const snapshot = createTestSnapshot('map-pin')
+  snapshot.map.views[0].groups = [{ id: 'g1', title: '组一', number: '1', category: 'blue' }]
+  snapshot.map.views[0].occurrences = [{ nodeId: 'a', groupId: 'g1' }, { nodeId: 'b', groupId: 'g1' }]
+  const [root, child] = snapshot.layout!.views
+  root.mode = 'grid'
+  root.nodes[1].x = 1500
+  child.nodes = [{ ...root.nodes[0], manual: true }]
+  const original = structuredClone(root)
+  const other = structuredClone(child)
+  const { controller, commits } = layoutController(t, snapshot)
+  await controller.load()
+  controller.setMeasuredHeights({ 'root/a': 310 }, controller.getSnapshot().contentSignature)
+  const save = async (action: () => void) => {
+    const before = commits.length
+    action()
+    await controller.saveLayoutNow()
+    const state = controller.getSnapshot()
+    assert.equal(commits.length, before + 1)
+    assert.equal(state.editorStatus, 'clean')
+    assert.equal(controller.hasUnsavedChanges(), false)
+    assert.deepEqual(state.editor?.baseline.layout?.views.find(v => v.viewId === 'child'), other)
+    assert.deepEqual(state.layout?.views.find(v => v.viewId === 'root'), commits.at(-1))
+    return commits.at(-1)!
+  }
+  const undo = () => assert.equal(controller.travelHistory(false), true)
+  const pinned = await save(() => controller.togglePinNode('a'))
+  assert.deepEqual(pinned, { ...original, nodes: [{ ...original.nodes[0], manual: true }, original.nodes[1]] })
+  const organized = await save(controller.organizeLayout)
+  assert.equal(organized.mode, 'vertical')
+  assert.deepEqual(organized.nodes[0], pinned.nodes[0])
+  assert.notEqual(organized.nodes[1].x, original.nodes[1].x)
+  assert.ok(organized.groups[0].y + organized.groups[0].height >= pinned.nodes[0].y + 310)
+  const allPinned = await save(() => controller.togglePinNode('b'))
+  assert.ok(allPinned.nodes.every(n => n.manual))
+  const free = await save(controller.unpinAllInView)
+  assert.deepEqual(free, { ...allPinned, nodes: allPinned.nodes.map(n => ({ ...n, manual: false })) })
+  for (const previous of [allPinned, organized, pinned, original])
+    assert.deepEqual(await save(undo), previous)
+  assert.equal(controller.travelHistory(false), false)
+})
+
 test('ReadingController: guard() 离开前刷落未提交的拖拽布局草稿，失败时拦停并支持重试落盘', async () => {
   const { restore } = installBeforeUnloadStub()
   let snapshot = createTestSnapshot('map-guard', 'fp-1')
@@ -124,7 +256,7 @@ test('ReadingController: guard() 离开前刷落未提交的拖拽布局草稿�
   const host: ReadingHost = {
     list: async () => ({ maps: [{ id: snapshot.map.id, title: snapshot.map.title }], diagnostics: [] }),
     read: async () => snapshot,
-    editStatus: async () => ({ state: 'not_found', snapshot }),
+    editStatus: async () => ({ state: 'absent', snapshot }),
     commitEdit: async req => {
       if (failNextCommit) {
         failNextCommit = false
@@ -133,14 +265,7 @@ test('ReadingController: guard() 离开前刷落未提交的拖拽布局草稿�
       if (req.edit.kind === 'layout') {
         const moved = req.edit.layout.nodes.find(n => n.nodeId === 'a')!
         commits.push({ viewId: req.edit.viewId, x: moved.x, y: moved.y, manual: moved.manual })
-        const nextLayout: MapLayout = {
-          schemaVersion: 2,
-          mapId: snapshot.map.id,
-          views: [
-            ...(snapshot.layout?.views ?? []).filter(v => v.viewId !== req.edit.viewId),
-            req.edit.layout,
-          ],
-        }
+        const nextLayout = updatedLayout(snapshot, req.edit.layout)
         snapshot = { ...snapshot, layout: nextLayout, fingerprint: `fp-${++seq}` }
       }
       return { snapshot, committedFingerprint: snapshot.fingerprint, noChange: false }
@@ -216,17 +341,10 @@ test('ReadingController: 修复 retainedLayouts 导致的 beforeunload 泄漏（
   const host: ReadingHost = {
     list: async () => ({ maps: [{ id: snapshot.map.id, title: snapshot.map.title }], diagnostics: [] }),
     read: async () => snapshot,
-    editStatus: async () => ({ state: 'not_found', snapshot }),
+    editStatus: async () => ({ state: 'absent', snapshot }),
     commitEdit: async req => {
       if (req.edit.kind === 'layout') {
-        const nextLayout: MapLayout = {
-          schemaVersion: 2,
-          mapId: snapshot.map.id,
-          views: [
-            ...(snapshot.layout?.views ?? []).filter(v => v.viewId !== req.edit.viewId),
-            req.edit.layout,
-          ],
-        }
+        const nextLayout = updatedLayout(snapshot, req.edit.layout)
         snapshot = { ...snapshot, layout: nextLayout, fingerprint: `fp-${++seq}` }
       }
       return { snapshot, committedFingerprint: snapshot.fingerprint, noChange: false }
@@ -318,14 +436,7 @@ test('ReadingController: 单源拖拽草稿与外部 watch 刷新协同不丢坐
     },
     commitEdit: async req => {
       if (req.edit.kind === 'layout') {
-        const nextLayout: MapLayout = {
-          schemaVersion: 2,
-          mapId: snapshot.map.id,
-          views: [
-            ...(snapshot.layout?.views ?? []).filter(v => v.viewId !== req.edit.viewId),
-            req.edit.layout,
-          ],
-        }
+        const nextLayout = updatedLayout(snapshot, req.edit.layout)
         snapshot = { ...snapshot, layout: nextLayout, fingerprint: `fp-${++seq}` }
       }
       return { snapshot, committedFingerprint: snapshot.fingerprint, noChange: false }

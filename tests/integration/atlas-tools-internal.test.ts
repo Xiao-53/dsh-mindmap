@@ -8,6 +8,8 @@ import { serializeMap } from '../../src/server/map-queue.ts'
 import { AtlasError } from '../../src/server/workspace-fs.ts'
 import { createHostFiles, readSnapshot } from '../../src/server/map-files.ts'
 import { digest, canonicalJson } from '../../src/shared/fingerprint.ts'
+import type { MapLayout } from '../../src/shared/map-types.ts'
+import { compileApplyProposal } from '../../src/server/tools/proposal-compiler.ts'
 import { captureNoteGap } from '../../src/shared/note-position.ts'
 import { EditSession } from '../../src/client/edit-session.ts'
 import type { HostAdapter } from '../../src/client/host-adapter.ts'
@@ -654,6 +656,118 @@ test('删除预览、宿主授权、只读零落盘、insertNote 锚点插入及
   assert.equal(savedLayout.views[0].nodes[0].x, 111)
   assert.equal(savedLayout.views[0].nodes[0].y, 222)
   assert.equal(initNote.status, 'success')
+})
+
+const layoutDsl = [
+  '# 服务架构',
+  '## view root | 总览',
+  '### group services | 1. 服务 [blue]',
+  '- api [layers] 接口 -> sub:detail | 接收请求',
+  '- db [book] 数据库 | 持久化',
+  '- cache [atom] 缓存 | 加速读取',
+  '### edges',
+  '- [flow] api -> db',
+  '## view detail | 接口详情',
+  '### group input | 1. 输入 [blue]',
+  '- request [book] 请求 | 请求参数',
+  '### group output | 2. 输出 [sage]',
+  '- response [book] 响应 | 返回数据',
+].join('\n')
+
+async function layoutApplyHarness(pins: string[]) {
+  const h = harness()
+  const created = await h.call('atlas_create', { dsl: layoutDsl })
+  assert.equal(created.status, 'success', JSON.stringify(created))
+  const mapId: string = created.mapId
+  const layoutPath = `/one/dsh-knowledge-maps/${mapId}/layout.json`
+  const layout: MapLayout = {
+    schemaVersion: 2, mapId,
+    views: [
+      {
+        viewId: 'root', mode: 'grid',
+        nodes: ['api', 'db', 'cache'].map((nodeId, i) => ({
+          nodeId, x: -110 + 300 * i, y: 175, width: 240, manual: pins.includes(nodeId),
+        })),
+        groups: [{ groupId: 'services', x: -140, y: 100, width: 900, height: 260 }],
+      },
+      {
+        viewId: 'detail', mode: 'grid',
+        nodes: [
+          { nodeId: 'request', x: 60, y: 120, width: 236, manual: false },
+          { nodeId: 'response', x: 620, y: 120, width: 280, manual: true },
+        ],
+        groups: [
+          { groupId: 'input', x: 25, y: 40, width: 320, height: 260 },
+          { groupId: 'output', x: 580, y: 40, width: 340, height: 260 },
+        ],
+      },
+    ],
+  }
+  h.setFile(layoutPath, JSON.stringify(layout))
+  const scope = { workspaceRoot: '/one', sessionId: 'session-/one' } as Parameters<typeof commitEdit>[1]
+  const snapshot = await readSnapshot(createHostFiles(h.ctx, scope, new AbortController().signal), mapId, false)
+  const request = { mapId, expectedFingerprint: snapshot.fingerprint }
+  const saved = () => h.files.get(layoutPath)!
+  return { h, request, layout, snapshot, saved, notesDir: created.notesDir }
+}
+
+test('atlas_apply 新增节点省略无固定节点的视图，未受影响的历史 grid 布局完整保留', async () => {
+  const { h, request, layout, saved } = await layoutApplyHarness([])
+  const dsl = layoutDsl.replace('### edges', '- queue [book] 队列 | 异步处理\n### edges')
+  const applied = await h.call('atlas_apply', { ...request, dsl })
+  assert.equal(applied.status, 'success', JSON.stringify(applied))
+  assert.deepEqual(JSON.parse(saved().text), { ...layout, views: [layout.views[1]] })
+})
+
+test('atlas_apply 删除预览与草稿确认的 previewRequestHash 一致，只保留存活的固定节点并清空组框', async () => {
+  const { h, request, layout, snapshot, saved } = await layoutApplyHarness(['api', 'cache'])
+  const dsl = layoutDsl.replace('- cache [atom] 缓存 | 加速读取\n', '')
+  const before = saved()
+  const preview = await h.call('atlas_apply', { ...request, dsl })
+  assert.equal(preview.status, 'preview_required', JSON.stringify(preview))
+  assert.ok(preview.removals.includes('节点 cache'))
+  assert.deepEqual(saved(), before)
+  const draft = h.files.get(`/one/${preview.draftFile}`)!
+  const compile = (dslText: string) => compileApplyProposal({ snapshot, dslText, hasNotesDir: false })
+  const inline = await compile(dsl)
+  const confirmed = await compile(draft.text)
+  assert.equal(confirmed.previewRequestHash, inline.previewRequestHash)
+  const applied = await h.call('atlas_apply', {
+    ...request, dslFile: preview.draftFile, previewToken: preview.previewToken,
+  })
+  assert.equal(applied.status, 'success', JSON.stringify(applied))
+  assert.equal(saved().text, inline.files.get('layout.json'))
+  assert.deepEqual(JSON.parse(saved().text), {
+    ...layout,
+    views: [
+      { viewId: 'root', mode: 'vertical', nodes: [layout.views[0].nodes[0]], groups: [] },
+      layout.views[1],
+    ],
+  })
+})
+
+for (const [change, edge, pinned] of [['端点', 'api -> cache', false], ['类型', 'api ..> db', true]] as const) {
+  test(`atlas_apply 保持关系 ID，仅修改关系${change}时只失效使用该关系的视图`, async () => {
+    const { h, request, layout, saved } = await layoutApplyHarness(pinned ? ['db'] : [])
+    const dsl = layoutDsl.replace('[flow] api -> db', `[flow] ${edge}`)
+    const applied = await h.call('atlas_apply', { ...request, dsl })
+    assert.equal(applied.status, 'success', JSON.stringify(applied))
+    const [root, detail] = layout.views
+    const views = pinned
+      ? [{ viewId: 'root', mode: 'vertical', nodes: [root.nodes[1]], groups: [] }, detail]
+      : [detail]
+    assert.deepEqual(JSON.parse(saved().text), { ...layout, views })
+  })
+}
+
+test('atlas_apply 仅改正文时不写 layout.json，历史 grid 与自动位置均不变', async () => {
+  const { h, request, notesDir, saved } = await layoutApplyHarness(['api'])
+  const before = saved()
+  h.setFile(`/one/${notesDir}/api.md`, '仅修改接口正文')
+  const applied = await h.call('atlas_apply', { ...request, notesDir })
+  assert.equal(applied.status, 'success', JSON.stringify(applied))
+  assert.equal(applied.notesWrittenCount, 1)
+  assert.deepEqual(saved(), before)
 })
 
 async function editHarness() {

@@ -199,6 +199,8 @@ function ReadingView(props: ReadingPaneProps) {
   const pending = controller.getPendingInsertion()
   const view = controller.getCurrentView()
   const viewLayout = state.layout?.views.find(v => v.viewId === view?.id)
+  const pinnedCount = viewLayout?.nodes.filter(n => n.manual).length ?? 0
+  const allPinned = !!view && view.occurrences.length > 0 && pinnedCount === view.occurrences.length
   const node = snapshot?.map.nodes.find(n => n.id === reading?.selectedNodeId)
   const menuNode = snapshot?.map.nodes.find(n => n.id === state.nodeMenu?.id)
 
@@ -273,6 +275,7 @@ function ReadingView(props: ReadingPaneProps) {
   const isReadonlyMap = editorStatus === 'readonly' || snapshot?.writable === false
   const isConflict = editorStatus === 'conflict'
   const isRecoveryRequired = editorStatus === 'recovery_required'
+  const editBlocked = isReadonlyMap || isConflict || isRecoveryRequired || editorStatus === 'failed'
   const isLostMap = isConflict && ['workspace_changed', 'map_deleted'].includes(editorErrorCode)
   const canRetrySave = !isConflict && !isRecoveryRequired && !isReadonlyMap
 
@@ -352,10 +355,10 @@ function ReadingView(props: ReadingPaneProps) {
             <MapHeader
               map={snapshot.map}
               library={() => { void controller.guard(() => props.onLibrary(snapshot.workspaceKey)) }}
-              layoutMode={viewLayout?.mode ?? 'vertical'}
-              onLayout={mode => controller.changeLayout(mode)}
-              onReset={props.offline ? undefined : () => controller.changeLayout('vertical', true)}
-              onTidyUnlocked={props.offline ? undefined : () => controller.relayoutPartial({ scope: 'unlocked' })}
+              onOrganize={props.offline || editBlocked ? undefined : controller.organizeLayout}
+              allPinned={allPinned}
+              pinnedCount={pinnedCount}
+              onUnpinAll={props.offline || editBlocked ? undefined : controller.unpinAllInView}
               offline={props.offline}
               saveStatus={props.offline ? undefined : {
                 state: state.isSaving
@@ -541,6 +544,9 @@ function ReadingView(props: ReadingPaneProps) {
                 bodyEditor={props.offline ? undefined : props.bodyEditor}
                 viewId={inspectorSheet.viewId ?? view?.id}
                 node={inspectorNode}
+                pinned={Boolean(viewLayout?.nodes.find(n => n.nodeId === inspectorNode.id)?.manual)}
+                canTogglePin={!props.offline && snapshot?.writable !== false && !editBlocked && state.phase === 'idle'}
+                onTogglePin={props.offline ? undefined : () => controller.togglePinNode(inspectorNode.id)}
                 open={inspectorSheet.open}
                 onTransitionEnd={() => {
                   if (inspectorCloseTimer.current !== undefined) {

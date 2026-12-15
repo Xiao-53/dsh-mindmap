@@ -3,13 +3,13 @@ import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
 import {
   fillLayout,
   nodeHeight,
-  relayoutView,
+  organizeViewLayout,
   relayoutViewPartial,
   type Heights,
   type PartialRelayoutOptions,
 } from '../shared/layout.ts'
 import { planLegacyMapMigration } from '../shared/legacy-migrate.ts'
-import type { LayoutMode, MapLayout, MapListing, MapSnapshot, ViewLayout } from '../shared/map-types.ts'
+import type { MapLayout, MapListing, MapSnapshot, ViewLayout } from '../shared/map-types.ts'
 import { collectLocalImageHrefs, noteVisuals } from '../shared/note-markdown.ts'
 import type { NoteAnchor } from '../shared/note-position.ts'
 import { isValidNormalizedPlot, type SafeThemedSvgArtifact } from '../shared/note-visual.ts'
@@ -937,7 +937,8 @@ export class ReadingController {
       }
     }
     const fullSnapshot: MapSnapshot = { ...saved, resources: hydrated }
-    downloadHtml(fullSnapshot, fillLayout(fullSnapshot.map, fullSnapshot.layout, {}), viewId)
+    const heights = fullSnapshot.fingerprint === this.snapshot?.fingerprint ? this.heights : {}
+    downloadHtml(fullSnapshot, fillLayout(fullSnapshot.map, fullSnapshot.layout, heights), viewId)
     this.notify('已导出已保存版本的离线 HTML。')
   }
 
@@ -1027,34 +1028,68 @@ export class ReadingController {
     syncBeforeUnload()
   }
 
-  changeLayout = (mode: LayoutMode, reset = false): void => {
-    const snapshot = this.snapshot
-    const reading = this.getReading()
-    const current = this.computeLayout()
-    const contentSignature = this.computeContentSignature(snapshot)
-    if (!snapshot || !reading || !current || this.measuredSignature !== contentSignature || this.isNavigationBusy()) {
+  private prepareLayoutEdit() {
+    const active = this.editor
+    if (
+      this.offline || this.disposed || !active || !this.snapshot || this.snapshot.writable === false ||
+      this.isNavigationBusy() || this.nodeDragging || this.dragDraft ||
+      ['readonly', 'conflict', 'recovery_required', 'failed'].includes(active.status)
+    ) return
+    if (!active.finishInput()) {
+      this.notify(active.message || '节点标题不能为空，请补填标题后再继续。')
       return
     }
-    const old = current.views.find(view => view.viewId === reading.viewId)
-    if (!reset && (old?.mode ?? 'vertical') === mode) return
-    const active = this.editor
-    if (!this.offline && !active?.finishInput()) return
+    const reading = this.getReading()
+    if (!reading) return
+    const current = this.computeLayout()
+    const old = current?.views.find(v => v.viewId === reading.viewId)
+    const view = active.working.map.views.find(v => v.id === reading.viewId)
+    if (!old || !view) return
+    return { active, view, current: old }
+  }
+
+  organizeLayout = (): void => {
+    const edit = this.prepareLayoutEdit()
+    if (!edit) return
+    const { active, view, current } = edit
+    if (current.nodes.length > 0 && current.nodes.every(n => n.manual) && current.groups.length === view.groups.length) {
+      this.notify('当前视图节点已全部固定，取消固定后可整理')
+      return
+    }
     try {
-      const next = relayoutView(active?.working.map ?? snapshot.map, reading.viewId, mode, this.heights)
-      if (this.offline) {
-        this.offlineLayout = {
-          ...current,
-          views: current.views.map(view => (view.viewId === next.viewId ? next : view)),
-        }
-        this.dragDraft = undefined
-        this.emit()
-      } else {
-        this.clearDragDraft()
-        active?.setLayout(next, old)
-      }
+      const nextLayout = organizeViewLayout(active.working.map, current, view.id, this.heights)
+      active.setLayout(nextLayout, current)
+      this.notify('已整理画布')
     } catch (error) {
       this.notify(String(error))
     }
+  }
+
+  togglePinNode = (nodeId: string): void => {
+    const edit = this.prepareLayoutEdit()
+    if (!edit) return
+    const { active, current } = edit
+    const target = current.nodes.find(n => n.nodeId === nodeId)
+    if (!target) return
+    const nextLayout = {
+      ...current,
+      nodes: current.nodes.map(n => n === target ? { ...n, manual: !n.manual } : n),
+    }
+    active.setLayout(nextLayout, current)
+    this.notify(target.manual ? '已取消固定' : '已固定节点位置')
+  }
+
+  unpinAllInView = (): void => {
+    const edit = this.prepareLayoutEdit()
+    if (!edit) return
+    const { active, current } = edit
+    if (!current.nodes.some(n => n.manual)) return
+    const nextLayout = {
+      ...current,
+      nodes: current.nodes.map(n => n.manual ? { ...n, manual: false } : n),
+    }
+    active.setLayout(nextLayout, current)
+    this.notify('已取消当前视图全部节点固定')
   }
 
   relayoutPartial = (options: PartialRelayoutOptions): void => {

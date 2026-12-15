@@ -29,6 +29,7 @@ export function NoteInspector({
   open = true,
   onTransitionEnd,
   onEnterSubgraph,
+  pinned, canTogglePin, onTogglePin,
   offline, width = 320, onWidth,
 }: {
   editSession?: EditSession
@@ -50,6 +51,9 @@ export function NoteInspector({
   open?: boolean
   onTransitionEnd?: () => void
   onEnterSubgraph?: () => void
+  pinned?: boolean
+  canTogglePin?: boolean
+  onTogglePin?: () => void
   width?: number
   onWidth?: (width: number) => void
   offline?: boolean
@@ -184,7 +188,25 @@ export function NoteInspector({
         onKeyDown={e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); const limit = (readable.current?.parentElement?.clientWidth ?? 360)-32; onWidth?.(Math.max(Math.min(260, limit), Math.min(limit, width+(e.key === 'ArrowLeft' ? 20 : -20)))) } }} />
       <header className="inspector-head">
         <div className="inspector-flag">
-          <span>节点详情</span>
+          <span className="inspector-flag-title">
+            <span>节点详情</span>
+            {!offline && (
+              <button
+                type="button"
+                className={`inspector-pin-btn${pinned ? ' is-pinned' : ''}`}
+                aria-pressed={Boolean(pinned)}
+                aria-label={pinned ? '取消固定节点位置' : '固定节点位置'}
+                title={pinned ? '已固定位置（整理与更新不移动），点击取消固定' : '固定此节点当前位置（整理与更新不移动）'}
+                disabled={!canTogglePin || !onTogglePin}
+                onClick={onTogglePin}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path fill={pinned ? 'currentColor' : 'none'} d="M7 3h10l-1.5 3 .5 5 2 2q1 1 1 3H5q0-2 1-3l2-2 .5-5Z"/>
+                  <path d="M12 16v6"/>
+                </svg>
+              </button>
+            )}
+          </span>
           <div className="inspector-flag-actions">
             {onEnterSubgraph && (
               <button

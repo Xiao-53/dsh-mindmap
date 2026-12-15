@@ -130,10 +130,32 @@ test('migrateLegacyLayout 升级 v1 与历史 columns 模式并完整保留手�
   }
   const upgradedCols = migrateLegacyLayout(legacyColumns, map)
   assert.equal(upgradedCols.changed, true)
-  assert.equal(upgradedCols.layout?.views[0].mode, 'grid')
+  assert.deepEqual(upgradedCols.layout?.views[0], { ...legacyColumns.views[0], mode: 'vertical' })
 
   // 幂等
   assert.equal(migrateLegacyLayout(upgradedCols.layout, map).changed, false)
+})
+
+test('完整历史 grid 布局保留双列坐标、组框和固定状态，读取不触发迁移或重排', () => {
+  const map = sampleMap()
+  const root = map.views[0]
+  root.groups = [
+    { id: 'left', title: '左', number: '1', category: 'blue' },
+    { id: 'right', title: '右', number: '2', category: 'sage' },
+  ]
+  root.occurrences = [{ nodeId: 'a', groupId: 'left' }, { nodeId: 'b', groupId: 'right' }]
+  const layout = fillLayout(map, { schemaVersion: 2, mapId: map.id, views: [] }, {})
+  const view = layout.views[0]
+  view.mode = 'grid'
+  view.nodes[0].manual = true
+  view.nodes[1].x = view.nodes[0].x + 500
+  view.nodes[1].y = view.nodes[0].y
+  view.groups[1].x = view.groups[0].x + 500
+  view.groups[1].y = view.groups[0].y
+  const original = structuredClone(layout)
+  assert.deepEqual(migrateLegacyLayout(layout, map), { layout: original, changed: false, changes: [] })
+  assert.equal(planLegacyMapMigration({ map, layout, notes: {} }, isValidNormalizedPlot).needsMigration, false)
+  assert.deepEqual(fillLayout(map, layout, { 'root/b': 420 }), original)
 })
 
 test('migrateLegacyLibrary 自动展平旧嵌套文件夹并清理孤儿归属与重复排序', () => {

@@ -2,9 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   CARD_WIDTH,
-  DEFAULT_CARD_HEIGHT,
   fillLayout,
   nodeHeight,
+  organizeViewLayout,
   viewBounds,
   relayoutView,
   relayoutViewPartial,
@@ -136,7 +136,7 @@ test('退出 180ms 后切图，进入 320ms，连续导航只提交最新目标�
     (id) => commits.push(id),
   )
   t.mock.timers.tick(179)
-  assert.deepEqual(commits, [])
+  assert.equal(commits.length, 0)
   nav.navigate(
     'b',
     false,
@@ -271,11 +271,11 @@ test('小分组紧凑包裹，历史 columns 无损读取且主动重排归一',
   assert.deepEqual(availableModes(view), ['vertical'])
   assert.equal(relayoutView(map, 'root', 'columns', {}).mode, 'vertical')
   view.groups.push({ id: 'empty', title: '空组', number: '2', category: 'sage' })
-  assert.deepEqual(availableModes(view), ['vertical', 'grid'])
-  assert.equal(relayoutView(map, 'root', 'columns', {}).mode, 'grid')
+  assert.deepEqual(availableModes(view), ['vertical'])
+  assert.equal(relayoutView(map, 'root', 'columns', {}).mode, 'vertical')
 })
 
-test('按组块宽度适配：不按高度压扁、超高顶部对齐、田字型单组清晰且全貌可用、胶囊延续适配加 10%', () => {
+test('按组块宽度适配：不按高度压扁、超高顶部对齐、胶囊延续适配加 10%', () => {
   const map = emptyMap()
   map.nodes = ['n1', 'n2', 'n3', 'n4', 'n5', 'n6'].map(id => ({
     id, title: id, summary: '', category: 'blue', icon: 'book',
@@ -289,7 +289,6 @@ test('按组块宽度适配：不按高度压扁、超高顶部对齐、田字�
     { nodeId: 'n4', groupId: 'g2' }, { nodeId: 'n5', groupId: 'g2' }, { nodeId: 'n6', groupId: 'g2' },
   ]
   const vertical = relayoutView(map, 'root', 'vertical', {})
-  const grid = relayoutView(map, 'root', 'grid', {})
   const viewport = { width: 800, height: 600 }
   const tallViewport = { width: 800, height: 220 }
 
@@ -298,11 +297,6 @@ test('按组块宽度适配：不按高度压扁、超高顶部对齐、田字�
   const fitShortWindow = fitCameraForView(vertical, {}, tallViewport, 'group')
   assert.ok(Math.abs(fitNormal.zoom - fitShortWindow.zoom) < 1e-9, '高度变化不应压扁按组块宽计算的缩放比')
   assert.ok(Math.abs(fitShortWindow.y - (24 - vertical.groups[0].y * fitShortWindow.zoom)) < 1e-9, '超高视图应顶部对齐')
-
-  // 田字型两列：自动首屏（group）按单组块宽保证可读，手动适配（all）按总宽看全貌
-  const gridGroupFit = fitCameraForView(grid, {}, viewport, 'group')
-  const gridAllFit = fitCameraForView(grid, {}, viewport, 'all')
-  assert.ok(gridGroupFit.zoom > gridAllFit.zoom * 1.5, '田字型首屏按单组块宽适配应明显大于全貌总宽缩放')
 
   // 点击关系胶囊采用适配缩放加 10%，且不改变搜索和引用定位默认缩放
   const layout = { schemaVersion: 2 as const, mapId: map.id, views: [vertical] }
@@ -435,7 +429,7 @@ test('增量新增节点围绕已定位邻居就近落位，满载 20 节点环�
   for (let i = 0; i < 9; i++) {
     assert.deepEqual(fillLayout(big, undefined, {}), firstRun)
   }
-  for (const mode of ['vertical', 'grid'] as const) {
+  for (const mode of availableModes(big.views[0])) {
     const view = relayoutView(big, 'root', mode, {})
     for (let i = 0; i < view.nodes.length; i++) {
       for (let j = i + 1; j < view.nodes.length; j++) {
@@ -452,17 +446,17 @@ test('增量新增节点围绕已定位邻居就近落位，满载 20 节点环�
 test('全视图严格对齐离散网格列、填满顶行并统一垂直分组框宽（截图1：斯大林结构）', () => {
   const map = emptyMap()
   map.nodes = [
-    { id: 'struggle', title: '党内权力斗争', summary: '', category: 'amber', icon: 'book' },
-    { id: 'secretary', title: '总书记之路', summary: '', category: 'gold', icon: 'split' },
-    { id: 'nationalities', title: '民族事务人民委员', summary: '', category: 'amber', icon: 'book' },
+    { id: 'struggle', title: '党内权力斗争', summary: '', category: 'gold', icon: 'book' },
+    { id: 'secretary', title: '总书记之路', summary: '', category: 'gold', icon: 'branch' },
+    { id: 'nationalities', title: '民族事务人民委员', summary: '', category: 'gold', icon: 'book' },
     { id: 'five_year', title: '五年计划与工业化', summary: '', category: 'sage', icon: 'grid' },
     { id: 'collectivization', title: '农业集体化', summary: '', category: 'sage', icon: 'grid' },
-    { id: 'purge', title: '大清洗', summary: '', category: 'coral', icon: 'alert' },
-    { id: 'war', title: '卫国战争', summary: '', category: 'coral', icon: 'book' },
+    { id: 'purge', title: '大清洗', summary: '', category: 'terra', icon: 'alert' },
+    { id: 'war', title: '卫国战争', summary: '', category: 'terra', icon: 'book' },
     { id: 'yalta', title: '雅尔塔体系', summary: '', category: 'plum', icon: 'link' },
   ]
   map.views[0].groups = [
-    { id: 'g2', title: '2 掌权与改造', number: '2', category: 'amber' },
+    { id: 'g2', title: '2 掌权与改造', number: '2', category: 'gold' },
     { id: 'g3', title: '3 统治与战争', number: '3', category: 'sage' },
   ]
   map.views[0].occurrences = [
@@ -506,22 +500,22 @@ test('多分组跨段避让内列直穿与线段重合，消除首行空洞与�
   const map = emptyMap()
   map.nodes = [
     { id: 'rev', title: '第二次工业革命', summary: '', category: 'blue', icon: 'spark' },
-    { id: 'imp', title: '帝国主义与殖民扩张', summary: '', category: 'coral', icon: 'grid' },
+    { id: 'imp', title: '帝国主义与殖民扩张', summary: '', category: 'terra', icon: 'grid' },
     { id: 'nat', title: '民族主义', summary: '', category: 'gold', icon: 'idea' },
     { id: 'mil', title: '军国主义与军备竞赛', summary: '', category: 'plum', icon: 'alert' },
     { id: 'bismarck', title: '俾斯麦体系与德国新路线', summary: '', category: 'blue', icon: 'book' },
-    { id: 'alliance', title: '三国同盟', summary: '', category: 'coral', icon: 'link' },
+    { id: 'alliance', title: '三国同盟', summary: '', category: 'terra', icon: 'link' },
     { id: 'entente', title: '三国协约', summary: '', category: 'sage', icon: 'link' },
     { id: 'bosnia', title: '波斯尼亚危机', summary: '', category: 'gold', icon: 'alert' },
     { id: 'morocco', title: '摩洛哥危机', summary: '', category: 'gold', icon: 'book' },
-    { id: 'balkan_war', title: '巴尔干战争', summary: '', category: 'amber', icon: 'split' },
-    { id: 'powder', title: '巴尔干火药桶', summary: '', category: 'coral', icon: 'alert' },
+    { id: 'balkan_war', title: '巴尔干战争', summary: '', category: 'gold', icon: 'branch' },
+    { id: 'powder', title: '巴尔干火药桶', summary: '', category: 'terra', icon: 'alert' },
     { id: 'sarajevo', title: '萨拉热窝事件', summary: '', category: 'plum', icon: 'book' },
-    { id: 'july', title: '七月危机与宣战', summary: '', category: 'plum', icon: 'split' },
+    { id: 'july', title: '七月危机与宣战', summary: '', category: 'plum', icon: 'branch' },
   ]
   map.views[0].groups = [
     { id: 'g1', title: '1 根源与矛盾', number: '1', category: 'blue' },
-    { id: 'g2', title: '2 联盟体系', number: '2', category: 'amber' },
+    { id: 'g2', title: '2 联盟体系', number: '2', category: 'gold' },
     { id: 'g3', title: '3 危机与冲突', number: '3', category: 'gold' },
     { id: 'g4', title: '4 导火索', number: '4', category: 'plum' },
   ]
@@ -593,11 +587,7 @@ test('多分组跨段避让内列直穿与线段重合，消除首行空洞与�
     assert.equal(g.width, 938)
   }
 
-  const gridView = relayoutView(map, 'root', 'grid', {})
-  assert.equal(gridView.groups[0].x, gridView.groups[2].x)
-  assert.equal(gridView.groups[0].width, gridView.groups[2].width)
-  assert.equal(gridView.groups[1].x, gridView.groups[3].x)
-  assert.equal(gridView.groups[1].width, gridView.groups[3].width)
+  assert.deepEqual(relayoutView(map, 'root', 'grid', {}), { ...view, mode: 'vertical' })
 })
 
 function sampleCurvePoints(d: string, steps = 40): { x: number; y: number }[] {
@@ -722,52 +712,78 @@ test('014 SC-001 极端变高卡片（86–260px）实高零重叠与零高度�
   }
 })
 
-test('014 SC-001 2×2 强耦合田字视图左右相邻组向内侧靠拢且穿卡 <= 2', () => {
-  const map = emptyMap()
-  const ids = ['a1', 'a2', 'a3', 'b1', 'b2', 'b3', 'c1', 'c2', 'c3', 'd1', 'd2', 'd3']
-  map.nodes = ids.map((id) => ({ id, title: id, summary: '', category: 'blue', icon: 'book' }))
+function groupedLayoutMap() {
+  const map = singleViewMap(['a', 'b', 'c', 'd'])
   map.views[0].groups = [
-    { id: 'g1', title: '左上', number: '1', category: 'blue' },
-    { id: 'g2', title: '右上', number: '2', category: 'sage' },
-    { id: 'g3', title: '左下', number: '3', category: 'gold' },
-    { id: 'g4', title: '右下', number: '4', category: 'plum' },
+    { id: 'g1', title: '组一', number: '1', category: 'blue' },
+    { id: 'g2', title: '组二', number: '2', category: 'sage' },
   ]
-  map.views[0].occurrences = [
-    { nodeId: 'a1', groupId: 'g1' }, { nodeId: 'a2', groupId: 'g1' }, { nodeId: 'a3', groupId: 'g1' },
-    { nodeId: 'b1', groupId: 'g2' }, { nodeId: 'b2', groupId: 'g2' }, { nodeId: 'b3', groupId: 'g2' },
-    { nodeId: 'c1', groupId: 'g3' }, { nodeId: 'c2', groupId: 'g3' }, { nodeId: 'c3', groupId: 'g3' },
-    { nodeId: 'd1', groupId: 'g4' }, { nodeId: 'd2', groupId: 'g4' }, { nodeId: 'd3', groupId: 'g4' },
-  ]
-  map.relations = [
-    // 左右强耦合连线
-    { id: 'lr1', fromNodeId: 'a1', toNodeId: 'b3', type: 'dependency' },
-    { id: 'lr2', fromNodeId: 'c1', toNodeId: 'd3', type: 'dependency' },
-    // 组内与上下连线
-    { id: 'i1', fromNodeId: 'a2', toNodeId: 'a1', type: 'dependency' },
-    { id: 'i2', fromNodeId: 'b3', toNodeId: 'b2', type: 'dependency' },
-    { id: 'v1', fromNodeId: 'a3', toNodeId: 'c3', type: 'dependency' },
-    { id: 'v2', fromNodeId: 'b1', toNodeId: 'd1', type: 'dependency' },
-  ]
-  map.views[0].relationIds = map.relations.map((r) => r.id)
+  map.views[0].occurrences = map.nodes.map((n, i) => ({ nodeId: n.id, groupId: i < 2 ? 'g1' : 'g2' }))
+  return map
+}
 
-  const grid = relayoutView(map, 'root', 'grid', {})
-  const byId = new Map(grid.nodes.map((n) => [n.nodeId, n]))
-  // 同列分组框对齐且左右间保留标准组距
-  assert.equal(grid.groups[0].x, grid.groups[2].x)
-  assert.equal(grid.groups[0].width, grid.groups[2].width)
-  assert.equal(grid.groups[1].x, grid.groups[3].x)
-  assert.equal(grid.groups[1].width, grid.groups[3].width)
-  assert.ok(grid.groups[1].x >= grid.groups[0].x + grid.groups[0].width + 48)
+test('无固定节点时，历史模式主动整理与 AI 省略视图都按实高纵排，组距 48px', () => {
+  const map = groupedLayoutMap()
+  const heights = { 'root/a': 315, 'root/d': 245 }
+  const current = relayoutView(map, 'root', 'vertical', {})
+  current.mode = 'grid'
+  current.nodes[0].x = -500
+  current.groups[1].y = current.groups[0].y
+  const expected = relayoutView(map, 'root', 'vertical', heights)
+  assert.deepEqual(availableModes(map.views[0]), ['vertical'])
+  assert.equal(expected.mode, 'vertical')
+  for (const mode of ['grid', 'columns'] as const)
+    assert.deepEqual(relayoutView(map, 'root', mode, heights), expected)
+  assert.deepEqual(organizeViewLayout(map, current, 'root', heights), expected)
+  assert.deepEqual(organizeViewLayout(map, undefined, 'root', heights), expected)
+  const rebuilt = fillLayout(map, { schemaVersion: 2, mapId: map.id, views: [] }, heights).views[0]
+  assert.deepEqual(rebuilt, expected)
+  const [first, second] = rebuilt.groups
+  assert.equal(first.x, second.x)
+  assert.equal(second.y - first.y - first.height, 48)
+  assert.ok(first.y + first.height >= rebuilt.nodes[0].y + heights['root/a'])
+  assert.ok(second.y + second.height >= rebuilt.nodes[3].y + heights['root/d'])
+})
 
-  // 左右直连端点向内侧边界列靠拢（左组靠右、右组靠左）
-  const g1MaxX = Math.max(...['a1', 'a2', 'a3'].map((id) => byId.get(id)!.x))
-  const g2MinX = Math.min(...['b1', 'b2', 'b3'].map((id) => byId.get(id)!.x))
-  assert.equal(byId.get('a1')!.x, g1MaxX)
-  assert.equal(byId.get('b3')!.x, g2MinX)
+test('部分固定时，整理和 AI 仅留固定节点的空组框标记均重建组框且不移动固定节点', () => {
+  const map = groupedLayoutMap()
+  const heights = { 'root/a': 310, 'root/c': 255 }
+  const current = relayoutView(map, 'root', 'vertical', {})
+  current.mode = 'grid'
+  const pinned = { ...current.nodes[0], x: -275, y: 170, width: 265, manual: true }
+  current.nodes[0] = { ...pinned }
+  current.nodes[1].x = 2000
+  const organized = organizeViewLayout(map, current, 'root', heights)
+  const marker = { viewId: 'root', mode: 'vertical' as const, nodes: [{ ...pinned }], groups: [] }
+  const rebuilt = fillLayout(map, { schemaVersion: 2, mapId: map.id, views: [marker] }, heights).views[0]
+  assert.deepEqual(rebuilt, organized)
+  assert.equal(rebuilt.mode, 'vertical')
+  assert.deepEqual(rebuilt.nodes.map(n => n.nodeId), ['a', 'b', 'c', 'd'])
+  assert.deepEqual(rebuilt.nodes.filter(n => n.manual), [pinned])
+  assert.notEqual(rebuilt.nodes[1].x, 2000)
+  assert.deepEqual(rebuilt.groups.map(g => g.groupId), ['g1', 'g2'])
+  const [first, second] = rebuilt.groups
+  assert.equal(second.y - first.y - first.height, 48)
+  for (const [i, n] of rebuilt.nodes.entries()) {
+    const box = i < 2 ? first : second
+    assert.ok(box.x <= n.x && box.x + box.width >= n.x + n.width)
+    assert.ok(box.y <= n.y && box.y + box.height >= n.y + nodeHeight(heights, 'root', n.nodeId))
+  }
+})
 
-  const rects = Object.fromEntries(grid.nodes.map((n) => [n.nodeId, { x: n.x, y: n.y, width: n.width, height: DEFAULT_CARD_HEIGHT }]))
-  const piercings = countCurveCardPiercings(rects, map.relations, grid.groups)
-  assert.ok(piercings <= 2, `田字视图穿卡次数 ${piercings} > 2`)
+test('全固定视图缺少组框时按实高补框，保留所有坐标与宽度，兼容 v1 无 mode', () => {
+  const map = groupedLayoutMap()
+  const heights = { 'root/a': 275, 'root/c': 300 }
+  const base = relayoutView(map, 'root', 'vertical', heights)
+  const nodes = base.nodes.map(n => ({ ...n, x: n.x - 80, manual: true }))
+  const marker = { viewId: 'root', nodes: structuredClone(nodes), groups: [] }
+  const organized = organizeViewLayout(map, marker, 'root', heights)
+  assert.equal(organized.mode, 'vertical')
+  assert.deepEqual(organized.nodes, nodes)
+  assert.deepEqual(organized.groups, base.groups.map(g => ({ ...g, x: g.x - 80 })))
+  const rebuilt = fillLayout(map, { schemaVersion: 1, mapId: map.id, views: [marker] }, heights).views[0]
+  assert.deepEqual(rebuilt, { ...marker, nodes, groups: organized.groups })
+  assert.deepEqual(organizeViewLayout(map, organized, 'root', heights), organized)
 })
 
 test('014 SC-002 组内闭环与跨分组长回边确定性收敛，回边端点优先对齐最外侧边界列', () => {
@@ -816,7 +832,7 @@ test('014 SC-002 组内闭环与跨分组长回边确定性收敛，回边端点
   assert.ok(byId.get('b1')!.y <= byId.get('b3')!.y)
 })
 
-test('014 SC-005 邻居拖出分组框后新增同组节点优先落回框内最近空槽且旧位置零漂移', () => {
+test('014 SC-005 历史 grid 部分布局在邻居拖出组框后就近补位，原组框和旧位置零漂移', () => {
   const map = emptyMap()
   map.nodes = [
     { id: 'n1', title: 'N1', summary: '', category: 'blue', icon: 'book' },
@@ -829,13 +845,14 @@ test('014 SC-005 邻居拖出分组框后新增同组节点优先落回框内最
     { nodeId: 'n2', groupId: 'g1' },
     { nodeId: 'n3', groupId: 'g1' },
   ]
-  const base = fillLayout(map, undefined, {})
+  const base = fillLayout(map, { schemaVersion: 2, mapId: map.id, views: [] }, {})
+  base.views[0].mode = 'grid'
   const oldGroup = { ...base.views[0].groups[0] }
   // 将 n3 手动拖出分组框右侧远端，腾出框内第 3 列空槽
   base.views[0].nodes = base.views[0].nodes.map((n) =>
     n.nodeId === 'n3' ? { ...n, x: oldGroup.x + oldGroup.width + 260, y: oldGroup.y + 40, manual: true } : n,
   )
-  const draggedN3 = { ...base.views[0].nodes.find((n) => n.nodeId === 'n3')! }
+  const originalNodes = structuredClone(base.views[0].nodes)
 
   // 新增同组节点 n4 并仅与已脱框的 n3 相连
   map.nodes.push({ id: 'n4', title: 'N4', summary: '', category: 'sage', icon: 'spark' })
@@ -845,8 +862,9 @@ test('014 SC-005 邻居拖出分组框后新增同组节点优先落回框内最
 
   const next = fillLayout(map, base, {})
   const view = next.views[0]
+  assert.equal(view.mode, 'grid')
   assert.deepEqual(view.groups[0], oldGroup)
-  assert.deepEqual(view.nodes.find((n) => n.nodeId === 'n3'), draggedN3)
+  assert.deepEqual(view.nodes.filter(n => n.nodeId !== 'n4'), originalNodes)
   const placedN4 = view.nodes.find((n) => n.nodeId === 'n4')!
   assert.ok(
     placedN4.x >= oldGroup.x &&
@@ -911,6 +929,7 @@ test('014 SC-005 relayoutViewPartial 局部整理保留锁定节点与他组零�
 
   // 3) scope: { groupId: 'g1' } 保持 g2 节点与全部组框零位移
   const g1Only = relayoutViewPartial(map, current, {}, { scope: { groupId: 'g1' } })
+  assert.deepEqual(g1Only.nodes.find(n => n.nodeId === 'a1'), pinnedA1)
   for (const id of ['b1', 'b2', 'b3']) {
     assert.deepEqual(g1Only.nodes.find((n) => n.nodeId === id), current.nodes.find((n) => n.nodeId === id))
   }
@@ -927,6 +946,7 @@ test('014 SC-005 relayoutViewPartial 局部整理保留锁定节点与他组零�
 
   // 4) refitTargetGroup: true 仅紧凑重算目标组框，保持他组零位移
   const g1Refit = relayoutViewPartial(map, current, {}, { scope: { groupId: 'g1' }, refitTargetGroup: true })
+  assert.deepEqual(g1Refit.nodes.find(n => n.nodeId === 'a1'), pinnedA1)
   assert.deepEqual(g1Refit.groups[1], current.groups[1])
   for (const id of ['b1', 'b2', 'b3']) {
     assert.deepEqual(g1Refit.nodes.find((n) => n.nodeId === id), current.nodes.find((n) => n.nodeId === id))
@@ -962,7 +982,7 @@ test('014 SC-006/SC-007 20 节点满载重排瞬时完成且 10 次结果 100% �
   big.views[0].relationIds = big.relations.map((r) => r.id)
   const heights = Object.fromEntries(big.nodes.map((n, i) => [`root/${n.id}`, 90 + (i % 4) * 45]))
 
-  for (const mode of ['vertical', 'grid'] as const) {
+  for (const mode of availableModes(big.views[0])) {
     const started = performance.now()
     const baseline = relayoutView(big, 'root', mode, heights)
     const elapsed = performance.now() - started

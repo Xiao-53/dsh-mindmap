@@ -176,6 +176,7 @@
 
   /* 详情面板、Markdown 编辑器与图表控件 */
   --atlas-inspector-flag: #817467;
+  --atlas-inspector-pin: #426f86;
   --atlas-drill-bg: #faf3ea;
   --atlas-drill-border: #e5d8c8;
   --atlas-drill-text: #8f5c41;
@@ -1180,6 +1181,7 @@
   color: var(--atlas-inspector-flag);
 }
 
+.dsh-atlas .inspector-flag-title,
 .dsh-atlas .inspector-flag-actions {
   display: inline-flex;
   align-items: center;
@@ -1201,9 +1203,36 @@
   border-radius: 5px;
 }
 
-.dsh-atlas .inspector.inspector-inline .inspector-flag button:hover {
+.dsh-atlas .inspector.inspector-inline .inspector-flag button:hover:where(:enabled) {
   background: var(--atlas-hover-soft);
   color: var(--atlas-text);
+}
+
+.dsh-atlas .inspector.inspector-inline .inspector-flag .inspector-pin-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  font-size: 0;
+  color: var(--atlas-inspector-flag);
+  background: transparent;
+  transition: background 0.15s, color 0.15s;
+}
+
+.dsh-atlas .inspector.inspector-inline .inspector-flag .inspector-pin-btn.is-pinned {
+  color: var(--atlas-inspector-pin);
+  background: var(--atlas-accent-soft);
+}
+
+.dsh-atlas .inspector.inspector-inline .inspector-flag .inspector-pin-btn:hover:enabled {
+  color: var(--atlas-inspector-pin);
+  background: var(--atlas-hover-soft);
+}
+
+.dsh-atlas .inspector.inspector-inline .inspector-flag .inspector-pin-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .dsh-atlas .inspector.inspector-inline .inspector-flag .inspector-drill-btn {

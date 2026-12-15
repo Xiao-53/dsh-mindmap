@@ -173,6 +173,7 @@
 
   /* 详情面板、Markdown 编辑器与图表控件 */
   --atlas-inspector-flag: #cfa485;
+  --atlas-inspector-pin: #92c3df;
   --atlas-drill-bg: #2f2620;
   --atlas-drill-border: #4a3a2f;
   --atlas-drill-text: #dca386;
