@@ -1,7 +1,7 @@
-/* 暗色模式：通过语义 CSS Token 重赋值统一驱动 UI、7 类数据图、通用 dsh-svg 与离线 HTML。 */
+/* 暗色模式：对齐 DSH 0.3.x 中性石墨暗色体系，通过语义 CSS Token 重赋值统一驱动 UI、7 类数据图、通用 dsh-svg 与离线 HTML。 */
 
 .dsh-atlas-shell[data-atlas-theme="dark"] {
-  --atlas-shell-bg: #181715;
+  --atlas-shell-bg: #151517;
   color-scheme: dark;
 }
 
@@ -9,252 +9,259 @@
   color-scheme: dark;
 
   /* ==================== 公开视觉与图表语义变量（暗色） ==================== */
-  --atlas-ink: #e4ddd1;
-  --atlas-muted: #a79e90;
-  --atlas-subtle: #7c7265;
-  --atlas-surface: #22201c;
-  --atlas-surface-alt: #2b2823;
-  --atlas-border: #38332c;
-  --atlas-grid: #34302a;
-  --atlas-band: rgba(235, 230, 220, 0.05);
-  --atlas-accent: #7eb0d4;
-  --atlas-accent-soft: #23313b;
-  --atlas-ok: #7eb592;
-  --atlas-warn: #d7b06d;
-  --atlas-danger: #df9172;
-  --atlas-series-1: #7eb0d4;
-  --atlas-series-2: #df9172;
-  --atlas-series-3: #7eb592;
-  --atlas-series-4: #b996c2;
-  --atlas-series-5: #d7b06d;
-  --atlas-series-6: #8bb2be;
+  --atlas-ink: #e8ecf2;
+  --atlas-muted: #98a1b0;
+  --atlas-subtle: #6d7686;
+  --atlas-surface: #16181d;
+  --atlas-surface-alt: #20232b;
+  --atlas-border: #2c313d;
+  --atlas-grid: #272b35;
+  --atlas-band: rgba(255, 255, 255, 0.035);
+  --atlas-accent: #79b0df;
+  --atlas-accent-soft: #203142;
+  --atlas-ok: #7ac49c;
+  --atlas-warn: #e0ba72;
+  --atlas-danger: #e58c80;
+  --atlas-series-1: #79b3e0;
+  --atlas-series-2: #e3927b;
+  --atlas-series-3: #7ac49c;
+  --atlas-series-4: #bc9cd9;
+  --atlas-series-5: #e0ba72;
+  --atlas-series-6: #79c2c8;
 
   /* ==================== 基础界面语义 Token（暗色） ==================== */
-  --paper: #181715;
-  --canvas: #1c1a17;
-  --surface: #25231f;
-  --ink: #ebe6dc;
-  --muted: #9c9487;
-  --line: #36322c;
-  --shadow: 0 16px 44px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.28);
+  --paper: #151517;
+  --canvas: #18191d;
+  --surface: #1d1f25;
+  --ink: #edf0f5;
+  --muted: #969fae;
+  --line: rgba(255, 255, 255, 0.085);
+  --shadow: 0 18px 48px rgba(0, 0, 0, 0.48), 0 2px 10px rgba(0, 0, 0, 0.28);
 
-  /* 表面层 */
-  --atlas-canvas-bg: #1c1a17;
-  --atlas-canvas-dot-bg: #1c1a17;
-  --atlas-canvas-dot: #38342d;
-  --atlas-header-bg: rgba(34, 31, 27, 0.9);
-  --atlas-card-bg: rgba(38, 35, 31, 0.96);
-  --atlas-panel-bg: #25231f;
-  --atlas-popover-bg: #292622;
-  --atlas-control-bg: #2b2823;
-  --atlas-group-bg: rgba(38, 35, 31, 0.5);
-  --atlas-legend-bg: rgba(28, 26, 23, 0.86);
-  --atlas-overlay-bg: rgba(12, 11, 10, 0.56);
-  --atlas-dialog-backdrop: rgba(10, 12, 16, 0.56);
-  --atlas-tools-bg: #272420;
+  /* 表面层：壳层 #151517 -> 画布 #18191d -> 面板 #1d1f25 -> 卡片 #22252c -> 浮层 #262932 */
+  --atlas-canvas-bg: #18191d;
+  --atlas-canvas-dot-bg: #18191d;
+  --atlas-canvas-dot: #2c303a;
+  --atlas-header-bg: rgba(24, 25, 29, 0.88);
+  --atlas-card-bg: rgba(34, 37, 44, 0.96);
+  --atlas-panel-bg: #1d1f25;
+  --atlas-popover-bg: #262932;
+  --atlas-control-bg: #23262e;
+  --atlas-group-bg: rgba(255, 255, 255, 0.024);
+  --atlas-legend-bg: rgba(24, 25, 29, 0.84);
+  --atlas-overlay-bg: rgba(10, 11, 14, 0.62);
+  --atlas-dialog-backdrop: rgba(10, 11, 14, 0.62);
+  --atlas-tools-bg: rgba(34, 37, 44, 0.92);
 
-  /* 文字与交互色 */
-  --atlas-text: #ebe6dc;
-  --atlas-text-strong: #efeae0;
-  --atlas-text-heading: #efeae0;
-  --atlas-text-body: #cfc8bb;
-  --atlas-text-secondary: #dfd7ca;
-  --atlas-text-muted: #a89f91;
-  --atlas-text-desc: #a2998b;
-  --atlas-text-faint: #948b7e;
-  --atlas-text-placeholder: #7e766a;
-  --atlas-link: #dca481;
-  --atlas-focus-ring: #b48b6f;
-  --atlas-node-focus-ring: #b48b6f;
-  --atlas-focus-ring-soft: #789ca6;
+  /* 文字与交互色：中性冷白与清晰灰阶，去除偏黄浑浊感 */
+  --atlas-text: #edf0f5;
+  --atlas-text-strong: #f2f4f8;
+  --atlas-text-heading: #f2f4f8;
+  --atlas-text-body: #d1d6e0;
+  --atlas-text-secondary: #dce1e9;
+  --atlas-text-muted: #98a1b0;
+  --atlas-text-desc: #99a2b2;
+  --atlas-text-faint: #7c8594;
+  --atlas-text-placeholder: #646d7c;
+  --atlas-link: #86bbe8;
+  --atlas-focus-ring: rgba(121, 176, 223, 0.55);
+  --atlas-node-focus-ring: rgba(121, 176, 223, 0.65);
+  --atlas-focus-ring-soft: rgba(121, 176, 223, 0.45);
 
   /* 边框、悬浮与滚动条 */
-  --atlas-pane-border: #322e28;
-  --atlas-header-border: #34302a;
-  --atlas-border-soft: #38332c;
-  --atlas-border-control: #423c34;
-  --atlas-border-popover: #423c34;
-  --atlas-border-hover: #5c5246;
-  --atlas-group-border: rgba(180, 155, 125, 0.2);
-  --atlas-hover-bg: #36322b;
-  --atlas-hover-soft: #34302a;
-  --atlas-hover-menu: #36312a;
-  --atlas-hover-text: #e0aa8b;
-  --atlas-field-hover: #2e2b25;
-  --atlas-field-focus-line: #7e9ca0;
-  --atlas-prose-focus-border: #688286;
-  --atlas-scrollbar: #4a443b;
-  --atlas-resize-hover: rgba(126, 169, 194, 0.33);
+  --atlas-pane-border: rgba(255, 255, 255, 0.08);
+  --atlas-header-border: rgba(255, 255, 255, 0.075);
+  --atlas-border-soft: rgba(255, 255, 255, 0.075);
+  --atlas-border-control: rgba(255, 255, 255, 0.11);
+  --atlas-border-popover: rgba(255, 255, 255, 0.13);
+  --atlas-border-hover: rgba(255, 255, 255, 0.22);
+  --atlas-group-border: rgba(255, 255, 255, 0.085);
+  --atlas-hover-bg: #2d313c;
+  --atlas-hover-soft: rgba(255, 255, 255, 0.07);
+  --atlas-hover-menu: rgba(255, 255, 255, 0.08);
+  --atlas-hover-text: #f2f4f8;
+  --atlas-field-hover: rgba(255, 255, 255, 0.04);
+  --atlas-field-focus-line: #79b0df;
+  --atlas-prose-focus-border: rgba(121, 176, 223, 0.45);
+  --atlas-scrollbar: rgba(255, 255, 255, 0.18);
+  --atlas-resize-hover: rgba(121, 176, 223, 0.35);
 
   /* 导航与状态徽章 */
-  --atlas-crumb-text: #998f81;
-  --atlas-crumb-hover: #d99b7a;
-  --atlas-crumb-active-bg: #342b24;
-  --atlas-crumb-active-text: #e3b598;
-  --atlas-chev: #686055;
-  --atlas-host-btn: #a89c8c;
-  --atlas-host-btn-hover-text: #ebe6dc;
-  --atlas-pill-bg: #2c2621;
-  --atlas-pill-border: #473c33;
-  --atlas-pill-text: #d9a88a;
-  --atlas-status-bg: #2c261c;
-  --atlas-status-border: #453b2a;
-  --atlas-status-text: #d8b987;
-  --atlas-notice-bg: #3a3630;
-  --atlas-notice-text: #f3efe7;
-  --atlas-notice-border: #4d473f;
-  --atlas-notice-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
-  --atlas-save-saved: #7eb392;
-  --atlas-save-saving: #83afc4;
-  --atlas-save-unsaved: #d6a75c;
-  --atlas-save-error: #db8470;
-  --atlas-save-action-bg: #36322b;
-  --atlas-save-action-hover: #423d35;
-  --atlas-save-action-text: #e0d6c8;
-  --atlas-danger-text: #df877c;
-  --atlas-error-inline: #e08e7d;
+  --atlas-crumb-text: #8b94a4;
+  --atlas-crumb-hover: #c9ddf0;
+  --atlas-crumb-active-bg: #212e3c;
+  --atlas-crumb-active-text: #9cc9ee;
+  --atlas-chev: #5c6472;
+  --atlas-host-btn: #949dad;
+  --atlas-host-btn-hover-text: #edf0f5;
+  --atlas-pill-bg: #1f2d3b;
+  --atlas-pill-border: #314a62;
+  --atlas-pill-text: #95c4eb;
+  --atlas-status-bg: #26221a;
+  --atlas-status-border: #443a26;
+  --atlas-status-text: #e2c485;
+  --atlas-notice-bg: #2a2e38;
+  --atlas-notice-text: #f0f2f7;
+  --atlas-notice-border: rgba(255, 255, 255, 0.12);
+  --atlas-notice-shadow: 0 10px 28px rgba(0, 0, 0, 0.46);
+  --atlas-save-saved: #7ac49c;
+  --atlas-save-saving: #79b3e0;
+  --atlas-save-unsaved: #e0ba72;
+  --atlas-save-error: #e58c80;
+  --atlas-save-action-bg: #2c303b;
+  --atlas-save-action-hover: #363b49;
+  --atlas-save-action-text: #e4e8f0;
+  --atlas-danger-text: #eb9388;
+  --atlas-error-inline: #eb9388;
 
-  /* 阴影 */
-  --atlas-shadow-node: 0 8px 25px rgba(0, 0, 0, 0.36), 0 2px 5px rgba(0, 0, 0, 0.24);
-  --atlas-shadow-node-hover: 0 12px 27px rgba(0, 0, 0, 0.45);
-  --atlas-shadow-node-selected: 0 15px 34px rgba(0, 0, 0, 0.48);
-  --atlas-shadow-node-drag: 0 4px 12px rgba(0, 0, 0, 0.42);
-  --atlas-shadow-inspector: 0 20px 65px rgba(0, 0, 0, 0.55), 0 2px 5px rgba(0, 0, 0, 0.3);
-  --atlas-shadow-popover: 0 6px 24px rgba(0, 0, 0, 0.45);
-  --atlas-shadow-menu: 0 13px 30px rgba(0, 0, 0, 0.45);
-  --atlas-shadow-modal: 0 30px 90px rgba(0, 0, 0, 0.65);
-  --atlas-shadow-dialog: 0 12px 40px rgba(0, 0, 0, 0.55);
-  --atlas-shadow-tools: 0 6px 18px rgba(0, 0, 0, 0.38);
-  --atlas-shadow-pill: 0 1px 4px rgba(0, 0, 0, 0.35);
-  --atlas-shadow-group-inset: 0 1px 3px rgba(0, 0, 0, 0.25) inset;
-  --atlas-shadow-tooltip: 0 8px 22px rgba(0, 0, 0, 0.48);
+  /* 阴影（附极细顶部高光线增强暗色层次） */
+  --atlas-shadow-node: 0 8px 24px rgba(0, 0, 0, 0.34), 0 1px 3px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --atlas-shadow-node-hover: 0 14px 32px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --atlas-shadow-node-selected: 0 16px 36px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --atlas-shadow-node-drag: 0 10px 24px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --atlas-shadow-inspector: 0 24px 64px rgba(0, 0, 0, 0.58), 0 4px 12px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --atlas-shadow-popover: 0 10px 30px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --atlas-shadow-menu: 0 14px 34px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --atlas-shadow-modal: 0 32px 92px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --atlas-shadow-dialog: 0 16px 46px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --atlas-shadow-tools: 0 8px 24px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --atlas-shadow-pill: 0 2px 8px rgba(0, 0, 0, 0.36);
+  --atlas-shadow-group-inset: inset 0 1px 0 rgba(255, 255, 255, 0.035);
+  --atlas-shadow-tooltip: 0 10px 26px rgba(0, 0, 0, 0.52);
 
-  /* 节点类别色 */
-  --cat-terra-border: #5a3d30;
-  --cat-terra-color: #db9372;
-  --cat-terra-wash: #372821;
-  --cat-sage-border: #384e3d;
-  --cat-sage-color: #85b08f;
-  --cat-sage-wash: #253228;
-  --cat-blue-border: #374b57;
-  --cat-blue-color: #7ea9c2;
-  --cat-blue-wash: #232f36;
-  --cat-plum-border: #4d3e50;
-  --cat-plum-color: #b796bd;
-  --cat-plum-wash: #302632;
-  --cat-gold-border: #53462f;
-  --cat-gold-color: #cfa96a;
-  --cat-gold-wash: #332b1f;
+  /* 节点类别色（通透低饱和光晕，悬停与选中边界自然不发脏） */
+  --cat-terra-border: rgba(227, 150, 126, 0.32);
+  --cat-terra-color: #e3967e;
+  --cat-terra-wash: rgba(227, 150, 126, 0.15);
+  --cat-sage-border: rgba(126, 196, 158, 0.3);
+  --cat-sage-color: #7ec49e;
+  --cat-sage-wash: rgba(126, 196, 158, 0.14);
+  --cat-blue-border: rgba(125, 180, 224, 0.32);
+  --cat-blue-color: #7db4e0;
+  --cat-blue-wash: rgba(125, 180, 224, 0.15);
+  --cat-plum-border: rgba(191, 160, 219, 0.32);
+  --cat-plum-color: #bfa0db;
+  --cat-plum-wash: rgba(191, 160, 219, 0.15);
+  --cat-gold-border: rgba(222, 185, 115, 0.32);
+  --cat-gold-color: #deb973;
+  --cat-gold-wash: rgba(222, 185, 115, 0.15);
 
-  /* 连线、焦点高亮与端口（输入雾霾蓝实心圆，输出灰豆沙空心圆） */
-  --edge-primary: #7fa187;
-  --edge-secondary: #b89877;
-  --atlas-edge-focus-in: #9ab6ca;
-  --atlas-edge-focus-out: #9ac4a3;
-  --atlas-edge-focus-supplement: #d3ad86;
-  --atlas-legend-primary: #7fa187;
-  --atlas-legend-secondary: #b89877;
-  --port-in: #8699aa;
-  --port-out: #b38c97;
-  --port-out-fill: #26231f;
+  /* 连线、焦点高亮与端口（保持输入雾霾蓝实心圆、输出灰豆沙空心圆） */
+  --edge-primary: #72a88b;
+  --edge-secondary: #b89d7a;
+  --atlas-edge-focus-in: #84bce6;
+  --atlas-edge-focus-out: #7fd1a6;
+  --atlas-edge-focus-supplement: #e2b979;
+  --atlas-legend-primary: #72a88b;
+  --atlas-legend-secondary: #b89d7a;
+  --port-in: #7fa7c7;
+  --port-out: #c48e9b;
+  --port-out-fill: #22252c;
 
   /* 节点角标、连线胶囊与分组标题 */
-  --atlas-group-title: #b5aa99;
-  --atlas-edge-pill-bg: rgba(37, 35, 31, 0.96);
-  --atlas-edge-pill-border: #443e35;
-  --atlas-edge-pill-text: #cfc4b3;
-  --atlas-hint-bg: #2e312d;
-  --atlas-hint-border: #404743;
-  --atlas-hint-text: #98a59d;
-  --atlas-hint-hover: #d9a88a;
-  --atlas-hint-sub-bg: #23333d;
-  --atlas-hint-sub-border: #385364;
-  --atlas-hint-sub-text: #84b7d2;
+  --atlas-group-title: #a5aebc;
+  --atlas-edge-pill-bg: rgba(28, 31, 38, 0.94);
+  --atlas-edge-pill-border: rgba(255, 255, 255, 0.13);
+  --atlas-edge-pill-text: #d4dae4;
+  --atlas-hint-bg: #272b34;
+  --atlas-hint-border: #383e4b;
+  --atlas-hint-text: #8f99aa;
+  --atlas-hint-hover: #9bc9ee;
+  --atlas-hint-sub-bg: #1f3040;
+  --atlas-hint-sub-border: #34526d;
+  --atlas-hint-sub-text: #8ec0e8;
 
   /* 详情面板、Markdown 编辑器与图表控件 */
-  --atlas-inspector-flag: #cfa485;
-  --atlas-inspector-pin: #92c3df;
-  --atlas-drill-bg: #2f2620;
-  --atlas-drill-border: #4a3a2f;
-  --atlas-drill-text: #dca386;
-  --atlas-drill-hover-bg: #3b2f27;
-  --atlas-drill-hover-border: #644c3c;
-  --atlas-drill-hover-text: #ebb79c;
-  --atlas-note-heading: #8cb4c2;
-  --atlas-note-marker: #8f8679;
-  --atlas-note-quote-border: #4b443b;
-  --atlas-note-tex: #82b3bf;
-  --atlas-note-delimiter: #be92c9;
-  --atlas-note-drop: #79aeb8;
-  --atlas-note-tool: #a89e8f;
-  --atlas-plot-ctrl-bg: #2e2b26;
-  --atlas-plot-ctrl-text: #c7bdb0;
-  --atlas-plot-tooltip-bg: rgba(37, 35, 31, 0.96);
-  --atlas-plot-tooltip-border: #464037;
-  --atlas-plot-tooltip-title: #d6ccbd;
-  --atlas-plot-legend: #c5bcad;
-  --atlas-cm-selection: rgba(126, 169, 194, 0.3);
+  --atlas-inspector-flag: #8d96a6;
+  --atlas-inspector-pin: #94c5ec;
+  --atlas-drill-bg: #1f3040;
+  --atlas-drill-border: #34526d;
+  --atlas-drill-text: #92c2ea;
+  --atlas-drill-hover-bg: #263c50;
+  --atlas-drill-hover-border: #476f92;
+  --atlas-drill-hover-text: #b9dcfa;
+  --atlas-note-heading: #8ec0e4;
+  --atlas-note-marker: #6e7787;
+  --atlas-note-quote-border: #394050;
+  --atlas-note-tex: #7dc7c4;
+  --atlas-note-delimiter: #c1a0dc;
+  --atlas-note-drop: #79b3e0;
+  --atlas-note-tool: #949dad;
+  --atlas-plot-ctrl-bg: #252932;
+  --atlas-plot-ctrl-text: #c5ccd8;
+  --atlas-plot-tooltip-bg: rgba(24, 26, 32, 0.96);
+  --atlas-plot-tooltip-border: rgba(255, 255, 255, 0.12);
+  --atlas-plot-tooltip-title: #e8ecf2;
+  --atlas-plot-legend: #b8c0ce;
+  --atlas-cm-selection: rgba(121, 176, 223, 0.28);
 
   /* 邻接关系胶囊 */
-  --atlas-neighbor-divider: #3d3a34;
-  --atlas-neighbor-stack-bar: #3b3730;
-  --atlas-neighbor-toggle-bg: #302d27;
-  --atlas-neighbor-toggle-border: #464139;
-  --atlas-neighbor-toggle-text: #b4b0a6;
-  --atlas-neighbor-toggle-active-bg: #354139;
-  --atlas-neighbor-toggle-active-border: #536457;
-  --atlas-neighbor-toggle-active-text: #d1dfd3;
-  --atlas-neighbor-heading: #b4b9af;
-  --atlas-neighbor-bg: #303b34;
-  --atlas-neighbor-border: #536457;
-  --atlas-neighbor-text: #d1dfd3;
-  --atlas-neighbor-hover-bg: #3d4b40;
-  --atlas-neighbor-hover-border: #667c6b;
-  --atlas-neighbor-stack-ring: #25231f;
-  --atlas-neighbor-stack-shadow: rgba(0, 0, 0, 0.35);
-  --atlas-neighbor-surface-shadow: 0 12px 28px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.3);
+  --atlas-neighbor-divider: rgba(255, 255, 255, 0.08);
+  --atlas-neighbor-stack-bar: rgba(255, 255, 255, 0.12);
+  --atlas-neighbor-toggle-bg: #252932;
+  --atlas-neighbor-toggle-border: rgba(255, 255, 255, 0.11);
+  --atlas-neighbor-toggle-text: #a4adb9;
+  --atlas-neighbor-toggle-active-bg: #233343;
+  --atlas-neighbor-toggle-active-border: #3b5b78;
+  --atlas-neighbor-toggle-active-text: #b4d7f4;
+  --atlas-neighbor-heading: #96a0b0;
+  --atlas-neighbor-bg: #252932;
+  --atlas-neighbor-border: rgba(255, 255, 255, 0.11);
+  --atlas-neighbor-text: #d7dde7;
+  --atlas-neighbor-hover-bg: #2d3340;
+  --atlas-neighbor-hover-border: rgba(121, 176, 223, 0.38);
+  --atlas-neighbor-stack-ring: #1d1f25;
+  --atlas-neighbor-stack-shadow: rgba(0, 0, 0, 0.38);
+  --atlas-neighbor-surface-shadow: 0 14px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.3);
 
   /* 目录页语义 Token */
-  --atlas-lib-bg: #1a1916;
-  --atlas-lib-header-bg: #22201c;
-  --atlas-lib-header-border: #34302a;
-  --atlas-lib-brand: #85a6b3;
-  --atlas-lib-title: #ebe6dc;
-  --atlas-lib-accent: #85a6b3;
-  --atlas-lib-accent-strong: #8bb3c4;
-  --atlas-lib-search-border: #3a352e;
-  --atlas-lib-search-focus: #7697a4;
-  --atlas-lib-row-text: #dfd8cc;
-  --atlas-lib-row-hover-bg: #282b2c;
-  --atlas-lib-row-hover-border: #384145;
-  --atlas-lib-line-hover: #272622;
-  --atlas-lib-selected-bg: #242d30;
-  --atlas-lib-selected-row-bg: #28363c;
-  --atlas-lib-selected-row-border: #496672;
-  --atlas-lib-batch-bg: #242726;
-  --atlas-lib-drop-bg: #233037;
-  --atlas-lib-drop-outline: #6b8ea0;
-  --atlas-lib-drop-line: #e09b3e;
-  --atlas-lib-drop-glow: rgba(224, 155, 62, 0.25);
-  --atlas-lib-glyph: #a39191;
-  --atlas-lib-tree-guide: #35312b;
-  --atlas-lib-form-border: #383d3d;
-  --atlas-lib-input-border: #423c34;
-  --atlas-lib-notice: #8eb0b8;
-  --atlas-lib-diag: #c9987e;
-  --atlas-lib-trash-hover-bg: #302d27;
-  --atlas-lib-trash-hover-text: #cfc7ba;
-  --atlas-lib-checkbox-bg: #22201c;
-  --atlas-lib-checkbox-border: #524f47;
-  --atlas-lib-checkbox-checked-border: #789ca6;
-  --atlas-lib-checkbox-focus: #789ca6;
-  --atlas-lib-checkbox-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m2.5 6 2.2 2.2 4.8-4.8' fill='none' stroke='%2398c1cc' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  --atlas-lib-checkbox-indet: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 6h6' stroke='%2398c1cc' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
+  --atlas-lib-bg: #16171b;
+  --atlas-lib-header-bg: #1b1c21;
+  --atlas-lib-header-border: rgba(255, 255, 255, 0.075);
+  --atlas-lib-brand: #82b6e0;
+  --atlas-lib-title: #edf0f5;
+  --atlas-lib-accent: #82b6e0;
+  --atlas-lib-accent-strong: #9ac8ec;
+  --atlas-lib-search-border: rgba(255, 255, 255, 0.1);
+  --atlas-lib-search-focus: rgba(121, 176, 223, 0.55);
+  --atlas-lib-row-text: #dfe4ec;
+  --atlas-lib-row-hover-bg: #20232b;
+  --atlas-lib-row-hover-border: #2e3340;
+  --atlas-lib-line-hover: #1d2027;
+  --atlas-lib-selected-bg: #1b2530;
+  --atlas-lib-selected-row-bg: #203040;
+  --atlas-lib-selected-row-border: #385874;
+  --atlas-lib-batch-bg: #1e2129;
+  --atlas-lib-drop-bg: #1e2e3d;
+  --atlas-lib-drop-outline: #79b0df;
+  --atlas-lib-drop-line: #e0a854;
+  --atlas-lib-drop-glow: rgba(224, 168, 84, 0.25);
+  --atlas-lib-glyph: #9fa8b7;
+  --atlas-lib-tree-guide: rgba(255, 255, 255, 0.08);
+  --atlas-lib-form-border: rgba(255, 255, 255, 0.11);
+  --atlas-lib-input-border: rgba(255, 255, 255, 0.13);
+  --atlas-lib-notice: #8fbdd8;
+  --atlas-lib-diag: #e0a38b;
+  --atlas-lib-trash-hover-bg: rgba(255, 255, 255, 0.07);
+  --atlas-lib-trash-hover-text: #e5e9f0;
+  --atlas-lib-checkbox-bg: #1b1d23;
+  --atlas-lib-checkbox-border: rgba(255, 255, 255, 0.24);
+  --atlas-lib-checkbox-checked-border: #79b0df;
+  --atlas-lib-checkbox-focus: rgba(121, 176, 223, 0.55);
+  --atlas-lib-checkbox-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m2.5 6 2.2 2.2 4.8-4.8' fill='none' stroke='%2393c5ee' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --atlas-lib-checkbox-indet: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 6h6' stroke='%2393c5ee' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+
+/* 暗色浮层与顶栏磨砂透光 */
+.dsh-atlas[data-atlas-theme="dark"] .map-header,
+.dsh-atlas[data-atlas-theme="dark"] .canvas-tools {
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
 }
 
 /* 极少数浏览器原生控件的暗色配色方案声明 */
 .dsh-atlas[data-atlas-theme="dark"] select option {
-  background: var(--atlas-panel-bg);
+  background: var(--atlas-popover-bg);
   color: var(--atlas-text);
 }
 

@@ -89,7 +89,7 @@ export function useAtlasTheme(offline = false, hostTheme?: AtlasTheme): AtlasThe
   useEffect(() => {
     if (!offline || typeof document === 'undefined') return
     document.documentElement.style.colorScheme = theme
-    document.documentElement.style.background = theme === 'dark' ? '#181715' : '#f6f2e9'
+    document.documentElement.style.background = theme === 'dark' ? '#151517' : '#f6f2e9'
   }, [offline, theme])
   return {
     theme,
