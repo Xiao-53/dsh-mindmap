@@ -136,7 +136,7 @@ export const ATLAS_TOOLS: readonly AtlasToolDef[] = [
   {
     name: 'atlas_cleanup_create',
     schema: cleanupCreateSchema,
-    description: '用户要求清理时，清理 atlas_list.incompleteCreates 中的指定记录并作废原创建请求。拒绝完整地图、未知内容、活动事务与 .drafts/ 目录。',
+    description: '仅在用户明确要求清理指定记录时，清理 atlas_list.incompleteCreates 并作废原创建请求（禁止为重试创建自行清理）。拒绝完整地图、未知内容、活动事务与 .drafts/ 目录。',
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   },
 ] as const
@@ -153,7 +153,6 @@ export interface AtlasToolEnv {
   transactionPort(mapId: string): TransactionPort
   releaseFailedCreate(mapId: string, operationId: string, request: string, code: string): Promise<boolean>
   cleanupCreate(mapId: string, operationId: string): Promise<unknown>
-  requestApproval?(reason: string, toolName: AtlasToolName): Promise<boolean>
 }
 
 interface PreviewEntry {
@@ -162,7 +161,6 @@ interface PreviewEntry {
   fingerprint: string
   request: string
   removals: string[]
-  approved: boolean
   createdAt: number
 }
 
@@ -250,12 +248,11 @@ export class AtlasToolEngine {
     while (this.previews.size >= MAX_PREVIEWS) this.previews.delete(this.previews.keys().next().value!)
   }
 
-  private createPreviewToken(entry: Omit<PreviewEntry, 'approved' | 'createdAt'>): string {
+  private createPreviewToken(entry: Omit<PreviewEntry, 'createdAt'>): string {
     this.prunePreviews()
     const token = randomUUID()
     this.previews.set(token, {
       ...entry,
-      approved: false,
       createdAt: Date.now(),
     })
     return token
@@ -306,14 +303,6 @@ export class AtlasToolEngine {
       const args = cleanupCreateSchema.parse(raw)
       if (env.readOnly) throw new AtlasError('permission_denied', '只读会话不能清理创建记录')
       await env.assertWritableWorkspace?.()
-      if (env.requestApproval) {
-        const approved = await env.requestApproval(
-          `清理未完成创建 ${args.mapId}，作废原请求 ${args.operationId}；不会删除完整地图。`,
-          name,
-        )
-        if (!approved) throw new AtlasError('approval_required', '清理未获宿主授权')
-        await env.assertWritableWorkspace?.()
-      }
       return env.cleanupCreate(args.mapId, args.operationId)
     }
 
@@ -476,6 +465,7 @@ export class AtlasToolEngine {
           )
           const verifyCreate = async () => {
             signal?.throwIfAborted()
+            await env.assertWritableWorkspace?.()
             if (await txPort.read('.transactions/discarded-create.json')) {
               throw new AtlasError('create_discarded', '创建请求已被清理并作废，停止提交')
             }
@@ -798,6 +788,8 @@ export class AtlasToolEngine {
       }
 
       // 两步删除确认：首次触发删除时直接签发 previewToken 并随 removals 返回，免去额外 atlas_preview 往返。
+      let confirmedPreview: PreviewEntry | undefined
+      let previewRequired: (() => AtlasToolError) | undefined
       if (proposal.removals.length > 0) {
         const preview = args.previewToken ? this.previews.get(args.previewToken) : undefined
         const validPreview =
@@ -808,7 +800,7 @@ export class AtlasToolEngine {
           preview.fingerprint === snapshot.fingerprint &&
           preview.request === proposal.previewRequestHash
 
-        const previewRequired = () => {
+        previewRequired = () => {
           const token = this.createPreviewToken({
             workspace: env.workspaceRoot,
             mapId,
@@ -830,13 +822,7 @@ export class AtlasToolEngine {
           )
         }
         if (!validPreview) throw previewRequired()
-        if (!preview.approved && env.requestApproval) {
-          const approved = await env.requestApproval('删除影响：' + proposal.removals.join('、'), name)
-          if (!approved) throw new AtlasError('approval_required', '删除未获宿主授权')
-          await env.assertWritableWorkspace?.()
-          if (Date.now() - preview.createdAt > PREVIEW_TTL_MS) throw previewRequired()
-          preview.approved = true
-        }
+        confirmedPreview = preview
       }
 
       const mutations = await fileMutations(txPort, proposal.files)
@@ -868,6 +854,10 @@ export class AtlasToolEngine {
 
       const verifyApply = async () => {
         signal?.throwIfAborted()
+        await env.assertWritableWorkspace?.()
+        if (confirmedPreview && Date.now() - confirmedPreview.createdAt > PREVIEW_TTL_MS) {
+          throw previewRequired!()
+        }
         if (await txPort.read('.transactions/discarded-create.json')) {
           throw new AtlasError('create_discarded', '创建请求已被清理并作废，停止提交')
         }

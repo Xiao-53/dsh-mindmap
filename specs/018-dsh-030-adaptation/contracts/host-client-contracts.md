@@ -130,11 +130,11 @@
 
 - 在 `src/server/tools/index.ts` 中用同一个 `try/catch` 覆盖 `createEnv` 和 `return await engine.execute(...)`。只在 DSH 边界接入 `@deepseek-ai/dsh-error`。
 - `AtlasError` 先按现有业务规则转成 `AtlasToolError`。以 `DshAtlasToolError extends HarnessError` 保留 `name = 'AtlasToolError'`、原 `code`、原 JSON `message` 和 `cause`。保留 `status`、`message`、`diagnostics` 以及业务生成的 `draftDir`、`draftFile`、`notesDir`、`expectedFingerprint`、`affectedIds`、`removals`、`previewToken`。
-- 首次删除仍返回 `preview_required`。复用现有工作区、地图、请求摘要、版本与有效期校验，令牌失配或过期（含审批等待期间超过 `PREVIEW_TTL_MS` 过期）均须重新确认，审批通过后先确认令牌仍有效再标记 `preview.approved`。独立 MCP 仍消费 `AtlasToolError`。
+- 首次删除仍返回 `preview_required`。复用现有工作区、地图、请求摘要、版本与有效期（`PREVIEW_TTL_MS`）校验，令牌失配或过期均须重新确认；插件内不硬编码 `ctx.approval.request()`，工具级审批统一由 DSH 原生 `tools/pre-execute` 管线治理，避免 `workspace-write` + `never` 会话下合法删除被死锁。独立 MCP 仍消费 `AtlasToolError`。
 
 ### 4.2 取消与事务
 
-- `tools/index.ts` 的 `requestApproval` 等待 `ctx.approval.request` 返回后立即检查 `exec.signal.throwIfAborted()`，信号已中止时直接透传原取消原因。无信号时的非允许结果（`rejected` / `cancelled` / `unavailable`）在 `tools/index.ts` 内收口处理（仅 `allowed-once` 返回允许，无信号 `cancelled` 可直接提示审批已取消），不扩大 `AtlasToolEnv.requestApproval` 接口复杂度。
+- 宿主级工具审批及审批取消由 DSH `tools/pre-execute` / `serviceAsk` 统一治理；插件不直接依赖或调用 `ctx.approval`。
 - `engine.ts` 在出队、占位前及既有 `verifyCreate`/`verifyApply` 检查 `signal.throwIfAborted()`；在创建、修改的草稿错误包装及最外层捕获前均保留真实取消：仅当 `signal.aborted` 且异常是原 `signal.reason` 或普通 `AbortError` 时原样抛出。已有结构化业务失败保持原身份，不能仅凭 `signal.aborted` 改写错误。
 - `transaction.ts` 让 `CommitError` 保留可选原始 `cause`（用于 `verify()` 抛出取消并经安全回滚后的原因还原），工具路径在确认安全回滚后透传原取消，不改变侧栏 `failed_rolled_back` 契约。**保持 `commitToolTransaction` 既有的 `unabortableStorage` 边界，不在文件写入循环之间或标记提交前额外插入取消点**。回滚或清理失败时保留实际错误与恢复资料；已提交则保留结果和回执，通过相同 `operationId` 核实；清理和恢复继续使用原目录的不可中断端口。
 
@@ -142,4 +142,4 @@
 
 - 侧栏 `MapService.request` 保留 `expectedWorkspaceKey` 校验及 `serializeMap` 队列内重新取会话、解析策略的检查，覆盖自动保存、旧格式升级、清理和恢复；`map-repository.ts` 的 `purgeMaps` 在首次进入 `__library__` 队列写 `purgingMapIds` 前复用该策略复核回调（已开始清理的后续步骤保持原目录与既有恢复机制）。两处目录不符统一提示“会话工作目录已变更，请刷新切换至当前工作目录”。
 - 工具 `createEnv` 固定来源会话与 `workspaceRoot`，向 `AtlasToolEnv` 提供可选的写入复核回调。DSH 实现从原会话重新调用 `ctx.sandboxPolicy.resolve({ session })`，按 `sameWorkspaceKey` 比对目录，拒绝目录变化或只读降级。MCP 沿用本地只读规则。
-- `atlas_create`、`atlas_apply`、`atlas_cleanup_create` 的策略复核收口在两处确定性异步等待之后：① `serializeMap` 出队进入写操作时；② `requestApproval` 返回后（删除确认同时复核令牌有效期，既有 `verifyCreate`/`verifyApply` 可按需复用）。已进入事务落盘不切换工作目录。只读查询、读取、预览不写盘，非本地执行沿用宿主默认拒绝。
+- `atlas_create`、`atlas_apply`、`atlas_cleanup_create` 的策略复核收口在出队进入写操作时与正式提交/取锁前（`verifyCreate`、`verifyApply` 及 `cleanupCreateWithPorts` 取锁前；删除提交前同步复核 `preview` 令牌有效期 `PREVIEW_TTL_MS`）。已进入事务落盘不切换工作目录。只读查询、读取、预览不写盘，非本地执行沿用宿主默认拒绝。

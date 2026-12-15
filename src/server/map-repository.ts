@@ -669,6 +669,7 @@ export async function cleanupCreateWithPorts(
   readOnly: boolean,
   signal: AbortSignal,
   cache: MapRepositoryCache = defaultRepositoryCache,
+  beforeLock?: () => void | Promise<void>,
 ) {
   signal.throwIfAborted()
   if (readOnly) throw new AtlasError('permission_denied', '只读会话不能清理创建记录')
@@ -689,6 +690,7 @@ export async function cleanupCreateWithPorts(
     request: prior.request,
   })
   signal.throwIfAborted()
+  await beforeLock?.()
   await metadata.put(ACTIVE_LOCK, lockText, null)
   try {
     const current = await inspectCreatePlaceholder(files, mapId, lockText)
@@ -769,7 +771,11 @@ export interface MapRepository {
     version: string | null,
     beforeStart?: () => void | Promise<void>,
   ): Promise<{ deletedIds: string[]; failures: { id: string; message: string }[]; library: LibraryState }>
-  cleanupCreate(mapId: string, operationId: string): Promise<{ status: string; mapId: string; operationId: string; summary: string }>
+  cleanupCreate(
+    mapId: string,
+    operationId: string,
+    beforeLock?: () => void | Promise<void>,
+  ): Promise<{ status: string; mapId: string; operationId: string; summary: string }>
   releaseFailedCreate(mapId: string, operationId: string, request: string, code: string): Promise<boolean>
   cleanupOrphanAssets(
     mapId: string,
@@ -1827,7 +1833,7 @@ export function createMapRepository(
       return { deletedIds, failures, library: state }
     },
 
-    cleanupCreate: (mapId, operationId) =>
+    cleanupCreate: (mapId, operationId, beforeLock) =>
       cleanupCreateWithPorts(
         unabortable.mapPort,
         unabortable.transactionPort(mapId),
@@ -1837,6 +1843,7 @@ export function createMapRepository(
         Boolean(storage.fs.readOnly),
         signal,
         cache,
+        beforeLock,
       ),
 
     releaseFailedCreate: (mapId, operationId, request, code) =>

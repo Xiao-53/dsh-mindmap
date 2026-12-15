@@ -7,7 +7,7 @@ export const name = 'dsh-mindmap'
 export const inject = ['fs', 'workspaceFiles', 'typert', 'sessions', 'sandboxPolicy']
 export function apply(ctx: Context): void {
   new MapService(ctx)
-  ctx.inject(['tools', 'approval'], api => {
+  ctx.inject(['tools'], api => {
     try {
       registerTools(api)
     } catch (error) {

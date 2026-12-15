@@ -28,11 +28,13 @@
 
 - 清空节点正文通过 `removeNoteIds: ["node-a"]` 显式声明，不写入空 `.md` 文件。
 - 当变更会删除节点、视图、分组、出现位置、关系、图块或清空正文时，`atlas_apply` 返回 `preview_required`，并**直接附带 `removals` 清单、可提交确认的 `previewToken`**（以及 `expectedFingerprint`、`affectedIds` 与草稿路径）。
-- 核对或向用户确认 `removals` 后，直接携带该 `previewToken` 与同一 `expectedFingerprint`、`dslFile`（或原 `dsl`）/ `viewIds` / `notesDir` / `removeNoteIds` 再次调用 `atlas_apply` 即可落盘（无需再额外调用 `atlas_preview`；仅想纯只读预演时可单独调用 `atlas_preview`）。
+- 区分“仅从当前视图移除出现位置”与“全图删除节点/子图/正文”：
+  - 若用户已明确指定删除目标，且 `removals` 与要求范围**完全一致**，直接携带该 `previewToken` 与同一 `expectedFingerprint`、`dslFile`（或原 `dsl`）/ `viewIds` / `notesDir` / `removeNoteIds` 再次调用 `atlas_apply` 即可落盘（无需再额外调用 `atlas_preview`；仅想纯只读预演时可单独调用 `atlas_preview`）。
+  - 若 `removals` 涉及额外节点、共享节点、其他视图、子图、正文或意外级联删除，必须先向用户展示影响清单并等待明确确认，不可擅自提交。
 
 ## 4. 告警、幂等与异常处理
 
 - **软告警**：收到 `P0`（`indented_dsh_plot`、`invalid_katex_syntax`）按返回的精确文件路径与行号（如 `notes/<id>.md:<行号>`）及 `fixHint` 局部自修 1 轮；`P1`/`P2` 按需优化，不因轻微提示循环改图。
 - **幂等**：`operationId` 为可选参数，日常单次修改可省略；仅在重试完全相同的写请求时复用同一 `operationId`，参数或版本变化时不要复用旧值。`version_conflict` / `cursor_expired` 时仅按需重读目标 `viewIds` / `nodeIds` 核对差异后再提交，不盲目覆盖或反复搜索插件目录。
-- **异常与清理**：`permission_denied`、`approval_required`、`failed_rolled_back`、`recovery_required` 如实报告，不绕过、不自动恢复。`atlas_list.incompleteCreates` 仅在用户明确要求清理时调 `atlas_cleanup_create`；`create_discarded` 后停用旧 ID。
+- **异常与清理**：`permission_denied`、`failed_rolled_back`、`recovery_required` 以及宿主策略拒绝/取消均如实报告，不绕过、不自动恢复。`atlas_list.incompleteCreates` **仅在用户明确要求清理指定记录时**调 `atlas_cleanup_create`，禁止为了重试创建自行清理；`create_discarded` 后停用旧 ID。
 - **能力范围**：精确坐标、背景尺寸与对齐等未开放能力如实说明，不冒充完成；可引导用户在侧栏点击「编辑」原位修改 Markdown/公式、拖拽图片图表或右键引用。

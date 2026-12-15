@@ -88,7 +88,7 @@ offline (离线 HTML 导出)
 | 进入或退出工作树 | 侧栏保留原画面，实时目录由 `sessionDirectory` 读取。后台通知不切库。 |
 | 手动刷新 | 同目录刷新当前图。跨目录经 `guard`，取消则留在原图，允许离开后解绑旧监听与编辑上下文，再加载新库并恢复监听。 |
 | 侧栏或工具出队 | 复核来源会话、`workspaceRoot` 和权限。目录不符返回 `workspace_changed`，只读返回 `permission_denied`。 |
-| 审批通过后 | 复核当前有效策略与删除令牌有效期（`PREVIEW_TTL_MS`），未开始的旧写入停止；既有 `verifyCreate`/`verifyApply` 可按需复用复核，不新增独立强制检查点。删除令牌仍绑定原目录、地图、请求摘要、指纹及有效期。 |
+| 正式提交 / 取锁前 | `verifyCreate`、`verifyApply` 及 `cleanupCreateWithPorts` 取锁前复核当前有效策略与删除令牌有效期（`PREVIEW_TTL_MS`），未落盘的旧写入停止。删除令牌仍绑定原目录、地图、请求摘要、指纹及有效期。 |
 | 事务进入落盘后 | 沿用原目录 `unabortableStorage` 边界完成提交或回滚，不将事务转移到新目录，不在文件写入循环间人为打断。 |
 
 ## 7. 工具结束状态（FR-007a、FR-007b）
@@ -96,7 +96,7 @@ offline (离线 HTML 导出)
 | 实际结果 | DSH 边界行为 |
 | --- | --- |
 | 业务失败 | `DshAtlasToolError` 保留原 JSON、错误码和原因，独立 MCP 保留 `AtlasToolError`。 |
-| 审批未获准 | 信号已中止时立即透传原取消原因；无信号时在 DSH 边界区分拒绝/取消并返回明确错误，仅 `allowed-once` 可继续。 |
+| 宿主工具策略拒绝 / 取消 | 由 DSH `tools/pre-execute` 与审批流水线统一治理，不进入插件工具体；插件内不硬编码 `ctx.approval.request()`，避免 `workspace-write` + `never` 下合法两步删除被死锁。 |
 | 未开始写入或已安全回滚的取消 | 原样上抛取消原因，由宿主判定 `ABORTED`。 |
 | 回滚或清理失败 | 保留恢复资料和实际错误，不能报告为已安全回滚。 |
 | 已提交后取消 | 以磁盘及原操作回执为准。宿主回合显示取消不代表提交已撤销。 |

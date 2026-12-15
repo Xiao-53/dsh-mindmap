@@ -49,8 +49,6 @@ function harness() {
   let revision = 0
   const tools = new Map<string, any>()
   let failPath = ''
-  let approve = 'allowed-once'
-  let approvals = 0
   const missing = () => Object.assign(new Error('not found'), { code: 'FS_NOT_FOUND' })
 
   const recordAncestors = (fullPath: string) => {
@@ -99,12 +97,6 @@ function harness() {
   const ctx: any = {
     tools: { register: (d: any) => tools.set(d.name, d) },
     sandboxPolicy: { resolve: ({ session }: any) => ({ mode: session.mode ?? 'workspace-write', workspaceRoot: session.header.cwd }) },
-    approval: {
-      request: async () => {
-        approvals++
-        return approve
-      },
-    },
     fs: {
       resolve: async (path: string, options: any) => ({
         targetKey: posix.normalize(path.startsWith('/') ? path : `${options.cwd}/${path}`),
@@ -184,10 +176,6 @@ function harness() {
     fail: (path: string) => {
       failPath = path
     },
-    deny: () => {
-      approve = 'rejected'
-    },
-    approvals: () => approvals,
   }
 }
 
@@ -211,8 +199,9 @@ async function prepareDeletion(h: ReturnType<typeof harness>) {
   return { ...request, dslFile: preview.draftFile, previewToken: preview.previewToken }
 }
 
-test('执行前和等待审批时中止均透传原取消原因，普通业务失败仍保留错误码', async () => {
+test('无 approval 服务可正常注册并完成两步删除；执行前中止原样透传，普通业务失败保留错误码', async () => {
   const h = harness()
+  assert.equal('approval' in h.ctx, false)
   const stopped = new AbortController()
   stopped.abort(new Error('执行前取消'))
   await assert.rejects(
@@ -222,42 +211,24 @@ test('执行前和等待审批时中止均透传原取消原因，普通业务�
   assert.equal(h.files.size, 0)
 
   const request = await prepareDeletion(h)
-  const before = new Map(h.files)
-  const waiting = new AbortController()
-  h.ctx.approval.request = async () => {
-    waiting.abort(new Error('等待审批时取消'))
-    return 'cancelled'
-  }
-  await assert.rejects(
-    h.run('atlas_apply', request, execution('/one', 'workspace-write', waiting.signal)),
-    (err: unknown) => err === waiting.signal.reason,
-  )
+  // 业务失败即使伴随 signal.aborted 也保留原结构化错误码，不误判为取消
   const concurrent = new AbortController()
-  h.ctx.approval.request = async () => {
-    concurrent.abort()
-    throw new AtlasError('permission_denied', '审批权限已撤回')
+  const origResolve = h.ctx.sandboxPolicy.resolve
+  h.ctx.sandboxPolicy.resolve = (arg: any) => {
+    const res = origResolve(arg)
+    if (!concurrent.signal.aborted) {
+      concurrent.abort()
+      return { ...res, mode: 'read-only' }
+    }
+    return res
   }
   const failure = await h.run('atlas_apply', request, execution('/one', 'workspace-write', concurrent.signal))
+  h.ctx.sandboxPolicy.resolve = origResolve
   assert.equal(failure.status, 'permission_denied')
-  assert.equal(failure.message, '审批权限已撤回')
-  assert.deepEqual(h.files, before)
-})
 
-test('信号未中止时拒绝、取消、服务不可用分别提示，均不提交删除', async () => {
-  const h = harness()
-  const request = await prepareDeletion(h)
-  const before = new Map(h.files)
-  for (const [outcome, message] of [
-    ['rejected', '用户已拒绝审批'],
-    ['cancelled', '审批已取消'],
-    ['unavailable', '宿主审批服务不可用'],
-  ]) {
-    h.ctx.approval.request = async () => outcome
-    const failure = await h.call('atlas_apply', request)
-    assert.equal(failure.status, 'approval_required')
-    assert.equal(failure.message, message)
-    assert.deepEqual(h.files, before)
-  }
+  // 无 approval 服务（等价于宿主 never 策略不走插件内部审批）时，凭有效 previewToken 即可提交删除
+  const deleted = await h.call('atlas_apply', request)
+  assert.equal(deleted.status, 'success')
 })
 
 function abortOnJournal(h: ReturnType<typeof harness>, state: 'prepared' | 'committed') {
@@ -336,7 +307,7 @@ for (const status of ['workspace_changed', 'permission_denied']) {
   }
   const message = status === 'workspace_changed' ? '会话工作目录已变更，请刷新切换至当前工作目录' : '当前会话为只读'
 
-  test(`工具排队或审批期间发生 ${status}，拦截行内草稿、删除和未完成创建清理`, async () => {
+  test(`工具排队、提交前或清理取锁前发生 ${status}，拦截行内草稿、删除和未完成创建清理`, async () => {
     const h = harness()
     const deletion = await prepareDeletion(h)
     h.fail('/map.json')
@@ -365,56 +336,66 @@ for (const status of ['workspace_changed', 'permission_denied']) {
       const failure = await pending
       assert.equal(failure.status, status, name)
       assert.equal(failure.message, message)
-      assert.equal(h.approvals(), 0)
       assert.deepEqual(h.files, before)
       assert.deepEqual(h.dirs, dirs)
     }
 
-    for (const [name, args] of [['atlas_apply', deletion], ['atlas_cleanup_create', cleanup]] as const) {
-      const exec = execution()
-      let approved = false
-      h.ctx.approval.request = async () => {
-        changePolicy(exec)
-        approved = true
-        return 'allowed-once'
-      }
-      const failure = await h.run(name, args, exec)
-      assert.ok(approved)
-      assert.equal(failure.status, status, name)
-      assert.equal(failure.message, message)
-      assert.deepEqual(h.files, before)
+    // 提交前（verifyApply 写入 active.json 之后）或清理取锁前发生目录/权限变化同样被拦截并安全回滚
+    const applyExec = execution()
+    const origWrite = h.ctx.fs.writeText
+    h.ctx.fs.writeText = async (target: { targetKey: string }, text: string, ...rest: unknown[]) => {
+      const res = await origWrite(target, text, ...rest)
+      if (target.targetKey.endsWith('/.transactions/active.json')) changePolicy(applyExec)
+      return res
     }
+    const applyFailure = await h.run('atlas_apply', deletion, applyExec)
+    h.ctx.fs.writeText = origWrite
+    assert.equal(applyFailure.status, 'failed_rolled_back')
+    assert.match(applyFailure.message, new RegExp(message))
+    assert.deepEqual(h.files, before)
+
+    const cleanupExec = execution()
+    const origRead = h.ctx.fs.readText
+    let flipped = false
+    h.ctx.fs.readText = async (target: { targetKey: string }, ...rest: unknown[]) => {
+      const res = await origRead(target, ...rest)
+      if (!flipped && target.targetKey.endsWith(`/${operationId}/failed.json`)) {
+        flipped = true
+        changePolicy(cleanupExec)
+      }
+      return res
+    }
+    const cleanupFailure = await h.run('atlas_cleanup_create', cleanup, cleanupExec)
+    h.ctx.fs.readText = origRead
+    assert.equal(cleanupFailure.status, status)
+    assert.equal(cleanupFailure.message, message)
+    assert.deepEqual(h.files, before)
   })
 }
 
-test('等待审批超过删除令牌有效期，旧令牌不标记获批，新令牌必须重新审批', async t => {
+test('删除令牌过期、失配或跨目录均不提交，刷新令牌后正常完成删除', async t => {
   let now = Date.now()
   t.mock.method(Date, 'now', () => now)
-  const execute = t.mock.method(AtlasToolEngine.prototype, 'execute')
   const h = harness()
   const request = await prepareDeletion(h)
-  // 签发新令牌会淘汰过期项，提前留住原对象以检查 approved。
-  const engine = execute.mock.calls[0].this
-  assert.ok(engine instanceof AtlasToolEngine)
-  const preview = engine['previews'].get(request.previewToken)
-  assert.ok(preview)
   const before = new Map(h.files)
-  let approvals = 0
-  h.ctx.approval.request = async () => {
-    if (++approvals === 1) now += 15 * 60 * 1000 + 1
-    return 'allowed-once'
-  }
+
+  // 跨目录调用旧令牌被拒绝
+  const wrongWs = await h.call('atlas_apply', request, '/two')
+  assert.notEqual(wrongWs.status, 'success')
+  assert.deepEqual(h.files, before)
+
+  // 超过 15 分钟有效期后拒绝旧令牌并签发新令牌
+  now += 15 * 60 * 1000 + 1
   const expired = await h.call('atlas_apply', request)
-  assert.equal(approvals, 1)
   assert.equal(expired.status, 'preview_required')
   assert.ok(expired.previewToken && expired.previewToken !== request.previewToken)
   assert.equal(expired.expectedFingerprint, request.expectedFingerprint)
-  assert.deepEqual(expired.removals, preview.removals)
-  assert.equal(preview.approved, false)
   assert.deepEqual(h.files, before)
+
+  // 使用新令牌提交成功
   const retry = await h.call('atlas_apply', { ...request, previewToken: expired.previewToken })
   assert.equal(retry.status, 'success')
-  assert.equal(approvals, 2)
 })
 
 test('统一 7 工具契约：atlas_guide 按需读手册、dsl 自动建草稿、报错 draftFile 局部重试、notesDir、幂等与跨工作区隔离', async () => {
@@ -573,16 +554,14 @@ test('删除预览、宿主授权、只读零落盘、insertNote 锚点插入及
   assert.equal(preview.status, 'preview')
   assert.ok(preview.removals.length > 0)
 
-  h.deny()
-  const denied = await h.call('atlas_apply', {
+  const badToken = await h.call('atlas_apply', {
     mapId: a.mapId,
     expectedFingerprint: before.fingerprint,
-    operationId: 'delete',
+    operationId: 'delete-bad-token',
     dslFile: noPreview.draftFile,
-    previewToken: preview.previewToken,
+    previewToken: 'invalid-token',
   })
-  assert.equal(denied.status, 'approval_required')
-  assert.equal(h.approvals(), 1)
+  assert.equal(badToken.status, 'preview_required')
   assert.equal(
     (
       await h.call(
