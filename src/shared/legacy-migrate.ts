@@ -1,4 +1,3 @@
-import { availableModes } from './layout.ts'
 import { librarySchema, type MapLibrary } from './library.ts'
 import type { KnowledgeMap, MapLayout, MapSnapshot, ViewLayout } from './map-types.ts'
 import {
@@ -19,7 +18,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * 将历史布局（v1 无 mode、或历史 columns 模式、或残留已删除视图）无损规范化为 schemaVersion: 2。
- * 保留全部既有节点坐标（含 manual）与分组外框。
+ * 保留历史 grid 标记、全部既有节点坐标（含 manual）与分组外框。
  */
 export function migrateLegacyLayout(
   layout: MapLayout | undefined,
@@ -43,20 +42,15 @@ export function migrateLegacyLayout(
       changes.push(`清理已移除视图布局 ${viewLayout.viewId}`)
       continue
     }
-    const allowed = availableModes(view)
     let mode = viewLayout.mode
     if (!mode) {
       mode = 'vertical'
       changed = true
       changes.push(`补齐视图 ${view.id} 排列模式`)
     } else if (mode === 'columns') {
-      mode = allowed.includes('grid') ? 'grid' : 'vertical'
-      changed = true
-      changes.push(`将视图 ${view.id} 历史 columns 模式转为 ${mode}`)
-    } else if (mode === 'grid' && !allowed.includes('grid')) {
       mode = 'vertical'
       changed = true
-      changes.push(`将单区视图 ${view.id} 模式归一为 vertical`)
+      changes.push(`将视图 ${view.id} 历史 columns 模式转为 ${mode}`)
     }
     nextViews.push({
       ...viewLayout,

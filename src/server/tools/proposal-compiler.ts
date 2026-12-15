@@ -6,7 +6,6 @@ import {
   type ParsedAtlasDsl,
 } from '../../shared/dsl.ts'
 import { digest } from '../../shared/fingerprint.ts'
-import { fillLayout } from '../../shared/layout.ts'
 import { planLegacyMapMigration } from '../../shared/legacy-migrate.ts'
 import {
   collectWarningsWithContext,
@@ -18,6 +17,7 @@ import type {
   Diagnostic,
   KnowledgeMap,
   KnowledgeNode,
+  MapLayout,
   MapSnapshot,
   Relation,
   View,
@@ -921,6 +921,50 @@ export async function compileCreateProposal(input: CreateProposalInput): Promise
   }
 }
 
+function createViewLayoutSignature(map: KnowledgeMap) {
+  const nodes = new Map(map.nodes.map(node => [node.id, node]))
+  const relations = new Map(map.relations.map(rel => [rel.id, rel]))
+  return (view: View) => JSON.stringify({
+    groups: view.groups.map(group => group.id),
+    occurrences: view.occurrences.map(({ nodeId, groupId }) => {
+      const node = nodes.get(nodeId)!
+      return [nodeId, groupId, node.title, node.summary]
+    }),
+    relations: view.relationIds.map(id => {
+      const rel = relations.get(id)!
+      return [id, rel.fromNodeId, rel.toNodeId, rel.type]
+    }),
+  })
+}
+
+/** 变化视图只保留手动固定点，自动坐标与组框交由客户端按实测高度重建。 */
+function invalidateViewLayouts(baseLayout: MapLayout, before: KnowledgeMap, after: KnowledgeMap): MapLayout {
+  const beforeViews = new Map(before.views.map(view => [view.id, view]))
+  const afterViews = new Map(after.views.map(view => [view.id, view]))
+  const beforeSignature = createViewLayoutSignature(before)
+  const afterSignature = createViewLayoutSignature(after)
+  const views: MapLayout['views'] = []
+  for (const layout of baseLayout.views) {
+    const view = afterViews.get(layout.viewId)
+    if (!view) continue
+    const previous = beforeViews.get(view.id)
+    const changed = !previous || beforeSignature(previous) !== afterSignature(view)
+    const present = new Set(view.occurrences.map(occ => occ.nodeId))
+    const nodes = layout.nodes.filter(node => present.has(node.nodeId) && (!changed || node.manual))
+    if (!changed) {
+      views.push(nodes.length === layout.nodes.length ? layout : { ...layout, nodes })
+    } else if (nodes.length) {
+      views.push({
+        ...layout,
+        ...(baseLayout.schemaVersion === 2 ? { mode: 'vertical' } : {}),
+        nodes,
+        groups: [],
+      })
+    }
+  }
+  return { ...baseLayout, views }
+}
+
 /**
  * 编译 `atlas_preview` / `atlas_apply` 候选提案：
  * 支持整图 DSL、视图级局部 DSL（`viewIds` 或局部指令头）、`notesDir`、`removeNoteIds`、`insertNote`、
@@ -1073,14 +1117,12 @@ export async function compileApplyProposal(input: ApplyProposalInput): Promise<C
     }
   }
 
-  const membership = (map: KnowledgeMap) =>
-    map.views.map(v => ({ id: v.id, groups: v.groups.map(g => g.id), occurrences: v.occurrences }))
   const baseLayout = legacyPlan.layout ?? snapshot.layout
-  const membershipChanged = JSON.stringify(membership(snapshot.map)) !== JSON.stringify(membership(nextMap))
-  if (baseLayout && membershipChanged) {
-    files.set('layout.json', formatJson(fillLayout(nextMap, baseLayout, {})))
-  } else if (legacyPlan.layout) {
-    files.set('layout.json', formatJson(legacyPlan.layout))
+  if (baseLayout) {
+    const nextLayout = invalidateViewLayouts(baseLayout, snapshot.map, nextMap)
+    if (legacyPlan.layout || JSON.stringify(nextLayout) !== JSON.stringify(snapshot.layout)) {
+      files.set('layout.json', formatJson(nextLayout))
+    }
   }
 
   // 规范化目标文件集合哈希：确保 dsl -> preview_required(draftFile/previewToken) -> dslFile 确认 100% 匹配

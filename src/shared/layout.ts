@@ -49,7 +49,7 @@ const PINNED_OVERLAP_PENALTY = 5000
 const DIRTY_BBOX_EXPAND = 24
 
 const CARD_PIERCE_INSET = 4
-const GRID_GROUP_GAP = 48
+const GROUP_GAP = 48
 
 /** 跨分组或同视图已定位节点的参考锚点。 */
 interface AnchorPoint {
@@ -70,6 +70,8 @@ export interface PartialRelayoutOptions {
   scope: 'unlocked' | { groupId: string }
   /** 单组整理时是否按新卡片紧凑重建该组外框（默认 false，保持组外框稳定） */
   refitTargetGroup?: boolean
+  /** 按整理后的节点位置和实高重建分组外框（默认保留已有外框）。 */
+  refitGroups?: boolean
 }
 
 export const heightKey = (viewId: string, nodeId: string) =>
@@ -576,12 +578,9 @@ interface GlobalBucket {
   useLayeredSeed: boolean
   isPinnedBucket: boolean
   fixedBox?: Rect
-  baseXOverride?: number
-  baseYOverride?: number
 }
 
 interface GlobalSolverInput {
-  mode: 'vertical' | 'grid'
   verticalGap: number
   nodeIds: string[]
   nodeH: Float64Array
@@ -609,8 +608,6 @@ interface GlobalSolverState {
   intraDeg: Int32Array
   totalDeg: Int32Array
   bucketMaxRow: Int32Array
-  colLefts: [number, number]
-  colWidths: [number, number]
 }
 
 // 依据真实卡片高度实时重建全视图卡片矩形与分组边界（T350），支持候选试探期冻结非活动桶原点。
@@ -622,7 +619,7 @@ function computeViewGeometry(
   frozenActiveBi = -1,
 ): void {
   const { input, nodeRow, nodeCol } = state
-  const { buckets, nodeH, isPinned, pinnedX, pinnedY, pinnedW, mode, verticalGap, singleBucketOrigin } = input
+  const { buckets, nodeH, isPinned, pinnedX, pinnedY, pinnedW, verticalGap, singleBucketOrigin } = input
 
   // 辅助：计算单桶内每个离散行的真实 y 偏移（压缩空行，累加各行最大实测卡片高度 + ROW_GAP）。
   const placeBucketRects = (bi: number, cardBaseX: number, cardBaseY: number): number => {
@@ -688,69 +685,19 @@ function computeViewGeometry(
 
   if (frozenActiveBi >= 0) {
     const b = buckets[frozenActiveBi]
-    const cardBaseX = b.fixedBox
-      ? b.fixedBox.x + GROUP_PAD_X
-      : mode === 'grid'
-        ? state.colLefts[frozenActiveBi % 2] + GROUP_PAD_X
-        : 42 + GROUP_PAD_X
-    const cardBaseY = b.fixedBox ? b.fixedBox.y + GROUP_PAD_TOP : groupTops[frozenActiveBi] + GROUP_PAD_TOP
+    const cardBaseX = (b.fixedBox?.x ?? 42) + GROUP_PAD_X
+    const cardBaseY = groupTops[frozenActiveBi] + GROUP_PAD_TOP
     groupBottoms[frozenActiveBi] = placeBucketRects(frozenActiveBi, cardBaseX, cardBaseY)
     return
   }
 
-  if (mode === 'vertical') {
-    let curTop = 48
-    for (let bi = 0; bi < buckets.length; bi++) {
-      const b = buckets[bi]
-      const gTop = b.fixedBox ? b.fixedBox.y : curTop
-      const cardBaseX = b.fixedBox ? b.fixedBox.x + GROUP_PAD_X : 42 + GROUP_PAD_X
-      groupTops[bi] = gTop
-      const gBottom = placeBucketRects(bi, cardBaseX, gTop + GROUP_PAD_TOP)
-      groupBottoms[bi] = gBottom
-      curTop = gBottom + verticalGap
-    }
-    return
-  }
-
-  // 'grid' 双列实高实宽几何重建：先按各列最大真实列宽计算 colWidths 与 colLefts，再按同行最大真实高累加 rowTops。
-  const colWidths: [number, number] = [0, 0]
+  let curTop = 48
   for (let bi = 0; bi < buckets.length; bi++) {
-    const b = buckets[bi]
-    const col = bi % 2
-    let w: number
-    if (b.fixedBox) {
-      w = b.fixedBox.width
-    } else if (b.nodeIndices.length === 0) {
-      w = 320
-    } else {
-      let maxCol = 0
-      for (const idx of b.nodeIndices) {
-        if (!isPinned[idx] && nodeCol[idx] > maxCol) maxCol = nodeCol[idx]
-      }
-      w = maxCol * COL_STEP + CARD_WIDTH + GROUP_PAD_X * 2
-    }
-    if (w > colWidths[col]) colWidths[col] = w
-  }
-  if (colWidths[0] <= 0) colWidths[0] = 320
-  if (colWidths[1] <= 0) colWidths[1] = 320
-  state.colWidths = colWidths
-  state.colLefts = [42, 42 + colWidths[0] + GRID_GROUP_GAP]
-
-  let rowTop = 48
-  for (let i = 0; i < buckets.length; i += 2) {
-    const rowEnd = Math.min(buckets.length, i + 2)
-    let rowMaxH = 0
-    for (let bi = i; bi < rowEnd; bi++) {
-      const b = buckets[bi]
-      const gTop = b.fixedBox ? b.fixedBox.y : rowTop
-      const cardBaseX = b.fixedBox ? b.fixedBox.x + GROUP_PAD_X : state.colLefts[bi % 2] + GROUP_PAD_X
-      groupTops[bi] = gTop
-      const gBottom = placeBucketRects(bi, cardBaseX, gTop + GROUP_PAD_TOP)
-      groupBottoms[bi] = gBottom
-      const h = gBottom - gTop
-      if (h > rowMaxH) rowMaxH = h
-    }
-    rowTop += rowMaxH + GRID_GROUP_GAP
+    const box = buckets[bi].fixedBox
+    const gTop = box?.y ?? curTop
+    groupTops[bi] = gTop
+    groupBottoms[bi] = placeBucketRects(bi, (box?.x ?? 42) + GROUP_PAD_X, gTop + GROUP_PAD_TOP)
+    curTop = groupBottoms[bi] + verticalGap
   }
 }
 
@@ -831,47 +778,20 @@ function computeSingleEdgeSelfCost(
   const bu = u < state.totalNodes ? input.nodeBucket[u] : -1
   const bv = v < state.totalNodes ? input.nodeBucket[v] : -1
 
-  if (input.mode === 'grid' && bu >= 0 && bv >= 0) {
-    const grU = Math.floor(bu / 2)
-    const grV = Math.floor(bv / 2)
-    const gcU = bu % 2
-    const gcV = bv % 2
-    if (grU === grV) {
-      cost += edge.weight * (0.55 * dy + 0.35 * dx)
-    } else if (gcU === gcV) {
-      cost += edge.weight * (0.55 * dx + 0.15 * dy)
-    } else {
-      cost += edge.weight * (0.4 * dx + 0.4 * dy)
-    }
-    if (grU < grV) {
+  cost += edge.weight * (0.45 * dx + 0.08 * dy)
+  if (bu >= 0 && bv >= 0) {
+    if (bu < bv) {
       const distU = input.isPinned[u] ? 0 : Math.max(0, bucketMaxRow[bu] - nodeRow[u])
       const distV = input.isPinned[v] ? 0 : nodeRow[v]
       cost += BOUNDARY_PROXIMITY_WEIGHT * edge.weight * (distU + distV)
     }
-    const isFeedbackOrSkip = grU > grV || Math.abs(grU - grV) >= 2
+    const isFeedbackOrSkip = bu > bv || Math.abs(bu - bv) >= 2
     if (
       isFeedbackOrSkip &&
       Math.abs(rU.x - rV.x) <= SNAP_STRAIGHT_THRESHOLD &&
       !isInteriorX(rU.x)
     ) {
       cost += OUTER_FEEDBACK_BONUS * edge.weight
-    }
-  } else {
-    cost += edge.weight * (0.45 * dx + 0.08 * dy)
-    if (bu >= 0 && bv >= 0) {
-      if (bu < bv) {
-        const distU = input.isPinned[u] ? 0 : Math.max(0, bucketMaxRow[bu] - nodeRow[u])
-        const distV = input.isPinned[v] ? 0 : nodeRow[v]
-        cost += BOUNDARY_PROXIMITY_WEIGHT * edge.weight * (distU + distV)
-      }
-      const isFeedbackOrSkip = bu > bv || Math.abs(bu - bv) >= 2
-      if (
-        isFeedbackOrSkip &&
-        Math.abs(rU.x - rV.x) <= SNAP_STRAIGHT_THRESHOLD &&
-        !isInteriorX(rU.x)
-      ) {
-        cost += OUTER_FEEDBACK_BONUS * edge.weight
-      }
     }
   }
   return cost
@@ -1124,7 +1044,7 @@ const COL_PERMS_3: readonly (readonly [number, number, number])[] = [
 
 function solveGlobalViewLayout(
   input: GlobalSolverInput,
-): { nodeRow: Int32Array; nodeCol: Int32Array; rects: Rect[]; groupTops: number[]; groupBottoms: number[]; colLefts: [number, number]; colWidths: [number, number] } {
+): { rects: Rect[]; groupTops: number[]; groupBottoms: number[] } {
   const totalNodes = input.nodeIds.length
   const extCount = input.externalRects?.length ?? 0
   const allRectCount = totalNodes + extCount
@@ -1292,8 +1212,6 @@ function solveGlobalViewLayout(
     intraDeg,
     totalDeg,
     bucketMaxRow,
-    colLefts: [42, 42 + 938 + GRID_GROUP_GAP],
-    colWidths: [938, 938],
   }
 
   const cache = createEvalCache(state)
@@ -1301,20 +1219,12 @@ function solveGlobalViewLayout(
 
   // 纯孤立无边视图直接返回阶段一平铺结果
   if (input.edges.length === 0 && !input.isPinned.some((p) => p === 1)) {
-    return {
-      nodeRow,
-      nodeCol,
-      rects: cache.rects,
-      groupTops: cache.groupTops,
-      groupBottoms: cache.groupBottoms,
-      colLefts: state.colLefts,
-      colWidths: state.colWidths,
-    }
+    return cache
   }
 
   const hasCrossBucketEdge = input.edges.some((e) => e.intraBucket === -1)
 
-  // ---------- 阶段二：跨组双向重心初排（3 趟下 → 上 → 下；grid 同排左右 1.5x 内侧列引力） ----------
+  // ---------- 阶段二：跨组双向重心初排（3 趟下 → 上 → 下） ----------
   if ((input.buckets.length >= 2 || extCount > 0) && hasCrossBucketEdge) {
     const savedRow = new Int32Array(nodeRow)
     const savedCol = new Int32Array(nodeCol)
@@ -1331,6 +1241,7 @@ function solveGlobalViewLayout(
         if (unpinned.length === 0) continue
 
         // 计算每个未锁定节点的跨组加权目标列
+        const baseX = input.singleBucketOrigin?.baseX ?? (bucket.fixedBox?.x ?? 42) + GROUP_PAD_X
         const bary = new Map<number, { has: boolean; col: number }>()
         for (const u of unpinned) {
           let sum = 0
@@ -1339,32 +1250,11 @@ function solveGlobalViewLayout(
             const e = input.edges[ei]
             if (e.intraBucket >= 0) continue
             const other = e.from === u ? e.to : e.from
-            let targetCol: number
-            let pullW = e.weight
-            if (other < totalNodes) {
-              const ob = input.nodeBucket[other]
-              if (input.mode === 'grid' && Math.floor(ob / 2) === Math.floor(bi / 2) && ob !== bi) {
-                // 双列同排左右相邻分组：施加 1.5x 朝向内侧边界列引力（左组靠右 cols-1、右组靠左 0）
-                targetCol = bi % 2 === 0 ? bucket.gridCols - 1 : 0
-                pullW *= 1.5
-              } else {
-                const otherRect = cache.rects[other]
-                const baseX = bucket.fixedBox
-                  ? bucket.fixedBox.x + GROUP_PAD_X
-                  : input.mode === 'grid'
-                    ? state.colLefts[bi % 2] + GROUP_PAD_X
-                    : input.singleBucketOrigin?.baseX ?? 42 + GROUP_PAD_X
-                targetCol = input.isPinned[other]
-                  ? clamp((otherRect.x - baseX) / COL_STEP, 0, bucket.gridCols - 1)
-                  : clamp(nodeCol[other], 0, bucket.gridCols - 1)
-              }
-            } else {
-              const extRect = cache.rects[other]
-              const baseX = input.singleBucketOrigin?.baseX ?? 42 + GROUP_PAD_X
-              targetCol = clamp((extRect.x - baseX) / COL_STEP, 0, bucket.gridCols - 1)
-            }
-            sum += targetCol * pullW
-            sumW += pullW
+            const col = other >= totalNodes || input.isPinned[other]
+              ? (cache.rects[other].x - baseX) / COL_STEP
+              : nodeCol[other]
+            sum += clamp(col, 0, bucket.gridCols - 1) * e.weight
+            sumW += e.weight
           }
           bary.set(u, sumW > 0 ? { has: true, col: sum / sumW } : { has: false, col: nodeCol[u] })
         }
@@ -1433,7 +1323,7 @@ function solveGlobalViewLayout(
   }
 
   // ---------- 阶段三：纵向 3! 列置换脱困（最多 2 轮上下交替扫掠） ----------
-  if (input.mode === 'vertical' && input.buckets.length >= 2 && hasCrossBucketEdge) {
+  if (input.buckets.length >= 2 && hasCrossBucketEdge) {
     for (let sweep = 0; sweep < 2; sweep++) {
       let sweepImproved = false
       const order =
@@ -1571,16 +1461,11 @@ function solveGlobalViewLayout(
       }
     }
 
-    // 跨桶耦合列交换：打破相邻分组对 (k, k+1) 及 grid 纵向相邻对 (k, k+2) 的双组对称死锁
+    // 跨桶耦合列交换：打破相邻分组对的双组对称死锁
     if (input.buckets.length >= 2 && hasCrossBucketEdge) {
-      const pairs: [number, number][] = []
-      for (let k = 0; k + 1 < input.buckets.length; k++) pairs.push([k, k + 1])
-      if (input.mode === 'grid') {
-        for (let k = 0; k + 2 < input.buckets.length; k++) pairs.push([k, k + 2])
-      }
-      for (const [b1, b2] of pairs) {
-        const bk1 = input.buckets[b1]
-        const bk2 = input.buckets[b2]
+      for (let k = 0; k + 1 < input.buckets.length; k++) {
+        const bk1 = input.buckets[k]
+        const bk2 = input.buckets[k + 1]
         if (bk1.isPinnedBucket || bk2.isPinnedBucket) continue
         if (bk1.nodeIndices.some((i) => input.isPinned[i]) || bk2.nodeIndices.some((i) => input.isPinned[i])) {
           continue
@@ -1625,15 +1510,7 @@ function solveGlobalViewLayout(
   }
   refreshCacheFull(state, cache)
 
-  return {
-    nodeRow,
-    nodeCol,
-    rects: cache.rects,
-    groupTops: cache.groupTops,
-    groupBottoms: cache.groupBottoms,
-    colLefts: state.colLefts,
-    colWidths: state.colWidths,
-  }
+  return cache
 }
 
 // ---------- 对外导出与场景组装（T353 / T361） ----------
@@ -1744,8 +1621,7 @@ function placeBucketNodes(
   const pinnedW = new Float64Array(count)
 
   const solved = solveGlobalViewLayout({
-    mode: 'vertical',
-    verticalGap: 19,
+    verticalGap: GROUP_GAP,
     nodeIds: [...memberIds],
     nodeH,
     nodeBucket,
@@ -1781,11 +1657,9 @@ function buildViewSolverInput(
   view: View,
   relations: readonly Relation[],
   heights: Heights,
-  mode: 'vertical' | 'grid',
   verticalGap: number,
   pinConfig?: {
     pinnedNodes?: ReadonlyMap<string, NodeLayout>
-    pinnedBucketIds?: ReadonlySet<string | undefined>
     fixedGroups?: ReadonlyMap<string, GroupLayout>
   },
 ): GlobalSolverInput {
@@ -1810,7 +1684,7 @@ function buildViewSolverInput(
       memberIndices.push(idx)
     }
     const fixedG = groupId ? pinConfig?.fixedGroups?.get(groupId) : undefined
-    const isPinnedBucket = Boolean(pinConfig?.pinnedBucketIds?.has(groupId))
+    const isPinnedBucket = members.length > 0 && members.every((id) => pinConfig?.pinnedNodes?.has(id))
     buckets.push({
       groupId,
       nodeIndices: memberIndices,
@@ -1863,7 +1737,6 @@ function buildViewSolverInput(
   }
 
   return {
-    mode,
     verticalGap,
     nodeIds,
     nodeH,
@@ -1883,7 +1756,7 @@ function placeFreshBuckets(
   heights: Heights,
   verticalGap: number,
 ): { nodes: NodeLayout[]; groups: GroupLayout[] } {
-  const input = buildViewSolverInput(view, relations, heights, 'vertical', verticalGap)
+  const input = buildViewSolverInput(view, relations, heights, verticalGap)
   if (input.nodeIds.length === 0) {
     let top = 48
     const groups: GroupLayout[] = view.groups.map((g) => {
@@ -2101,7 +1974,7 @@ function placeNearNeighbors(
 }
 
 /**
- * 为整张地图补齐缺失视图或新增节点布局，严格保留已有节点与分组坐标不变。
+ * 补齐缺失视图或新增节点。仅剩固定节点且无组框时，按实高重建该视图。
  */
 export function fillLayout(
   map: KnowledgeMap,
@@ -2119,13 +1992,27 @@ export function fillLayout(
         .map((n) => ({ ...n }))
 
       if (savedNodes.length === 0 && !(old?.groups.length)) {
-        const fresh = placeFreshBuckets(view, relations, heights, 19)
+        const fresh = placeFreshBuckets(view, relations, heights, GROUP_GAP)
         return {
           viewId: view.id,
-          nodes: fresh.nodes,
-          groups: fresh.groups,
-          ...(previous?.schemaVersion === 2 ? { mode: old?.mode ?? 'vertical' } : {}),
+          ...fresh,
+          ...(previous?.schemaVersion === 2 ? { mode: 'vertical' as const } : {}),
         }
+      }
+
+      if (old && old.groups.length === 0 && savedNodes.length > 0 && savedNodes.every((n) => n.manual)) {
+        const current: ViewLayout = { viewId: view.id, mode: 'vertical', nodes: savedNodes, groups: [] }
+        const organized = organizeViewLayout(map, current, view.id, heights)
+        // v1 不允许写入 mode。
+        if (previous?.schemaVersion === 1) delete organized.mode
+        return organized
+      }
+
+      if (
+        old && savedNodes.length === view.occurrences.length && old.groups.length === view.groups.length &&
+        view.groups.every((g) => old.groups.some((box) => box.groupId === g.id))
+      ) {
+        return { ...old, nodes: savedNodes, groups: old.groups.map((g) => ({ ...g })) }
       }
 
       const nodes: NodeLayout[] = [...savedNodes]
@@ -2196,7 +2083,7 @@ export function fillLayout(
         if (groupId) {
           if (oldGroup) {
             groups.push({ ...oldGroup })
-            groupY = oldGroup.y + oldGroup.height + 19
+            groupY = oldGroup.y + oldGroup.height + GROUP_GAP
             continue
           }
           const left = inside.length ? Math.min(...inside.map((n) => n.x - GROUP_PAD_X)) : x
@@ -2207,7 +2094,7 @@ export function fillLayout(
             ...inside.map((n) => n.y + nodeHeight(heights, view.id, n.nodeId) + GROUP_PAD_BOTTOM),
           )
           groups.push({ groupId, x: left, y: top, width: right - left, height: bottom - top })
-          groupY = bottom + 19
+          groupY = bottom + GROUP_GAP
         }
       }
       return {
@@ -2242,92 +2129,43 @@ export function viewBounds(
   }
 }
 
-function groupCount(view: View): number {
-  return view.groups.length + (view.occurrences.some((o) => !o.groupId) ? 1 : 0)
+/** 兼容仍查询可用模式的调用方。 */
+export function availableModes(_view: View): LayoutMode[] {
+  return ['vertical']
 }
 
-export function availableModes(view: View): LayoutMode[] {
-  const count = groupCount(view)
-  return ['vertical', ...(count >= 2 ? ['grid'] : [])] as LayoutMode[]
-}
-
-/**
- * 主动重排指定视图：'vertical'（单列纵向）或 'grid'（双列田字），基于真实高度全局协同跨组与跨列寻优。
- */
+/** 主动重排统一使用纵向求解，兼容传入历史 grid / columns 参数。 */
 export function relayoutView(
   map: KnowledgeMap,
   viewId: string,
-  mode: LayoutMode,
+  _mode: LayoutMode,
   heights: Heights,
 ): ViewLayout {
   const view = map.views.find((v) => v.id === viewId)
-  if (view && mode === 'columns') mode = groupCount(view) >= 2 ? 'grid' : 'vertical'
-  if (!view || !availableModes(view).includes(mode)) throw new Error('当前视图不支持此排列方式')
+  if (!view) throw new Error('当前视图不支持此排列方式')
   const relations = map.relations.filter((r) => view.relationIds.includes(r.id))
-  if (mode === 'vertical') {
-    const fresh = placeFreshBuckets(view, relations, heights, 48)
-    return { viewId, mode, nodes: fresh.nodes, groups: fresh.groups }
-  }
-
-  // 'grid' 模式：直接全视图双列实高实宽联合求解
-  const input = buildViewSolverInput(view, relations, heights, 'grid', GRID_GROUP_GAP)
-  const solved = solveGlobalViewLayout(input)
-
-  // 计算两列内真实左起偏移（若整列均未占 col 0 则整体贴左对齐，并保持同列分组统一 x 与 width）
-  const colMinX: [number, number] = [Infinity, Infinity]
-  const colMaxX: [number, number] = [-Infinity, -Infinity]
-  input.buckets.forEach((bucket, bi) => {
-    const col = bi % 2
-    for (const idx of bucket.nodeIndices) {
-      const r = solved.rects[idx]
-      if (r.x - GROUP_PAD_X < colMinX[col]) colMinX[col] = r.x - GROUP_PAD_X
-      if (r.x + r.width + GROUP_PAD_X > colMaxX[col]) colMaxX[col] = r.x + r.width + GROUP_PAD_X
-    }
-  })
-
-  const colWidth: [number, number] = [
-    colMinX[0] < Infinity ? colMaxX[0] - colMinX[0] : 320,
-    colMinX[1] < Infinity ? colMaxX[1] - colMinX[1] : 320,
-  ]
-  const colLeft: [number, number] = [42, 42 + colWidth[0] + GRID_GROUP_GAP]
-  const colShift: [number, number] = [
-    colMinX[0] < Infinity ? colLeft[0] - colMinX[0] : 0,
-    colMinX[1] < Infinity ? colLeft[1] - colMinX[1] : 0,
-  ]
-
-  const nodes: NodeLayout[] = []
-  const groups: GroupLayout[] = []
-  input.buckets.forEach((bucket, bi) => {
-    const col = bi % 2
-    const shiftX = colShift[col]
-    for (const idx of bucket.nodeIndices) {
-      nodes.push({
-        nodeId: input.nodeIds[idx],
-        x: solved.rects[idx].x + shiftX,
-        y: solved.rects[idx].y,
-        width: CARD_WIDTH,
-        manual: false,
-      })
-    }
-    if (bucket.groupId) {
-      groups.push({
-        groupId: bucket.groupId,
-        x: colLeft[col],
-        y: solved.groupTops[bi],
-        width: colWidth[col],
-        height: solved.groupBottoms[bi] - solved.groupTops[bi],
-      })
-    }
-  })
-
-  return { viewId, mode, nodes, groups }
+  return { viewId, mode: 'vertical', ...placeFreshBuckets(view, relations, heights, GROUP_GAP) }
 }
 
-/**
- * 局部整理指定视图（FR-012）：
- * - scope: 'unlocked' 钉死全部 manual: true 节点与全部分组外框（位移 0），仅重排未锁定节点并确保零重叠；
- * - scope: { groupId } 钉死其他全部分组及其成员（位移 0），仅重排目标分组内节点（可选紧凑重算目标组框）。
- */
+/** 整理整个视图，仅保留仍在本视图中的手动定位。 */
+export function organizeViewLayout(
+  map: KnowledgeMap,
+  current: ViewLayout | undefined,
+  viewId: string,
+  heights: Heights,
+): ViewLayout {
+  const view = map.views.find((v) => v.id === viewId)
+  const ids = new Set(view?.occurrences.map((o) => o.nodeId))
+  if (!current || !current.nodes.some((n) => n.manual && ids.has(n.nodeId))) {
+    return relayoutView(map, viewId, 'vertical', heights)
+  }
+  return relayoutViewPartial(map, { ...current, viewId, mode: 'vertical' }, heights, {
+    scope: 'unlocked',
+    refitGroups: true,
+  })
+}
+
+/** 局部整理始终保留手动定位。单组整理还保留其他分组及其成员的位置。 */
 export function relayoutViewPartial(
   map: KnowledgeMap,
   current: ViewLayout,
@@ -2341,155 +2179,132 @@ export function relayoutViewPartial(
   })
 
   const view = map.views.find((v) => v.id === current.viewId)
-  if (!view) return cloneCurrent()
+  const target = options.scope === 'unlocked' ? undefined : options.scope.groupId
+  if (!view || (target && !view.groups.some((g) => g.id === target))) return cloneCurrent()
+
+  const currentNodeById = new Map(current.nodes.map((n) => [n.nodeId, n]))
+  const pinnedNodes = new Map<string, NodeLayout>()
+  for (const occ of view.occurrences) {
+    const saved = currentNodeById.get(occ.nodeId)
+    if (saved && (saved.manual || (target && occ.groupId !== target))) {
+      pinnedNodes.set(occ.nodeId, { ...saved })
+    }
+  }
+
+  const fixedGroups = new Map<string, GroupLayout>()
+  for (const group of current.groups) {
+    if (!options.refitGroups || (target && group.groupId !== target)) fixedGroups.set(group.groupId, group)
+  }
+  if (
+    !target && !options.refitGroups && pinnedNodes.size === view.occurrences.length &&
+    view.groups.every((g) => fixedGroups.has(g.id))
+  ) return cloneCurrent()
 
   const relations = map.relations.filter((r) => view.relationIds.includes(r.id))
-  const mode: 'vertical' | 'grid' =
-    current.mode === 'grid' && groupCount(view) >= 2 ? 'grid' : 'vertical'
-  const currentNodeById = new Map(current.nodes.map((n) => [n.nodeId, n]))
-  const currentGroupById = new Map(current.groups.map((g) => [g.groupId, g]))
-
-  const pinnedNodes = new Map<string, NodeLayout>()
-  const pinnedBucketIds = new Set<string | undefined>()
-  const fixedGroups = new Map<string, GroupLayout>()
-
-  if (options.scope === 'unlocked') {
-    for (const g of current.groups) fixedGroups.set(g.groupId, g)
-    let unlockedCount = 0
-    for (const occ of view.occurrences) {
-      const saved = currentNodeById.get(occ.nodeId)
-      if (saved?.manual) pinnedNodes.set(occ.nodeId, { ...saved })
-      else unlockedCount++
-    }
-    if (unlockedCount === 0) return cloneCurrent()
-  } else {
-    const targetGroupId = options.scope.groupId
-    if (!view.groups.some((g) => g.id === targetGroupId)) return cloneCurrent()
-    for (const g of current.groups) fixedGroups.set(g.groupId, g)
-    const bucketIds: (string | undefined)[] = [
-      ...view.groups.map((g) => g.id),
-      ...(view.occurrences.some((o) => !o.groupId) ? [undefined] : []),
-    ]
-    for (const bid of bucketIds) {
-      if (bid !== targetGroupId) pinnedBucketIds.add(bid)
-    }
-    for (const occ of view.occurrences) {
-      if (occ.groupId !== targetGroupId) {
-        const saved = currentNodeById.get(occ.nodeId)
-        if (saved) pinnedNodes.set(occ.nodeId, { ...saved })
-      }
-    }
-  }
-
-  const input = buildViewSolverInput(view, relations, heights, mode, mode === 'grid' ? GRID_GROUP_GAP : 19, {
-    pinnedNodes,
-    pinnedBucketIds,
-    fixedGroups,
-  })
+  const input = buildViewSolverInput(view, relations, heights, GROUP_GAP, { pinnedNodes, fixedGroups })
   const solved = solveGlobalViewLayout(input)
+  const finalizedNodes = [...pinnedNodes.values()]
+  const nodeById = new Map(pinnedNodes)
+  const groups: GroupLayout[] = []
+  const keepBox = (groupId: string) => fixedGroups.has(groupId) && !(groupId === target && options.refitTargetGroup)
 
-  // 先锁定所有钉死节点（绝对 0 漂移），再校验未锁定节点并做零重叠物理安全保障。
-  const finalizedNodes: NodeLayout[] = []
-  const nodeById = new Map<string, NodeLayout>()
-  for (let i = 0; i < input.nodeIds.length; i++) {
-    const id = input.nodeIds[i]
-    if (input.isPinned[i]) {
-      const saved = pinnedNodes.get(id)!
-      finalizedNodes.push(saved)
-      nodeById.set(id, saved)
+  // 预留已有组标题和受固定节点限制的标题位置，防止前面分组的卡片避让时落入标题区。
+  const titles = new Map<string, Rect>()
+  for (const bucket of input.buckets) {
+    const { groupId, fixedBox } = bucket
+    if (!groupId) continue
+    if (fixedBox && keepBox(groupId)) {
+      titles.set(groupId, { ...fixedBox, height: GROUP_PAD_TOP })
+      continue
     }
+    const pinned = bucket.nodeIndices.filter((i) => input.isPinned[i])
+    if (!pinned.length && !fixedBox) continue
+    const gridLeft = fixedBox?.x ?? 42
+    const gridRight = gridLeft + (bucket.gridCols - 1) * COL_STEP + CARD_WIDTH + 2 * GROUP_PAD_X
+    const left = Math.min(bucket.isPinnedBucket ? Infinity : gridLeft, ...pinned.map((i) => input.pinnedX[i] - GROUP_PAD_X))
+    const right = Math.max(
+      bucket.isPinnedBucket ? -Infinity : gridRight,
+      ...pinned.map((i) => input.pinnedX[i] + input.pinnedW[i] + GROUP_PAD_X),
+    )
+    const y = Math.min(fixedBox?.y ?? Infinity, ...pinned.map((i) => input.pinnedY[i] - GROUP_PAD_TOP))
+    titles.set(groupId, { x: left, y, width: right - left, height: GROUP_PAD_TOP })
   }
 
-  for (let i = 0; i < input.nodeIds.length; i++) {
-    if (input.isPinned[i]) continue
-    const id = input.nodeIds[i]
-    const h = input.nodeH[i]
-    const cand: NodeLayout = {
-      nodeId: id,
-      x: solved.rects[i].x,
-      y: solved.rects[i].y,
-      width: CARD_WIDTH,
-      manual: false,
-    }
-    if (hasOverlap(cand.x, cand.y, cand.width, h, finalizedNodes, heights, view.id)) {
-      const bucket = input.buckets[input.nodeBucket[i]]
-      const baseX = bucket.fixedBox
-        ? bucket.fixedBox.x + GROUP_PAD_X
-        : mode === 'grid'
-          ? solved.colLefts[input.nodeBucket[i] % 2] + GROUP_PAD_X
-          : 42 + GROUP_PAD_X
-      const baseY = bucket.fixedBox
-        ? bucket.fixedBox.y + GROUP_PAD_TOP
-        : solved.groupTops[input.nodeBucket[i]] + GROUP_PAD_TOP
-      // 优先在所属分组网格空槽中寻找最近无重叠位置，避免把卡片推到极远处
-      let resolved = false
-      let bestSpot: { x: number; y: number; dist: number } | undefined
-      const maxSearchRows = Math.max(bucket.rows + 4, 8)
-      for (let r = 0; r < maxSearchRows; r++) {
-        const y = baseY + r * (h + ROW_GAP)
-        const colLimit = bucket.fixedBox ? bucket.gridCols : Math.max(3, bucket.gridCols)
-        for (let c = 0; c < colLimit; c++) {
-          const x = baseX + c * COL_STEP
-          if (hasOverlap(x, y, cand.width, h, finalizedNodes, heights, view.id)) continue
-          const dist = Math.hypot(x - cand.x, y - cand.y)
-          if (!bestSpot || dist < bestSpot.dist) bestSpot = { x, y, dist }
+  let occupiedBottom = -Infinity
+  for (const [bi, bucket] of input.buckets.entries()) {
+    const { groupId, fixedBox, nodeIndices } = bucket
+    const title = groupId ? titles.get(groupId) : undefined
+    const nextTop = bi === 0 ? 48 : occupiedBottom + GROUP_GAP
+    const top = title && (fixedBox || (bi === 0 && bucket.isPinnedBucket))
+      ? title.y
+      : Math.min(nextTop, title?.y ?? Infinity)
+    const baseX = (fixedBox?.x ?? 42) + GROUP_PAD_X
+    const baseY = top + GROUP_PAD_TOP
+
+    for (const i of nodeIndices) {
+      if (input.isPinned[i]) continue
+      const id = input.nodeIds[i]
+      const h = input.nodeH[i]
+      const cand: NodeLayout = {
+        nodeId: id,
+        x: solved.rects[i].x,
+        y: solved.rects[i].y + (top - solved.groupTops[bi]),
+        width: CARD_WIDTH,
+        manual: false,
+      }
+      const blocked = (x: number, y: number) => {
+        if (hasOverlap(x, y, CARD_WIDTH, h, finalizedNodes, heights, view.id)) return true
+        for (const [otherId, rect] of titles) {
+          if (otherId !== groupId && rectsOverlapWithMargin({ x, y, width: CARD_WIDTH, height: h }, rect, 0)) return true
+        }
+        return false
+      }
+      if (blocked(cand.x, cand.y)) {
+        // 优先尝试组内最近的可用网格槽位，再向下避让。
+        let bestSpot: { x: number; y: number; dist: number } | undefined
+        const maxSearchRows = Math.max(bucket.rows + 4, 8)
+        for (let r = 0; r < maxSearchRows; r++) {
+          const y = baseY + r * (h + ROW_GAP)
+          for (let c = 0; c < bucket.gridCols; c++) {
+            const x = baseX + c * COL_STEP
+            if (blocked(x, y)) continue
+            const dist = Math.hypot(x - cand.x, y - cand.y)
+            if (!bestSpot || dist < bestSpot.dist) bestSpot = { x, y, dist }
+          }
+        }
+        if (bestSpot) {
+          cand.x = bestSpot.x
+          cand.y = bestSpot.y
+        } else {
+          while (blocked(cand.x, cand.y)) cand.y += h + ROW_GAP
         }
       }
-      if (bestSpot) {
-        cand.x = bestSpot.x
-        cand.y = bestSpot.y
-        resolved = true
-      }
-      if (!resolved) {
-        while (hasOverlap(cand.x, cand.y, cand.width, h, finalizedNodes, heights, view.id)) {
-          cand.y += h + ROW_GAP
-        }
-      }
+      finalizedNodes.push(cand)
+      nodeById.set(id, cand)
     }
-    finalizedNodes.push(cand)
-    nodeById.set(id, cand)
-  }
 
-  // 保持节点输出顺序与视图 occurrences 一致（确定性输出）
-  const orderedNodes: NodeLayout[] = []
-  for (const occ of view.occurrences) {
-    const placed = nodeById.get(occ.nodeId)
-    if (placed) orderedNodes.push(placed)
-  }
-
-  let groups: GroupLayout[]
-  if (options.scope === 'unlocked' || !options.refitTargetGroup) {
-    groups = current.groups.map((g) => ({ ...g }))
-  } else {
-    const targetGroupId = options.scope.groupId
-    groups = current.groups.map((g) => {
-      if (g.groupId !== targetGroupId) return { ...g }
-      const inside = orderedNodes.filter((n) =>
-        view.occurrences.some((o) => o.groupId === targetGroupId && o.nodeId === n.nodeId),
-      )
-      if (!inside.length) return { ...g }
-      const left = Math.min(...inside.map((n) => n.x - GROUP_PAD_X))
-      const top = Math.min(g.y, ...inside.map((n) => n.y - GROUP_PAD_TOP))
-      const right = Math.max(...inside.map((n) => n.x + n.width + GROUP_PAD_X))
-      const bottom = Math.max(
-        top + 178,
-        ...inside.map((n) => n.y + nodeHeight(heights, view.id, n.nodeId) + GROUP_PAD_BOTTOM),
-      )
-      return { groupId: g.groupId, x: left, y: top, width: right - left, height: bottom - top }
-    })
-  }
-
-  // 确保未存的分组（若有）也完整保留
-  for (const g of view.groups) {
-    if (!groups.some((item) => item.groupId === g.id)) {
-      const oldG = currentGroupById.get(g.id)
-      if (oldG) groups.push({ ...oldG })
+    if (!groupId) continue
+    const inside = nodeIndices.map((i) => nodeById.get(input.nodeIds[i])!)
+    const bottom = Math.max(
+      top + 178,
+      ...inside.map((n) => n.y + nodeHeight(heights, view.id, n.nodeId) + GROUP_PAD_BOTTOM),
+    )
+    // 固定位置可能打破分组顺序，后续自由分组从所有已排组框和卡片的最下沿继续。
+    occupiedBottom = Math.max(occupiedBottom, bottom)
+    if (fixedBox && keepBox(groupId)) {
+      groups.push({ groupId, ...fixedBox })
+      occupiedBottom = Math.max(occupiedBottom, fixedBox.y + fixedBox.height)
+      continue
     }
+    const left = inside.length ? Math.min(...inside.map((n) => n.x - GROUP_PAD_X)) : baseX - GROUP_PAD_X
+    const right = inside.length ? Math.max(...inside.map((n) => n.x + n.width + GROUP_PAD_X)) : left + 320
+    groups.push({ groupId, x: left, y: top, width: right - left, height: bottom - top })
+    titles.set(groupId, { x: left, y: top, width: right - left, height: GROUP_PAD_TOP })
   }
 
   return {
     ...current,
-    nodes: orderedNodes,
+    nodes: view.occurrences.map((occ) => nodeById.get(occ.nodeId)!),
     groups,
   }
 }
