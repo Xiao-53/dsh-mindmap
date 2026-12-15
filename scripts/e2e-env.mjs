@@ -4,7 +4,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-const DEFAULT_DSH_FALLBACK = 'C:\\Users\\Xiao\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd'
+const DEFAULT_DSH_FALLBACK = path.join(
+  process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'),
+  'Programs', 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd',
+)
+const NODE_RANGE = '^24.22.3 || >=26.13.1'
 const DEFAULT_PORT = 3099
 const DEFAULT_SESSION = 'dsh-mindmap-e2e'
 const DEFAULT_ARTIFACTS = 'test-artifacts'
@@ -76,6 +80,31 @@ function resolveDshCmd() {
   if (fromPath && /\.(cmd|exe)$/i.test(fromPath)) return fromPath
   if (fs.existsSync(DEFAULT_DSH_FALLBACK)) return DEFAULT_DSH_FALLBACK
   throw new Error(`未找到 DSH CLI（PATH 及 ${DEFAULT_DSH_FALLBACK} 均不存在）`)
+}
+
+function supportsNode(version) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return false
+  const [major, minor, patch] = version.split('.').map(Number)
+  return (major === 24 && (minor > 22 || (minor === 22 && patch >= 3))) ||
+    (major === 26 && (minor > 13 || (minor === 13 && patch >= 1))) || major > 26
+}
+
+function prepareRuntime(dshCmd) {
+  const desktopNode = path.resolve(path.dirname(dshCmd), '../../primary-runtime/dependencies/node/bin/node.exe')
+  const current = process.versions.node
+  if (fs.existsSync(desktopNode) &&
+      fs.realpathSync.native(process.execPath).toLowerCase() !== fs.realpathSync.native(desktopNode).toLowerCase()) {
+    console.log(`当前 Node.js ${current}，支持范围 ${NODE_RANGE}，改用 DSH Desktop 内置 Node.js`)
+    const result = spawnSync(desktopNode, process.argv.slice(1), { stdio: 'inherit' })
+    if (result.error) throw result.error
+    process.exitCode = result.status ?? 1
+    return false
+  }
+  assert(supportsNode(current), `当前 Node.js ${current}，支持范围 ${NODE_RANGE}`)
+  // 让 npm 脚本中的 node 和 tsc 使用同一运行时。
+  process.env.PATH = path.dirname(process.execPath) + path.delimiter + process.env.PATH
+  console.log(`验证使用 Node.js ${current} (${process.execPath})，DSH CLI ${dshCmd}`)
+  return true
 }
 
 function resolveAgentBrowser() {
@@ -441,7 +470,7 @@ function killPidTree(pid, port) {
     const netstat = spawnSync('netstat.exe', ['-ano', '-p', 'tcp'], { encoding: 'utf8' })
     const lineMatch = (netstat.stdout ?? '')
       .split(/\r?\n/)
-      .filter(l => l.includes(`127.0.0.1:${port}`) && /\bLISTENING\b/i.test(l))
+      .filter(l => l.trim().split(/\s+/)[1] === `127.0.0.1:${port}` && /\bLISTENING\b/i.test(l))
     for (const line of lineMatch) {
       const listenerPid = Number(line.trim().split(/\s+/).at(-1))
       if (Number.isInteger(listenerPid) && listenerPid > 0) {
@@ -544,6 +573,7 @@ async function main() {
   }
 
   const dshCmd = resolveDshCmd()
+  if (!prepareRuntime(dshCmd)) return
 
   if (opts.command === 'layer1') {
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-mindmap-e2e-'))
@@ -555,7 +585,7 @@ async function main() {
       launched = await launchDetachedDshWeb(dshCmd, env, patchPath, opts.port, tmpHome, repoRoot)
       console.log('[PASS] Layer 1 无头快检（build + typecheck + --dump-config + 隔离 DSH Web 启动日志无异常）')
     } finally {
-      killPidTree(launched?.pid, opts.port)
+      if (launched) killPidTree(launched.pid, opts.port)
       await removeDirWithRetry(tmpHome)
     }
     return

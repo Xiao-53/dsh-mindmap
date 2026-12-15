@@ -2,15 +2,14 @@ import { closeEditSessions, disposeEditSessions } from './edit-session.ts'
 import { closeReadingControllers, disposeReadingControllers } from './reading-controller.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import { sessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
-import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { ReferenceInsert } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
-import type {
-  ReferenceInsert,
-  TokenSpan,
-} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import { defineStore } from '@deepseek-ai/dsh-client-store'
+import { sameWorkspaceKey } from '../shared/workspace-path.ts'
 import type { ReadingStore, ReadingState, Camera } from './reading-state.ts'
 import { createHostAdapter } from './host-adapter.ts'
 import { AtlasPane } from './AtlasPane.tsx'
@@ -21,6 +20,7 @@ export const ATLAS_KIND = 'dsh-mindmap'
 export const ATLAS_ID = 'dsh-mindmap/atlas'
 export interface AtlasNavigation {
   mapId?: string
+  workspaceKey?: string
   reference?: ReferenceSnapshot
   autoOpen?: boolean
 }
@@ -96,21 +96,22 @@ export function registerSidebar(ctx: Context, bodyEditor: NoteBodyEditor): void 
         store,
         inject: (sessionId) => {
           // 客户端和服务端共享 Context 声明，此入口由客户端 Session 服务提供。
-          const sessions = ctx.sessions as unknown as Pick<ISessions, 'binding'>
+          const sessions = ctx.sessions as unknown as ISessions
           const binding = sessions.binding(sessionId)
           return {
             bodyEditor,
             host: createHostAdapter(ctx, sessionId),
-            insertReference: (ref: ReferenceInsert, span: TokenSpan) => {
+            getSessionWorkspaceKey: () => sessionDirectory(sessions, sessionId),
+            addReference: (ref: ReferenceInsert, workspaceKey: string) => {
               if (
                 !binding ||
                 sessions.binding(sessionId) !== binding ||
-                ctx.sidebarRight.mounted.getSnapshot() !== sessionId
+                ctx.sidebarRight.mounted.getSnapshot() !== sessionId ||
+                !sameWorkspaceKey(workspaceKey, sessionDirectory(sessions, sessionId))
               )
                 return false
-              return ctx.conversation.input
-                .for(binding.ctx)
-                .insertReference(ref, span)
+              const input = ctx.conversation.input.for(binding.ctx)
+              return input.canInsertReferences() && input.addReferences([ref])
             },
           }
         },

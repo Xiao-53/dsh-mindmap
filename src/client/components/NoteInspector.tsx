@@ -63,12 +63,12 @@ export function NoteInspector({
   const readable = useRef<HTMLDivElement>(null)
   const scrollable = useRef<HTMLDivElement>(null)
   const close = useRef<HTMLButtonElement>(null)
-  const resize = useRef<{ x: number; width: number }>()
+  const resize = useRef<{ x: number; width: number } | undefined>(undefined)
   const [popup, setPopup] = useState({ x: 12, y: 60 })
   const [menu, setMenu] = useState(false)
   const [referenceFallback, setReferenceFallback] = useState(false)
-  const viewport = useRef<NoteViewport>()
-  const toggleScroll = useRef<{ top: number; anchor?: NoteViewportAnchor }>()
+  const viewport = useRef<NoteViewport | undefined>(undefined)
+  const toggleScroll = useRef<{ top: number; anchor?: NoteViewportAnchor } | undefined>(undefined)
   const markdown = snapshot.notes[node.id] ?? ''
   useLayoutEffect(() => {
     if (open) close.current?.focus({ preventScroll: true })

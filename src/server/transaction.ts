@@ -8,8 +8,8 @@ export interface TransactionPort {
 export class CommitError extends Error {
   code: string
   affectedPaths?: string[]
-  constructor(code: string, message: string, affectedPaths?: string[]) {
-    super(message)
+  constructor(code: string, message: string, affectedPaths?: string[], cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause })
     this.code = code
     if (affectedPaths?.length) this.affectedPaths = affectedPaths
   }
@@ -158,7 +158,7 @@ export class Transactions {
         throw new CommitError('recovery_required',`保留操作资料：${String(e)}；${String(recovery)}`, affectedPaths)
       }
       if(committed) return journal.result
-      throw new CommitError('failed_rolled_back',`提交失败，已回退：${String(e)}`)
+      throw new CommitError('failed_rolled_back',`提交失败，已回退：${String(e)}`, undefined, e)
     }
   }
 }

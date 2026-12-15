@@ -767,6 +767,7 @@ export interface MapRepository {
   purgeMaps(
     mapIds: readonly string[],
     version: string | null,
+    beforeStart?: () => void | Promise<void>,
   ): Promise<{ deletedIds: string[]; failures: { id: string; message: string }[]; library: LibraryState }>
   cleanupCreate(mapId: string, operationId: string): Promise<{ status: string; mapId: string; operationId: string; summary: string }>
   releaseFailedCreate(mapId: string, operationId: string, request: string, code: string): Promise<boolean>
@@ -1751,7 +1752,7 @@ export function createMapRepository(
 
     purgeMap,
 
-    async purgeMaps(mapIds, version) {
+    async purgeMaps(mapIds, version, beforeStart) {
       const ids = [...new Set(mapIds)]
       const wsKey = workspaceComparisonKey(workspaceKey)
       const libraryQueueKey = `${wsKey}\0__library__`
@@ -1779,6 +1780,7 @@ export function createMapRepository(
             }
           }
         }
+        await beforeStart?.()
         return storage.library.save(
           {
             ...current.data,

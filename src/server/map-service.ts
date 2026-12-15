@@ -128,7 +128,7 @@ export class MapService extends TypertRemoteService {
       ) {
         throw new AtlasError(
           'workspace_changed',
-          '来源会话的工作区已变化，拒绝读取或保存到另一个工作区',
+          '会话工作目录已变更，请刷新切换至当前工作目录',
         )
       }
 
@@ -140,24 +140,27 @@ export class MapService extends TypertRemoteService {
             ? `${wsKey}\0__purge__`
             : `${wsKey}\0${'mapId' in req ? req.mapId : ''}`
 
-      const run = async () => {
-        signal.throwIfAborted()
-        const writes = WRITE_OPS.has(req.op)
-        const session = writes ? this.ctx.sessions.get(workspaceFileScope.sessionId) : undefined
-        if (writes && !session) {
+      const resolveWritePolicy = () => {
+        const session = this.ctx.sessions.get(workspaceFileScope.sessionId)
+        if (!session) {
           throw new AtlasError('session_unavailable', '来源会话未加载，无法保存')
         }
-        const policy = writes ? this.ctx.sandboxPolicy.resolve({ session }) : undefined
-        if (policy?.mode === 'read-only') {
+        const policy = this.ctx.sandboxPolicy.resolve({ session })
+        if (policy.mode === 'read-only') {
           throw new AtlasError(
             'permission_denied',
             '当前会话为只读，布局保留在内存；切换到允许工作区写入的会话后可重试',
           )
         }
-        if (policy && !sameWorkspaceKey(policy.workspaceRoot, workspaceFileScope.workspaceRoot)) {
-          throw new AtlasError('workspace_changed', '会话写入工作区已变化')
+        if (!sameWorkspaceKey(policy.workspaceRoot, workspaceFileScope.workspaceRoot)) {
+          throw new AtlasError('workspace_changed', '会话工作目录已变更，请刷新切换至当前工作目录')
         }
+        return policy
+      }
 
+      const run = async () => {
+        signal.throwIfAborted()
+        const policy = WRITE_OPS.has(req.op) ? resolveWritePolicy() : undefined
         const repo = createDshMapRepository(this.ctx, workspaceFileScope, signal, policy)
 
         if (req.op === 'list') return repo.listLibraryAndMaps()
@@ -165,7 +168,11 @@ export class MapService extends TypertRemoteService {
         if (req.op === 'saveLibrary') return repo.saveLibrary(req.data, req.version)
         if (req.op === 'cleanupCreate') return repo.cleanupCreate(req.mapId, req.operationId)
         if (req.op === 'compactRetired') return repo.compactRetired(req.keepRecent)
-        if (req.op === 'purge') return repo.purgeMaps(req.mapIds, req.version)
+        if (req.op === 'purge') {
+          return repo.purgeMaps(req.mapIds, req.version, () => {
+            resolveWritePolicy()
+          })
+        }
         if (req.op === 'recoverMap') {
           const currentLibrary = (await repo.readLibrary()).data
           if (currentLibrary.purgedMapIds?.includes(req.mapId)) {

@@ -40,8 +40,8 @@ export function NodeCard({
   onDragEnd?: () => void
   locked?: boolean
 }) {
-  const drag = useRef<{ pointer: number; x: number; y: number; ox: number; oy: number; scale: number; active: boolean }>()
-  const pendingMove = useRef<{x:number;y:number}>()
+  const drag = useRef<{ pointer: number; x: number; y: number; ox: number; oy: number; scale: number; active: boolean } | undefined>(undefined)
+  const pendingMove = useRef<{x:number;y:number} | undefined>(undefined)
   const moveFrame = useRef(0)
   const moveHandler = useRef(onMove)
   moveHandler.current = onMove

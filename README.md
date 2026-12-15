@@ -20,7 +20,10 @@
 
 ## 环境要求
 
-- DSH `0.2.2-alpha.3` ~ `0.2.x`（已于 `0.2.2-rc.3`、`0.2.2-rc.5` 验证），使用原生侧栏，无需 Better Sidebar。
+- 插件 `0.5.x` 面向 DSH `>=0.3.0-rc.2 <0.4.0-0`，要求 Node.js `^24.22.3 || >=26.13.1`。
+- 旧宿主 DSH `0.2.x` 请继续使用插件 `0.4.x`（支持 `0.2.2-alpha.3` 起的 `0.2.x`，已于 `0.2.2-rc.3`、`0.2.2-rc.5` 验证）。
+
+两个系列均使用原生侧栏，无需 Better Sidebar。安装前请按宿主版本选择对应的已发布版本。
 
 ## 安装
 
@@ -46,7 +49,7 @@ npm 包名：@xiao-53/dsh-mindmap
 
 ### 方式二：通过 GitHub Release 安装包安装
 
-前往 [最新 Release](https://github.com/Xiao-53/dsh-mindmap/releases/latest) 下载 `xiao-53-dsh-mindmap-<版本>.tgz`，然后执行：
+前往 [Releases](https://github.com/Xiao-53/dsh-mindmap/releases) 下载与宿主匹配的 `xiao-53-dsh-mindmap-<版本>.tgz`，然后执行：
 
 ```powershell
 dsh plugin --profile <当前profile> add <安装包绝对路径>/xiao-53-dsh-mindmap-<版本>.tgz

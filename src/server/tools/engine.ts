@@ -10,7 +10,7 @@ import { defaultRepositoryCache, fileMutations, overlayFiles, type MapRepository
 import { AtlasError, errorCode, inspectCreatePlaceholder, listMapHeaders, mapPath, readSnapshot, type MapFilePort } from '../map-files.ts'
 import { serializeMap } from '../map-queue.ts'
 import { readAuthoringGuides } from '../prompts/authoring.ts'
-import { Transactions, type TransactionPort } from '../transaction.ts'
+import { CommitError, Transactions, type TransactionPort } from '../transaction.ts'
 import type { DraftPort, SavedDslDraft } from './draft-storage.ts'
 import {
   compileApplyProposal,
@@ -144,6 +144,7 @@ export const ATLAS_TOOLS: readonly AtlasToolDef[] = [
 export interface AtlasToolEnv {
   workspaceRoot: string
   readOnly: boolean
+  assertWritableWorkspace?(): void | Promise<void>
   signal: AbortSignal
   repository?: MapRepository
   port: MapFilePort
@@ -195,6 +196,19 @@ function extractDiagnostics(e: unknown): Diagnostic[] {
     return (e as { diagnostics: Diagnostic[] }).diagnostics
   }
   return []
+}
+
+export function toolErrorOrRethrowCancellation(e: unknown, signal: AbortSignal, extra?: ToolErrorExtra): AtlasToolError {
+  if (e instanceof AtlasToolError) return e
+  if (signal?.aborted) {
+    // 仅安全回滚可以还原取消原因，清理或恢复失败仍须报告实际错误。
+    const reason = e instanceof CommitError && e.code === 'failed_rolled_back' ? e.cause : e
+    if (
+      !(reason instanceof AtlasError || reason instanceof AtlasToolError || reason instanceof CommitError) &&
+      (reason === signal.reason || (reason instanceof Error && reason.name === 'AbortError'))
+    ) throw reason
+  }
+  return new AtlasToolError(errorCode(e), e instanceof Error ? e.message : String(e), extractDiagnostics(e), extra)
 }
 
 function formatSaveReceipt(
@@ -266,17 +280,13 @@ export class AtlasToolEngine {
         this.invoke(name, raw, env),
       )
     } catch (e) {
-      if (e instanceof AtlasToolError) throw e
-      throw new AtlasToolError(
-        errorCode(e),
-        e instanceof Error ? e.message : String(e),
-        extractDiagnostics(e),
-      )
+      throw toolErrorOrRethrowCancellation(e, env.signal)
     }
   }
 
   private async invoke(name: AtlasToolName, raw: unknown, env: AtlasToolEnv): Promise<any> {
     const { port, drafts, signal } = env
+    signal?.throwIfAborted()
     if (name === 'atlas_list') {
       listSchema.parse(raw)
       const library = (await env.readLibrary()).data
@@ -295,12 +305,14 @@ export class AtlasToolEngine {
     if (name === 'atlas_cleanup_create') {
       const args = cleanupCreateSchema.parse(raw)
       if (env.readOnly) throw new AtlasError('permission_denied', '只读会话不能清理创建记录')
+      await env.assertWritableWorkspace?.()
       if (env.requestApproval) {
         const approved = await env.requestApproval(
           `清理未完成创建 ${args.mapId}，作废原请求 ${args.operationId}；不会删除完整地图。`,
           name,
         )
         if (!approved) throw new AtlasError('approval_required', '清理未获宿主授权')
+        await env.assertWritableWorkspace?.()
       }
       return env.cleanupCreate(args.mapId, args.operationId)
     }
@@ -316,8 +328,9 @@ export class AtlasToolEngine {
     ).parse(raw)
 
     // 只读权限前置校验：确保只读模式下绝不向 .drafts/ 写入任何草稿文件。
-    if ((name === 'atlas_create' || name === 'atlas_apply') && env.readOnly) {
-      throw new AtlasError('permission_denied', '当前会话为只读')
+    if (name === 'atlas_create' || name === 'atlas_apply') {
+      if (env.readOnly) throw new AtlasError('permission_denied', '当前会话为只读')
+      await env.assertWritableWorkspace?.()
     }
 
     const libraryState = (await env.readLibrary()).data
@@ -414,7 +427,6 @@ export class AtlasToolEngine {
 
         let reservationReady = false
         try {
-          signal.throwIfAborted()
           if (await txPort.read('.transactions/discarded-create.json')) {
             throw new AtlasError('create_discarded', '创建请求已被清理并作废，停止占位')
           }
@@ -434,6 +446,7 @@ export class AtlasToolEngine {
               throw new AtlasError('unknown_directory', '不接管已有未知目录、已清理或非空创建目录')
             }
           }
+          signal?.throwIfAborted()
           reservationReady = true
           if (!latestReservation) await txPort.put(reservationPath, request, null)
 
@@ -457,7 +470,7 @@ export class AtlasToolEngine {
             proposal.warningReport,
           )
           const verifyCreate = async () => {
-            signal.throwIfAborted()
+            signal?.throwIfAborted()
             if (await txPort.read('.transactions/discarded-create.json')) {
               throw new AtlasError('create_discarded', '创建请求已被清理并作废，停止提交')
             }
@@ -514,11 +527,7 @@ export class AtlasToolEngine {
           throw e
         }
       } catch (e) {
-        if (savedDraft) {
-          if (e instanceof AtlasToolError) throw e
-          throw new AtlasToolError(errorCode(e), e instanceof Error ? e.message : String(e), extractDiagnostics(e), savedDraft)
-        }
-        throw e
+        throw toolErrorOrRethrowCancellation(e, signal, savedDraft)
       }
     }
 
@@ -776,7 +785,7 @@ export class AtlasToolEngine {
           preview.fingerprint === snapshot.fingerprint &&
           preview.request === proposal.previewRequestHash
 
-        if (!validPreview) {
+        const previewRequired = () => {
           const token = this.createPreviewToken({
             workspace: env.workspaceRoot,
             mapId,
@@ -784,7 +793,7 @@ export class AtlasToolEngine {
             request: proposal.previewRequestHash,
             removals: proposal.removals,
           })
-          throw new AtlasToolError(
+          return new AtlasToolError(
             'preview_required',
             '删除影响须确认：请核对 removals 后携带本次返回的 previewToken 再次调用 atlas_apply 提交',
             [],
@@ -797,9 +806,12 @@ export class AtlasToolEngine {
             },
           )
         }
+        if (!validPreview) throw previewRequired()
         if (!preview.approved && env.requestApproval) {
           const approved = await env.requestApproval('删除影响：' + proposal.removals.join('、'), name)
           if (!approved) throw new AtlasError('approval_required', '删除未获宿主授权')
+          await env.assertWritableWorkspace?.()
+          if (Date.now() - preview.createdAt > PREVIEW_TTL_MS) throw previewRequired()
           preview.approved = true
         }
       }
@@ -832,7 +844,7 @@ export class AtlasToolEngine {
       )
 
       const verifyApply = async () => {
-        signal.throwIfAborted()
+        signal?.throwIfAborted()
         if (await txPort.read('.transactions/discarded-create.json')) {
           throw new AtlasError('create_discarded', '创建请求已被清理并作废，停止提交')
         }
@@ -881,11 +893,7 @@ export class AtlasToolEngine {
       if (args.previewToken) this.previews.delete(args.previewToken)
       return saved
     } catch (e) {
-      if (savedDraft) {
-        if (e instanceof AtlasToolError) throw e
-        throw new AtlasToolError(errorCode(e), e instanceof Error ? e.message : String(e), extractDiagnostics(e), savedDraft)
-      }
-      throw e
+      throw toolErrorOrRethrowCancellation(e, signal, savedDraft)
     }
   }
 }

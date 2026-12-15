@@ -1,5 +1,15 @@
 # DSH 官方文档与工具索引
 
+## 当前目标宿主
+
+插件 `0.5.x` 面向 DSH `>=0.3.0-rc.2 <0.4.0-0`，开发、构建和验证使用 Node.js `^24.22.3 || >=26.13.1`。旧宿主 DSH `0.2.x` 继续使用插件 `0.4.x`。
+
+按[验证指南](../specs/018-dsh-030-adaptation/quickstart.md)分别记录开发机 Node.js、DSH CLI 和桌面内置运行时版本。隔离验证以 DSH `0.3.0-rc.2` 为基线，`scripts/e2e-env.mjs` 优先使用 DSH Desktop 内置 Node.js。
+
+治理待办（FR-012）：[项目宪章](../.specify/memory/constitution.md)中的目标宿主仍为 `v0.2.2-rc.3`，待用户确认后单独修订。
+
+## 早期调研记录
+
 核查日期：2026-11-14。项目名称：`dsh-mindmap`；工作区根目录为当前 `learn/`，未另建嵌套项目目录。
 本页只记录资料入口与工具状态，不确定插件形态、依赖、实现方式或界面设计。
 
@@ -23,7 +33,7 @@ Archify 的结构化数据与统一渲染机制见 [Archify 调研](archive/earl
 | [插件打包与安装](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.md) | 安装、发布与版本兼容规则 |
 | [扩展参考](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cookbook/extension-cookbook.md) | 扩展点文档导航 |
 | [子系统索引](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/README.md) | 查找交互、会话及客户端契约 |
-| [侧面板参考](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/sidebar-right.md) | 查询侧面板契约；本项目已确认原生侧栏，目标版本依据见侧栏调研 |
+| [侧面板参考](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/sidebar-right.md) | 查询原生侧栏契约，当前目标版本依据见[宿主适配规范](../specs/018-dsh-030-adaptation/spec.md) |
 | [Web Client Slots](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/slots.md) | 查询 UI 扩展点；不代表已选择前端方案 |
 | [扩展与运行时检查](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/extensions.md) | 查询动态扩展、运行时检查和 Inspector 服务 |
 | [CLI 参考](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cli-help.md) | 核对 `dsh`、`dsh plugin` 等命令 |

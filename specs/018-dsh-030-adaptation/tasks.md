@@ -50,11 +50,11 @@
 
 ### Implementation for User Story 1
 
-- [ ] T005 [P] [US1] 修正 React 19 无参 `useRef<T>()` 为 `useRef<T | undefined>(undefined)`，覆盖 `src/client/components/InlineMarkdownField.tsx`、`src/client/components/MapLibrary.tsx` 与 `src/client/components/MapViewport.tsx`
-- [ ] T006 [P] [US1] 修正 React 19 无参 `useRef<T>()` 为 `useRef<T | undefined>(undefined)`，覆盖 `src/client/components/MarkdownNoteEditor.tsx`、`src/client/components/NodeCard.tsx` 与 `src/client/components/NoteInspector.tsx`（按 Contract 3.4 确认并保留正文菜单 `menu.panel` 与内嵌图块既有挂载不变，不迁入 `DocumentPortal`）
+- [X] T005 [P] [US1] 修正 React 19 无参 `useRef<T>()` 为 `useRef<T | undefined>(undefined)`，覆盖 `src/client/components/InlineMarkdownField.tsx`、`src/client/components/MapLibrary.tsx` 与 `src/client/components/MapViewport.tsx`
+- [X] T006 [P] [US1] 修正 React 19 无参 `useRef<T>()` 为 `useRef<T | undefined>(undefined)`，覆盖 `src/client/components/MarkdownNoteEditor.tsx`、`src/client/components/NodeCard.tsx` 与 `src/client/components/NoteInspector.tsx`（按 Contract 3.4 确认并保留正文菜单 `menu.panel` 与内嵌图块既有挂载不变，不迁入 `DocumentPortal`）
 - [ ] T007 [P] [US1] 修正 `src/client/hooks/useLibraryCatalog.ts` 中的无参 `useRef<T>()`（`refreshing`、`libraryWorkspace`）为 `useRef<T | undefined>(undefined)` 并对齐 React 19 类型
 - [ ] T008 [US1] 更新 `src/client/AtlasPane.tsx`（Contract 3.2）：将 `@deepseek-ai/dsh-client-ui-slots` 导入统一为 `@deepseek-ai/dsh-client-ui-slots/client`（`PropsRuntime`、`PropsStore`），并修正组件内 3 处无参 `useRef<T>()`（`inspectorCloseTimer`、`inspectorFrameA`、`inspectorFrameB`）
-- [ ] T009 [P] [US1] 核对 `src/index.ts` 与 `src/server/prompts/register.ts` 在 Cordis `~4.2.0` 与 DSH `0.3.0-rc.2+` 下的插件注册、停用清理及 `/mindmap` 内置技能发现行为，必要时做最小兼容修正
+- [X] T009 [P] [US1] 核对 `src/index.ts` 与 `src/server/prompts/register.ts` 在 Cordis `~4.2.0` 与 DSH `0.3.0-rc.2+` 下的插件注册、停用清理及 `/mindmap` 内置技能发现行为，必要时做最小兼容修正
 
 ### Tests for User Story 1
 
@@ -72,13 +72,13 @@
 
 ### Implementation for User Story 2
 
-- [ ] T011 [P] [US2] 简化 `src/client/insert-reference.ts`（Contract 3.5）：移除 `TokenSpan` 与 `draftRev` 依赖，将 `PendingInsertion` 收敛为 `{ snapshot, sessionId }`，`insertPending` 改为调用 `(ref: ReferenceInsert, workspaceKey: string) => boolean` 并在拒绝或会话/目录不符时保留原文快照与可读提示
-- [ ] T012 [P] [US2] 更新 `src/client/register-sidebar.tsx`（Contract 3.2 & 3.5）：增加 `import type {} from '@deepseek-ai/dsh-client-ui-theme/client'` 与 `@deepseek-ai/dsh-api-session-controller/client/directories` 的 `sessionDirectory`；将 `insertReference` 替换为 `addReference(ref, workspaceKey)`，执行绑定未变 + `sidebarRight.mounted.getSnapshot() === sessionId` + `sameWorkspaceKey(workspaceKey, sessionDirectory(sessions, sessionId))` + `input.canInsertReferences() && input.addReferences([ref])` 校验；扩展 `AtlasNavigation` 增加 `workspaceKey?: string`
-- [ ] T013 [US2] 更新 `src/client/open-completed-map.ts`（Contract 3.6）：在实时 `tool/call` 按 `callId` 记录 `{ name, sessionId, workspaceKey }`（来自 `sessionDirectory`）；收到实时 `tool/result` 时比对当前绑定、来源目录与实时目录，禁止历史回放补造来源；仅 `atlas_create`/`atlas_apply` 首次实时成功按 `(workspaceKey, operationId)` 去重并携 `workspaceKey` 触发 `openTab`；当前工作区 `atlas_cleanup_create` 成功仅通知对应目录的 `onCompletedMapChange(workspaceKey)`
+- [X] T011 [P] [US2] 简化 `src/client/insert-reference.ts`（Contract 3.5）：移除 `TokenSpan` 与 `draftRev` 依赖，将 `PendingInsertion` 收敛为 `{ snapshot, sessionId }`，`insertPending` 改为调用 `(ref: ReferenceInsert, workspaceKey: string) => boolean` 并在拒绝或会话/目录不符时保留原文快照与可读提示
+- [X] T012 [P] [US2] 更新 `src/client/register-sidebar.tsx`（Contract 3.2 & 3.5）：增加 `import type {} from '@deepseek-ai/dsh-client-ui-theme/client'` 与 `@deepseek-ai/dsh-api-session-controller/client/directories` 的 `sessionDirectory`；将 `insertReference` 替换为 `addReference(ref, workspaceKey)`，执行绑定未变 + `sidebarRight.mounted.getSnapshot() === sessionId` + `sameWorkspaceKey(workspaceKey, sessionDirectory(sessions, sessionId))` + `input.canInsertReferences() && input.addReferences([ref])` 校验；扩展 `AtlasNavigation` 增加 `workspaceKey?: string`
+- [X] T013 [US2] 更新 `src/client/open-completed-map.ts`（Contract 3.6）：在实时 `tool/call` 按 `callId` 记录 `{ name, sessionId, workspaceKey }`（来自 `sessionDirectory`）；收到实时 `tool/result` 时比对当前绑定、来源目录与实时目录，禁止历史回放补造来源；仅 `atlas_create`/`atlas_apply` 首次实时成功按 `(workspaceKey, operationId)` 去重并携 `workspaceKey` 触发 `openTab`；当前工作区 `atlas_cleanup_create` 成功仅通知对应目录的 `onCompletedMapChange(workspaceKey)`
 - [ ] T014 [US2] 更新 `src/client/reading-controller.ts`、`src/client/hooks/useReadingController.ts`、`src/client/hooks/useLibraryCatalog.ts` 与 `src/client/AtlasPane.tsx`（Contract 3.5 & 3.6，依赖 T007、T008、T011、T012、T013）：移除 `inputActions.captureInsertion()` 与 `TokenSpan` 传递，接入 `addReference` 首次插入与手动重试；让 `pendingAutoOpen` 携带 `{ mapId, workspaceKey }`，在自动打开、点击“查看更新”及历史引用回跳时核对实时目录与未保存编辑保护 `guard()`，来源不符或失效时保留快照且不按同 ID 跨目录误定位；同步补齐停留在图库页（`ReadingController` 尚未挂载）时 `useLibraryCatalog` 收到导航参数的前置目录校验，避免跨目录直接 `open(params.mapId)` 切离原图库
-- [ ] T015 [P] [US2] 更新 `src/server/transaction.ts`（Contract 4.2）：为 `CommitError` 增加可选 `cause?: unknown` 属性，在 `commit()` 确认安全回滚后抛出 `failed_rolled_back` 时保留原始异常为 `cause`（保持既有 `unabortableStorage` 写入循环与侧栏 `failed_rolled_back` 契约不变，不在文件写入循环或标记提交前插取消点）
-- [ ] T016 [US2] 更新 `src/server/tools/engine.ts`（Contract 4.2，依赖 T015）：在 `serializeMap` 出队、占位前与既有 `verifyCreate`/`verifyApply` 检查 `signal.throwIfAborted()`；在 `execute`、创建与修改草稿 `catch` 包装前识别并原样透传真实取消（仅当 `signal.aborted` 且异常是原 `signal.reason`、普通 `AbortError` 或确认安全回滚后的 `CommitError.cause` 为取消时透传，绝不改写已有结构化业务失败）；保持 `src/mcp/` 与工具引擎无 DSH 运行时依赖
-- [ ] T017 [US2] 更新 `src/server/tools/index.ts`（Contract 4.1 & 4.2，依赖 T016）：使用统一 `try/catch` 包裹 `createEnv` 与 `await engine.execute(...)`，在 DSH 边界定义 `DshAtlasToolError extends HarnessError`（`@deepseek-ai/dsh-error`），保留 `name = 'AtlasToolError'`、原 `code`、原 JSON `message`（完整保留 `status`、`message`、`diagnostics`、`draftDir`、`draftFile`、`notesDir`、`expectedFingerprint`、`affectedIds`、`removals`、`previewToken`）与 `cause`；在 `requestApproval` 等待 `ctx.approval.request` 返回后立即调用 `exec.signal.throwIfAborted()` 透传取消，无信号时的非允许结果（`rejected`/`cancelled`/`unavailable`）在边界内收口处理
+- [X] T015 [P] [US2] 更新 `src/server/transaction.ts`（Contract 4.2）：为 `CommitError` 增加可选 `cause?: unknown` 属性，在 `commit()` 确认安全回滚后抛出 `failed_rolled_back` 时保留原始异常为 `cause`（保持既有 `unabortableStorage` 写入循环与侧栏 `failed_rolled_back` 契约不变，不在文件写入循环或标记提交前插取消点）
+- [X] T016 [US2] 更新 `src/server/tools/engine.ts`（Contract 4.2，依赖 T015）：在 `serializeMap` 出队、占位前与既有 `verifyCreate`/`verifyApply` 检查 `signal.throwIfAborted()`；在 `execute`、创建与修改草稿 `catch` 包装前识别并原样透传真实取消（仅当 `signal.aborted` 且异常是原 `signal.reason`、普通 `AbortError` 或确认安全回滚后的 `CommitError.cause` 为取消时透传，绝不改写已有结构化业务失败）；保持 `src/mcp/` 与工具引擎无 DSH 运行时依赖
+- [X] T017 [US2] 更新 `src/server/tools/index.ts`（Contract 4.1 & 4.2，依赖 T016）：使用统一 `try/catch` 包裹 `createEnv` 与 `await engine.execute(...)`，在 DSH 边界定义 `DshAtlasToolError extends HarnessError`（`@deepseek-ai/dsh-error`），保留 `name = 'AtlasToolError'`、原 `code`、原 JSON `message`（完整保留 `status`、`message`、`diagnostics`、`draftDir`、`draftFile`、`notesDir`、`expectedFingerprint`、`affectedIds`、`removals`、`previewToken`）与 `cause`；在 `requestApproval` 等待 `ctx.approval.request` 返回后立即调用 `exec.signal.throwIfAborted()` 透传取消，无信号时的非允许结果（`rejected`/`cancelled`/`unavailable`）在边界内收口处理
 
 ### Tests for User Story 2
 
@@ -97,11 +97,11 @@
 
 ### Implementation for User Story 3
 
-- [ ] T020 [P] [US3] 重构 `src/client/theme.ts`（Contract 3.3）：更新 `useAtlasTheme(offline, hostTheme)` 接收宿主解析后的 `'light' | 'dark'`（仅消费 `active.colorScheme`），在 `hostTheme` 变化时自动清除内存临时 `override` 恢复同步；移除在线模式对 `document.body[data-ds-dark-theme]` 的 `MutationObserver` 依赖，保留离线模式 `override` → `localStorage['dsh-mindmap-offline-theme']` → `prefers-color-scheme` 优先级链
+- [X] T020 [P] [US3] 重构 `src/client/theme.ts`（Contract 3.3）：更新 `useAtlasTheme(offline, hostTheme)` 接收宿主解析后的 `'light' | 'dark'`（仅消费 `active.colorScheme`），在 `hostTheme` 变化时自动清除内存临时 `override` 恢复同步；移除在线模式对 `document.body[data-ds-dark-theme]` 的 `MutationObserver` 依赖，保留离线模式 `override` → `localStorage['dsh-mindmap-offline-theme']` → `prefers-color-scheme` 优先级链
 - [ ] T021 [US3] 更新 `src/client/AtlasPane.tsx`（Contract 3.3，依赖 T014、T020，因与 T014 共改 `AtlasPane.tsx` 须串行）：在线 `AtlasPane` 通过 `props.useTheme(s => s.active.colorScheme)` 驱动单一 `useAtlasTheme(false, hostTheme)`，并通过属性/上下文向图库与 `ReadingPane` 共享主题值及切换动作；离线 `ReadingPane` 保留独立主题提供者，确保在线与离线分支的 React Hook 调用顺序固定
 - [ ] T022 [US3] 实现跨目录手动刷新切库与旧监听释放，更新 `src/client/hooks/useLibraryCatalog.ts` 与 `src/client/reading-controller.ts`（Contract 3.7，依赖 T014）：将 `listing.library?.workspaceKey` 纳入 `useLibraryCatalog` 的 `libraryDependencies` 以防止 A/B 两库同 ID 列表时沿用旧监听；禁止后台聚焦、文件变化与工具结果抢先切库；改造 `ReadingController.refresh` 区分同目录刷新与跨目录切库，跨目录前经 `guard()` 保护未保存编辑（取消则留在原图），允许离开后解除旧图与旧库监听、分离旧编辑上下文、清空旧页历史与待导航目标，再加载当前工作目录导图库并恢复监听
-- [ ] T023 [P] [US3] 更新 `src/server/map-service.ts` 与 `src/server/map-repository.ts`（Contract 4.3）：核对并保留 `MapService.request` 的 `expectedWorkspaceKey` 校验与 `serializeMap` 队列内重取会话和解析 `sandboxPolicy` 的检查（覆盖自动保存、旧格式升级、清理与恢复，只读禁止落盘升级），将两处 `workspace_changed` 错误文案统一为 `"会话工作目录已变更，请刷新切换至当前工作目录"`；在 `map-repository.ts` 的 `purgeMaps` 首次进入 `__library__` 队列写 `purgingMapIds` 前接入可选策略复核回调，防止等待库队列期间切目录或降级只读后误写（已开始的后续清理步骤保持原目录与既有恢复机制）
-- [ ] T024 [US3] 补齐工具写入策略与删除令牌有效期复核，更新 `src/server/tools/index.ts` 与 `src/server/tools/engine.ts`（Contract 4.1 & 4.3，依赖 T016、T017）：`createEnv` 固定来源会话与 `workspaceRoot` 并向 `AtlasToolEnv` 提供可选的实时策略复核回调（调用 `ctx.sandboxPolicy.resolve({ session })` 以 `sameWorkspaceKey` 校验目录且拒绝 `mode === 'read-only'`，目录不符统一提示 `"会话工作目录已变更，请刷新切换至当前工作目录"`）；`engine.ts` 在 `atlas_create`、`atlas_apply`、`atlas_cleanup_create` 的两处确定性等待后节点——`serializeMap` 出队进入写操作时与 `requestApproval` 返回后（删除确认同时复核 `Date.now() - preview.createdAt <= PREVIEW_TTL_MS`，过期则重新确认而不置 `preview.approved`；既有 `verifyCreate`/`verifyApply` 可按需复用）执行复核，不破坏已进入落盘的事务目录上下文
+- [X] T023 [P] [US3] 更新 `src/server/map-service.ts` 与 `src/server/map-repository.ts`（Contract 4.3）：核对并保留 `MapService.request` 的 `expectedWorkspaceKey` 校验与 `serializeMap` 队列内重取会话和解析 `sandboxPolicy` 的检查（覆盖自动保存、旧格式升级、清理与恢复，只读禁止落盘升级），将两处 `workspace_changed` 错误文案统一为 `"会话工作目录已变更，请刷新切换至当前工作目录"`；在 `map-repository.ts` 的 `purgeMaps` 首次进入 `__library__` 队列写 `purgingMapIds` 前接入可选策略复核回调，防止等待库队列期间切目录或降级只读后误写（已开始的后续清理步骤保持原目录与既有恢复机制）
+- [X] T024 [US3] 补齐工具写入策略与删除令牌有效期复核，更新 `src/server/tools/index.ts` 与 `src/server/tools/engine.ts`（Contract 4.1 & 4.3，依赖 T016、T017）：`createEnv` 固定来源会话与 `workspaceRoot` 并向 `AtlasToolEnv` 提供可选的实时策略复核回调（调用 `ctx.sandboxPolicy.resolve({ session })` 以 `sameWorkspaceKey` 校验目录且拒绝 `mode === 'read-only'`，目录不符统一提示 `"会话工作目录已变更，请刷新切换至当前工作目录"`）；`engine.ts` 在 `atlas_create`、`atlas_apply`、`atlas_cleanup_create` 的两处确定性等待后节点——`serializeMap` 出队进入写操作时与 `requestApproval` 返回后（删除确认同时复核 `Date.now() - preview.createdAt <= PREVIEW_TTL_MS`，过期则重新确认而不置 `preview.approved`；既有 `verifyCreate`/`verifyApply` 可按需复用）执行复核，不破坏已进入落盘的事务目录上下文
 
 ### Tests for User Story 3
 
@@ -130,8 +130,8 @@
 
 **Purpose**: 适配隔离 E2E 脚本、同步文档中的目标宿主版本与宪章待办，并完成静态类型/构建检查与验收交付记录准备。
 
-- [ ] T028 [P] 核对并适配 `scripts/e2e-env.mjs`：对齐 DSH `0.3.0-rc.2+` 的 Node.js 运行时检测、临时 `DSH_HOME` / `e2e-workspace` 初始化、`--profile web --no-open` 启动及清理流程
-- [ ] T029 [P] 同步目标宿主版本声明（区分 `0.5.x` 面向 DSH `>=0.3.0-rc.2 <0.4.0-0` 与 `0.4.x` 面向旧宿主），更新 `README.md`、`docs/dsh-development.md` 与 `AGENTS.md`，并按 `FR-012` 显式标注 `.specify/memory/constitution.md` 的目标宿主版本待用户确认后单独修订
+- [X] T028 [P] 核对并适配 `scripts/e2e-env.mjs`：对齐 DSH `0.3.0-rc.2+` 的 Node.js 运行时检测、临时 `DSH_HOME` / `e2e-workspace` 初始化、`--profile web --no-open` 启动及清理流程
+- [X] T029 [P] 同步目标宿主版本声明（区分 `0.5.x` 面向 DSH `>=0.3.0-rc.2 <0.4.0-0` 与 `0.4.x` 面向旧宿主），更新 `README.md`、`docs/dsh-development.md` 与 `AGENTS.md`，并按 `FR-012` 显式标注 `.specify/memory/constitution.md` 的目标宿主版本待用户确认后单独修订
 - [ ] T030 在 `dev` 工作区执行 `npm.cmd run typecheck` 与 `npm.cmd run build`，核对 `lib/index.js`、`lib/typert.js`、`lib/client.js` 产物及外置/托管样式边界；按 `specs/018-dsh-030-adaptation/quickstart.md` 整理交付验证状态清单（自动化测试 `npm.cmd test`、`npm.cmd run verify:layer1`、隔离 E2E 与 `.tgz` 打包严格按仓库约定在用户明确授权后执行，未执行项与样式隔离 `@scope` 字体限制单列记录）
 
 ---

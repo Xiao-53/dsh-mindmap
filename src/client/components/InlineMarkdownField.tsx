@@ -62,7 +62,7 @@ export function InlineMarkdownField(props: InlineMarkdownFieldProps) {
   const latest = useRef(props)
   latest.current = props
   const root = useRef<HTMLDivElement>(null)
-  const mountedView = useRef<EditorView>()
+  const mountedView = useRef<EditorView | undefined>(undefined)
   const compartment = useRef(new Compartment()).current
   const placeholderCompartment = useRef(new Compartment()).current
 

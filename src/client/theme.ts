@@ -10,14 +10,11 @@ export interface AtlasThemeState {
 
 const STORAGE_KEY = 'dsh-mindmap-offline-theme'
 const listeners = new Set<() => void>()
-let override: AtlasTheme | undefined
+let override: { hostTheme: AtlasTheme; theme: AtlasTheme } | undefined
+let offlineOverride: AtlasTheme | undefined
 
 function emit() {
   for (const listener of listeners) listener()
-}
-
-function readHostDark(): boolean {
-  return typeof document !== 'undefined' && !!document.body?.hasAttribute('data-ds-dark-theme')
 }
 
 function readSystemDark(): boolean {
@@ -35,72 +32,40 @@ function readOfflineOverride(): AtlasTheme | undefined {
   }
 }
 
-export function resolveAtlasTheme(offline = false): AtlasTheme {
-  if (offline) {
-    const saved = override ?? readOfflineOverride()
-    if (saved) return saved
-    return readSystemDark() ? 'dark' : 'light'
-  }
-  if (override) return override
-  return readHostDark() ? 'dark' : 'light'
+export function resolveAtlasTheme(offline = false, hostTheme: AtlasTheme = 'light'): AtlasTheme {
+  if (!offline) return override?.hostTheme === hostTheme ? override.theme : hostTheme
+  return offlineOverride ?? readOfflineOverride() ?? (readSystemDark() ? 'dark' : 'light')
 }
 
-export function toggleAtlasTheme(offline = false): AtlasTheme {
-  const current = resolveAtlasTheme(offline)
-  const next: AtlasTheme = current === 'dark' ? 'light' : 'dark'
-  override = next
+export function toggleAtlasTheme(offline = false, hostTheme: AtlasTheme = 'light'): AtlasTheme {
+  const current = resolveAtlasTheme(offline, hostTheme)
+  const next = current === 'dark' ? 'light' : 'dark'
   if (offline) {
+    offlineOverride = next
     try {
       localStorage?.setItem(STORAGE_KEY, next)
     } catch {
       // 忽略本地文件或受限上下文中的存储异常。
     }
+  } else {
+    override = { hostTheme, theme: next }
   }
   emit()
   return next
 }
 
-let observerCount = 0
-let disconnectObservers: (() => void) | undefined
-
-function retainObservers() {
-  observerCount++
-  if (observerCount > 1) return () => releaseObservers()
-
-  const cleanups: (() => void)[] = []
-  if (typeof document !== 'undefined' && document.body && typeof MutationObserver === 'function') {
-    const observer = new MutationObserver(() => {
-      // 宿主切换全局主题时清除临时手动覆盖，恢复与宿主同步。
-      override = undefined
-      emit()
-    })
-    observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
-    cleanups.push(() => observer.disconnect())
-  }
-  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    const query = window.matchMedia('(prefers-color-scheme: dark)')
-    const onChange = () => emit()
-    query.addEventListener?.('change', onChange)
-    cleanups.push(() => query.removeEventListener?.('change', onChange))
-  }
-  disconnectObservers = () => {
-    for (const stop of cleanups) stop()
-    disconnectObservers = undefined
-  }
-  return () => releaseObservers()
-}
-
-function releaseObservers() {
-  observerCount = Math.max(0, observerCount - 1)
-  if (observerCount === 0) disconnectObservers?.()
-}
-
 function subscribe(listener: () => void) {
   listeners.add(listener)
-  const release = retainObservers()
+  return () => { listeners.delete(listener) }
+}
+
+function subscribeOffline(listener: () => void) {
+  const unsubscribe = subscribe(listener)
+  const query = typeof window !== 'undefined' ? window.matchMedia?.('(prefers-color-scheme: dark)') : undefined
+  query?.addEventListener?.('change', listener)
   return () => {
-    listeners.delete(listener)
-    release()
+    query?.removeEventListener?.('change', listener)
+    unsubscribe()
   }
 }
 
@@ -110,12 +75,17 @@ export function AtlasThemeProvider({ value, children }: { value: AtlasThemeState
   return createElement(AtlasThemeContext.Provider, { value }, children)
 }
 
-export function useAtlasTheme(offline = false): AtlasThemeState {
+export function useAtlasTheme(offline = false, hostTheme?: AtlasTheme): AtlasThemeState {
   const theme = useSyncExternalStore(
-    subscribe,
-    () => resolveAtlasTheme(offline),
-    () => 'light' as AtlasTheme,
+    offline ? subscribeOffline : subscribe,
+    () => resolveAtlasTheme(offline, hostTheme),
+    () => hostTheme ?? 'light',
   )
+  useEffect(() => {
+    if (offline || !hostTheme || !override || override.hostTheme === hostTheme) return
+    override = undefined
+    emit()
+  }, [offline, hostTheme])
   useEffect(() => {
     if (!offline || typeof document === 'undefined') return
     document.documentElement.style.colorScheme = theme
@@ -124,7 +94,7 @@ export function useAtlasTheme(offline = false): AtlasThemeState {
   return {
     theme,
     dark: theme === 'dark',
-    toggle: () => toggleAtlasTheme(offline),
+    toggle: () => toggleAtlasTheme(offline, hostTheme),
   }
 }
 
