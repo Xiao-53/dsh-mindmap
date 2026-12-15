@@ -198,7 +198,7 @@ export function parseDraftRelativePath(rawPath: string, workspaceRoot: string): 
     return {
       ok: false,
       code: 'path_outside_map',
-      message: `草稿路径必须位于 ${DRAFTS_ROOT}/<YYYYMMDD-主题>/ 内：${rawPath}`,
+      message: `草稿路径必须位于 ${DRAFTS_ROOT}/<YYYYMMDD-主题>/ 内（请传入工作区相对完整路径，如 <suggestedDraftDir>/notes 或工具返回的 notesDir）：${rawPath}`,
     }
   }
 

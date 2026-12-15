@@ -90,7 +90,7 @@ export interface ReadNotesResult {
 
 export interface DraftPort {
   suggestDraftDir(topic: string, now?: Date): Promise<string>
-  saveDslDraft(topic: string, dslText: string, now?: Date): Promise<SavedDslDraft>
+  saveDslDraft(topic: string, dslText: string, now?: Date, preferredDraftDir?: string): Promise<SavedDslDraft>
   readDslFile(rawPath: string): Promise<ReadDslResult>
   readNotesDir(rawPath: string): Promise<ReadNotesResult>
 }
@@ -1058,7 +1058,7 @@ export function createAtlasStorage(fs: WorkspaceFs): AtlasStorage {
       return `${DRAFTS_ROOT}/${formatDraftDirName(topic, now, existing)}`
     },
 
-    async saveDslDraft(topic, dslText, now) {
+    async saveDslDraft(topic, dslText, now, preferredDraftDir) {
       checkAborted()
       if (fs.readOnly) {
         throw new AtlasError('permission_denied', '只读模式不能创建草稿')
@@ -1066,30 +1066,20 @@ export function createAtlasStorage(fs: WorkspaceFs): AtlasStorage {
       if (Buffer.byteLength(dslText, 'utf8') > MAX_DSL_FILE_BYTES) {
         throw new AtlasError('resource_too_large', 'DSL 草稿超过 16 MiB 上限')
       }
-      const existing = new Set(await listDraftSubdirs())
-      for (let attempt = 0; attempt < 100; attempt++) {
-        checkAborted()
-        const subdir = formatDraftDirName(topic, now, existing)
-        const draftDir = `${DRAFTS_ROOT}/${subdir}`
+      const trySaveInDir = async (draftDir: string): Promise<SavedDslDraft | null> => {
         const draftFile = `${draftDir}/${DRAFT_DSL_FILENAME}`
         const notesDir = `${draftDir}/${DRAFT_NOTES_SUBDIR}`
         await assertDraftAncestors(draftDir)
 
         const fileLstat = await fs.lstat(draftFile)
-        if (fileLstat) {
-          existing.add(subdir)
-          continue
-        }
+        if (fileLstat) return null
         await fs.resolveContained(draftFile, draftDir, {
           message: `草稿结构文件越界：${draftFile}`,
         })
         try {
           await fs.writeIfMatch(draftFile, dslText, null)
         } catch (e) {
-          if (isAlreadyExistsError(e)) {
-            existing.add(subdir)
-            continue
-          }
+          if (isAlreadyExistsError(e)) return null
           throw e
         }
 
@@ -1098,6 +1088,23 @@ export function createAtlasStorage(fs: WorkspaceFs): AtlasStorage {
         })
         await fs.ensureDir(notesDir)
         return { draftDir, draftFile, notesDir }
+      }
+
+      if (preferredDraftDir) {
+        const parsed = parseDraftRelativePath(`${preferredDraftDir}/${DRAFT_DSL_FILENAME}`, fs.workspaceKey)
+        if (parsed.ok) {
+          const reused = await trySaveInDir(parsed.value.draftDir)
+          if (reused) return reused
+        }
+      }
+
+      const existing = new Set(await listDraftSubdirs())
+      for (let attempt = 0; attempt < 100; attempt++) {
+        checkAborted()
+        const subdir = formatDraftDirName(topic, now, existing)
+        const saved = await trySaveInDir(`${DRAFTS_ROOT}/${subdir}`)
+        if (saved) return saved
+        existing.add(subdir)
       }
       throw new AtlasError('version_conflict', '无法为本次草稿分配可用目录，请稍后重试')
     },

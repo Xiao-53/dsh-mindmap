@@ -8,16 +8,16 @@ whenToUse: 当用户需要把知识体系、论文、系统架构、业务流程
 
 ## 任务路由
 
-先判断用户意图，再按需调用 `atlas_guide` 读取对应手册（支持单次传入多个主题，例如 `topics: ["create", "plots"]`；若在文件系统直接浏览本技能目录，对应文档位于 `./references/`）：
+先判断用户意图，再按需调用 `atlas_guide` 读取对应手册（支持单次传入多个主题，例如 `topics: ["edit", "plots"]`）。不要使用文件读取、搜索或目录遍历工具查找技能手册；若工具不可用直接向用户说明：
 
 1. **仅咨询能力、讨论思路或暂不建图**
    直接文字回复，不调用写工具。
 2. **新建思维导图**
-   调用 `atlas_guide({ topics: ["create"] })`（对应 [references/create.md](./references/create.md)）。
+   调用 `atlas_guide({ topics: ["create"] })`。
 3. **读取或修改已有导图**（局部增改、节点/图表/正文位置引用、删除、清理未完成创建）
-   调用 `atlas_guide({ topics: ["edit"] })`（对应 [references/edit.md](./references/edit.md)）。
+   调用 `atlas_guide({ topics: ["edit"] })`。
 4. **配图（函数/统计图 `dsh-plot` 或原理/几何/架构示意图 `dsh-svg`）**
-   遇到明确解析函数、真实统计数据，或需要原理示意图/几何图/内存布局/局部架构图时，调用 `atlas_guide({ topics: ["plots"] })`（对应 [references/plots.md](./references/plots.md)）。
+   遇到明确解析函数、真实统计数据，或需要原理示意图/几何图/内存布局/局部架构图时，调用 `atlas_guide({ topics: ["plots"] })`。
 
 ## 通用约束
 

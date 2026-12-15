@@ -407,11 +407,16 @@ export class AtlasToolEngine {
       // 传行内 dsl 时先自动落盘到草稿目录并建 notes/，校验失败时返回 draftFile 供局部修复后用 dslFile 重试。
       let savedDraft: SavedDslDraft | undefined
       if (args.dsl !== undefined) {
-        savedDraft = await drafts.saveDslDraft(topic, args.dsl)
+        savedDraft = await drafts.saveDslDraft(topic, args.dsl, undefined, readNotes?.draftDir)
       }
 
       const finalDraftDir = savedDraft?.draftDir ?? readDsl!.draftDir
       const finalNotesDir = readNotes?.notesDir ?? savedDraft?.notesDir ?? `${finalDraftDir}/${DRAFT_NOTES_SUBDIR}`
+      const createDraftMeta = {
+        draftDir: finalDraftDir,
+        ...(savedDraft ? { draftFile: savedDraft.draftFile } : readDsl ? { draftFile: readDsl.draftFile } : {}),
+        notesDir: finalNotesDir,
+      }
       const reservationPath = `.transactions/${operationId}/reservation.json`
 
       try {
@@ -527,7 +532,7 @@ export class AtlasToolEngine {
           throw e
         }
       } catch (e) {
-        throw toolErrorOrRethrowCancellation(e, signal, savedDraft)
+        throw toolErrorOrRethrowCancellation(e, signal, createDraftMeta)
       }
     }
 
@@ -680,32 +685,50 @@ export class AtlasToolEngine {
 
     const snapshot = await readSnapshot(port, mapId)
 
-    // 仅在非只读 atlas_apply 传行内 dsl 时自动落盘草稿；atlas_preview 严格只读不落盘。
-    let savedDraft: SavedDslDraft | undefined
-    if (name === 'atlas_apply' && hasDsl) {
-      savedDraft = await drafts.saveDslDraft(extractDslTopic(args.dsl, snapshot.map.title), args.dsl)
+    const buildDraftMeta = (saved?: SavedDslDraft): { draftDir?: string; draftFile?: string; notesDir?: string } => {
+      const meta: { draftDir?: string; draftFile?: string; notesDir?: string } = {}
+      if (saved) {
+        meta.draftDir = saved.draftDir
+        meta.draftFile = saved.draftFile
+        meta.notesDir = readNotes?.notesDir ?? saved.notesDir
+      } else if (readDsl || readNotes) {
+        const dir = readDsl?.draftDir ?? readNotes!.draftDir
+        meta.draftDir = dir
+        if (readDsl) meta.draftFile = readDsl.draftFile
+        meta.notesDir = readNotes?.notesDir ?? `${dir}/${DRAFT_NOTES_SUBDIR}`
+      }
+      return meta
     }
 
-    const draftMeta: { draftDir?: string; draftFile?: string; notesDir?: string } = {}
-    if (savedDraft) {
-      draftMeta.draftDir = savedDraft.draftDir
-      draftMeta.draftFile = savedDraft.draftFile
-      draftMeta.notesDir = readNotes?.notesDir ?? savedDraft.notesDir
-    } else if (readDsl || readNotes) {
-      const dir = readDsl?.draftDir ?? readNotes!.draftDir
-      draftMeta.draftDir = dir
-      if (readDsl) draftMeta.draftFile = readDsl.draftFile
-      draftMeta.notesDir = readNotes?.notesDir ?? `${dir}/${DRAFT_NOTES_SUBDIR}`
+    // 初始版本冲突属于提交前置拒绝，先于行内草稿落盘拦截，避免白建新草稿目录并覆盖真实 notesDir。
+    if (snapshot.fingerprint !== args.expectedFingerprint) {
+      const existingDraftMeta = buildDraftMeta()
+      throw toolErrorOrRethrowCancellation(
+        new AtlasError('version_conflict', '地图变化，请重新读取'),
+        signal,
+        Object.keys(existingDraftMeta).length ? existingDraftMeta : undefined,
+      )
     }
+
+    // 仅在非只读 atlas_apply 传行内 dsl 时自动落盘草稿；已有合法 notesDir 时优先同目录 createIfAbsent 写入。
+    let savedDraft: SavedDslDraft | undefined
+    if (name === 'atlas_apply' && hasDsl) {
+      savedDraft = await drafts.saveDslDraft(
+        extractDslTopic(args.dsl, snapshot.map.title),
+        args.dsl,
+        undefined,
+        readNotes?.draftDir,
+      )
+    }
+
+    const draftMeta = buildDraftMeta(savedDraft)
+    const errorDraftMeta = Object.keys(draftMeta).length ? draftMeta : undefined
 
     const resultDraftMeta: { draftDir?: string; notesDir?: string } = {}
     if (draftMeta.draftDir) resultDraftMeta.draftDir = draftMeta.draftDir
     if (draftMeta.notesDir) resultDraftMeta.notesDir = draftMeta.notesDir
 
     try {
-      if (snapshot.fingerprint !== args.expectedFingerprint) {
-        throw new AtlasError('version_conflict', '地图变化，请重新读取')
-      }
 
       const proposal = await compileApplyProposal({
         snapshot,
@@ -893,7 +916,7 @@ export class AtlasToolEngine {
       if (args.previewToken) this.previews.delete(args.previewToken)
       return saved
     } catch (e) {
-      throw toolErrorOrRethrowCancellation(e, signal, savedDraft)
+      throw toolErrorOrRethrowCancellation(e, signal, errorDraftMeta)
     }
   }
 }

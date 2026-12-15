@@ -46,7 +46,9 @@ export const createSchema = z.strictObject({
     .string()
     .min(1)
     .optional()
-    .describe('可选：草稿目录内的节点笔记目录（按 <nodeId>.md 读取，禁止空文件）'),
+    .describe(
+      '可选：草稿目录内的节点笔记目录，须为工作区相对完整路径（如 dsh-knowledge-maps/.drafts/20261215-主题/notes，按 <nodeId>.md 读取，禁止空文件或简写 "notes"）',
+    ),
 })
 
 export const insertNoteSchema = z.strictObject({
@@ -77,7 +79,9 @@ export const previewSchema = z.strictObject({
     .string()
     .min(1)
     .optional()
-    .describe('可选：草稿目录内的局部节点笔记目录路径'),
+    .describe(
+      '可选：草稿目录内的局部节点笔记目录，须为工作区相对完整路径（如 <suggestedDraftDir>/notes 或工具返回的 notesDir，禁止简写 "notes"）',
+    ),
   removeNoteIds: z.array(idSchema).optional().describe('可选：显式清空正文的节点 ID 列表'),
   insertNote: insertNoteSchema
     .optional()

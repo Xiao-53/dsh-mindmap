@@ -52,7 +52,7 @@ export function serializeReference(ref: string): string {
   const plot = s.kind === 'plot' ? `，图块 ${s.plotId}` : ''
   const anchor = s.anchor ? '\n正文位置 anchor：' + JSON.stringify(s.anchor) : ''
   const text = s.kind === 'plot' ? `图块内容快照：${s.plotContent}` : s.text
-  return `来源：${s.mapTitle} / ${s.nodeTitle}（地图 ${s.mapId}，节点 ${s.nodeId}${plot}）\n${text
+  return `来源：${s.mapTitle} / ${s.nodeTitle}（地图 ${s.mapId}，视图 ${s.originViewId}，节点 ${s.nodeId}${plot}）\n${text
     .split('\n')
     .map((line) => `> ${line}`)
     .join('\n')}${anchor}`

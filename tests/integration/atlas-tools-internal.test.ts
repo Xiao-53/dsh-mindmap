@@ -1764,3 +1764,56 @@ test('专题A #2/#3: 视图级局部 DSL 读写、可选 operationId、两步删
   assert.ok(svgWarn && svgWarn.severity === 'P0' && svgWarn.location === 'notes/seg.md:8')
   assert.ok(katexWarn && katexWarn.severity === 'P0' && katexWarn.location === 'notes/seg.md:5')
 })
+
+test('atlas_apply 初始版本冲突零新建草稿目录；行内 dsl 优先复用 notesDir 同目录且不覆盖已有草稿、失败回执保留真实 notesDir', async () => {
+  const h = harness()
+  const created = await h.call('atlas_create', { dsl: sampleDsl })
+  assert.equal(created.status, 'success')
+  const read = await h.call('atlas_read', { mapId: created.mapId })
+  const draftDir = read.suggestedDraftDir as string
+  const notesDir = `${draftDir}/notes`
+  h.setFile(`/one/${notesDir}/api.md`, '更新后的接口说明')
+  const draftFilesBefore = [...h.files.keys()].filter(p => p.includes('/.drafts/'))
+
+  // 1) 初始 version_conflict：不新建草稿目录，保留调用方传入的真实 notesDir
+  const conflict = await h.call('atlas_apply', {
+    mapId: created.mapId,
+    expectedFingerprint: 'stale-fingerprint',
+    dsl: sampleDsl.replace('系统架构', '冲突标题'),
+    notesDir,
+  })
+  assert.equal(conflict.status, 'version_conflict')
+  assert.equal(conflict.draftDir, draftDir)
+  assert.equal(conflict.draftFile, undefined)
+  assert.equal(conflict.notesDir, notesDir)
+  assert.deepEqual(
+    [...h.files.keys()].filter(p => p.includes('/.drafts/')),
+    draftFilesBefore,
+  )
+
+  // 2) 版本匹配 + 同目录无 map.atlas.md：复用同一草稿目录落盘，不另建 -2
+  const applied = await h.call('atlas_apply', {
+    mapId: created.mapId,
+    expectedFingerprint: read.fingerprint,
+    dsl: sampleDsl.replace('系统架构', '同目录复用'),
+    notesDir,
+  })
+  assert.equal(applied.status, 'success', JSON.stringify(applied))
+  assert.equal(applied.draftDir, draftDir)
+  assert.equal(applied.notesDir, notesDir)
+  assert.equal(h.files.has(`/one/${draftDir}/map.atlas.md`), true)
+  const originalDraftText = h.files.get(`/one/${draftDir}/map.atlas.md`)!.text
+
+  // 3) 同目录已有 map.atlas.md 时绝不覆盖，另分配新目录保存 dsl，但校验失败回执仍保留真实 notesDir
+  const badApply = await h.call('atlas_apply', {
+    mapId: created.mapId,
+    expectedFingerprint: applied.fingerprint,
+    dsl: '# 坏结构\n## view root | 总览\n- api [layers] 接口 | 摘要\n### edges\n- api -> missing\n',
+    notesDir,
+  })
+  assert.equal(badApply.status, 'invalid_data')
+  assert.equal(h.files.get(`/one/${draftDir}/map.atlas.md`)!.text, originalDraftText)
+  assert.notEqual(badApply.draftDir, draftDir)
+  assert.equal(badApply.draftFile, `${badApply.draftDir}/map.atlas.md`)
+  assert.equal(badApply.notesDir, notesDir)
+})

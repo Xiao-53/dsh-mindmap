@@ -235,11 +235,15 @@ test('/mindmap 渐进式 Skill 目录、<=450 字符描述门禁、atlas_guide �
   }
   assert.ok(mindmapWhenToUse && mindmapWhenToUse.includes('思维导图') && mindmapWhenToUse.includes('引用'))
 
-  // 路由入口精简且指向 atlas_guide 与对应手册
+  // 路由入口精简且严格指向 atlas_guide，不含可能误导模型查磁盘的相对手册链接
   assert.ok(mindmapAuthoring.length < 1200, `路由入口应保持精简，当前 ${mindmapAuthoring.length} 字`)
-  for (const token of ['atlas_guide', 'create', 'edit', 'plots', 'references/create.md', 'references/edit.md', 'references/plots.md']) {
+  for (const token of ['atlas_guide', 'create', 'edit', 'plots']) {
     assert.ok(mindmapAuthoring.includes(token), `路由 SKILL.md 缺少路由标识：${token}`)
   }
+  assert.doesNotMatch(mindmapAuthoring, /\.\/references\/|references\/(?:create|edit|plots)\.md/)
+  assert.doesNotMatch(mindmapGuides.edit.content, /\.\/create\.md|references\/create\.md/)
+  assert.doesNotMatch(mindmapGuides.create.content, /\.\/plots\.md|references\/plots\.md/)
+  assert.match(mindmapGuides.edit.content, /视图 <viewId>/)
 
   // MCP initialize.instructions 仅作极短路由提示，绝不再注入全量创作细则
   assert.ok(externalMindmapInstructions.length <= 300, `MCP instructions 应 <= 300 字符，当前=${externalMindmapInstructions.length}`)

@@ -16,15 +16,17 @@ import {
   resolveReference,
   uniqueSelection,
 } from '../../src/client/reference-navigation.ts'
-test('引用自包含保存、重载解码，发送序列化只含原文与可读来源', async () => {
-  const ref = reference()
+test('引用自包含保存、重载解码，发送序列化包含来源视图且不泄露内部路径', async () => {
+  const ref = { ...reference(), originViewId: 'phase-eq' }
   const encoded = encodeReference(ref)
   assert.deepEqual(decodeReference(encoded), ref)
   const text = serializeReference(encoded)
   assert.ok(text.includes('E = mc²'))
   assert.ok(text.includes('物理 / 甲'))
+  assert.ok(text.includes(`（地图 ${ref.mapId}，视图 phase-eq，节点 ${ref.nodeId}）`))
   assert.ok(!text.includes('resource://'))
   assert.ok(!text.includes('workspace-a'))
+  assert.ok(!text.includes(ref.sessionId))
   const source = createReferenceSource(() => true)
   assert.equal(
     await source.codec!.serialize(encoded, new AbortController().signal),
