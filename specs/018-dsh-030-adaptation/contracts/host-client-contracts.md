@@ -94,10 +94,9 @@
 3. **主题消费（FR-008a）**
    - 在线 `AtlasPane` 用 `props.useTheme(s => s.active.colorScheme)` 驱动 `useAtlasTheme(false, hostTheme)`。图库和 `ReadingPane` 共用该主题值及临时切换动作，移除在线阅读页独立读取宿主 DOM 的路径。宿主明暗变化清除临时覆盖。
    - 离线 `ReadingPane` 保留独立主题提供者，沿用本地设置和系统偏好。在线与离线分支保持 React Hook 调用顺序固定。
-4. **正文菜单与文档浮层（FR-008b）**
-   - 在线从 `props.useDocumentPortal()` 取得组件，经 `ReadingPane → NoteInspector → NodeEditor → MarkdownNoteEditor` 传递。只有正文菜单迁到文档层。编辑器内嵌的图块继续使用原宿主元素。
-   - 文档层以 `clientX/clientY` 对应的视口坐标做固定定位，按可视边界限制菜单，停止扣减 `menu.panel` 的偏移和缩放。未提供浮层组件的独立测试保留原 `createPortal(menu, menu.panel)` 和面板坐标。
-   - 在浮层内提供带 `data-atlas-theme` 的 `.dsh-atlas` 祖先，复用明暗变量与 `.dsh-atlas .note-position-menu` 选择器。专用容器用 `display: contents` 避免复制整页面板布局。原 `.inspector:has(.note-position-menu)` 无法跨文档挂载点匹配，按菜单开关控制选文浮窗显隐。保留滚动关闭、焦点和键盘操作。
+4. **浮层挂载边界（FR-008b）**
+   - 核实全仓 `src/client/` 无挂载至 `document.body` 的浮层：正文菜单（`MarkdownNoteEditor.tsx`）挂在 `menu.panel`（`.inspector` 内），节点右键菜单（`NodeMenu.tsx`）在 `.content-area` 内，编辑器内嵌图块（`MarkdownNoteEditor.tsx`、`NodeEditor.tsx`）挂在编辑器子树内，均处于 `[data-plugin]` 样式作用域内部。
+   - 本轮保持上述既有挂载、定位与 `.inspector:has(.note-position-menu)` 样式规则不变，不强行迁入 `useDocumentPortal`。仅未来新增必须挂载至 `document.body` 的文档级浮层时使用 `props.useDocumentPortal()`。
 5. **首次插入与重试（FR-006、FR-008c）**
 
    使用 `@deepseek-ai/dsh-api-session-controller/client/directories` 的 `sessionDirectory`，由客户端构建内联。将当前 `ISessions` 服务传给它。`register-sidebar.tsx` 的投影示意如下。
@@ -135,12 +134,12 @@
 
 ### 4.2 取消与事务
 
-- `requestApproval` 等待后立即检查 `exec.signal.throwIfAborted()`。宿主可能返回 `cancelled` 而没有抛异常。有取消信号时透传原原因。无信号的 `cancelled` 单独说明审批取消，区别于 `rejected` 和 `unavailable`，仅 `allowed-once` 可继续。
-- 工具出队时检查取消。`engine.ts` 在创建、修改的草稿错误包装及最外层捕获前均保留真实取消。信号已取消且异常是原 `signal.reason` 或普通 `AbortError` 时原样抛出。已有结构化业务失败保持原身份，不能仅凭 `signal.aborted` 改写错误。
-- `commitToolTransaction` 通过现有提交选项传递可选工具信号。在工具事务开始前、文件写入之间和标记提交前检查取消。`transaction.ts` 让 `CommitError` 保留原始原因，工具路径在确认安全回滚后透传原取消，不改变侧栏 `failed_rolled_back` 契约。回滚或清理失败时保留实际错误与恢复资料。已提交则保留结果和回执，通过相同 `operationId` 核实；清理和恢复继续使用原目录的不可中断端口。
+- `tools/index.ts` 的 `requestApproval` 等待 `ctx.approval.request` 返回后立即检查 `exec.signal.throwIfAborted()`，信号已中止时直接透传原取消原因。无信号时的非允许结果（`rejected` / `cancelled` / `unavailable`）在 `tools/index.ts` 内收口处理（仅 `allowed-once` 返回允许，无信号 `cancelled` 可直接提示审批已取消），不扩大 `AtlasToolEnv.requestApproval` 接口复杂度。
+- `engine.ts` 在出队、占位前及既有 `verifyCreate`/`verifyApply` 检查 `signal.throwIfAborted()`；在创建、修改的草稿错误包装及最外层捕获前均保留真实取消：仅当 `signal.aborted` 且异常是原 `signal.reason` 或普通 `AbortError` 时原样抛出。已有结构化业务失败保持原身份，不能仅凭 `signal.aborted` 改写错误。
+- `transaction.ts` 让 `CommitError` 保留可选原始 `cause`（用于 `verify()` 抛出取消并经安全回滚后的原因还原），工具路径在确认安全回滚后透传原取消，不改变侧栏 `failed_rolled_back` 契约。**保持 `commitToolTransaction` 既有的 `unabortableStorage` 边界，不在文件写入循环之间或标记提交前额外插入取消点**。回滚或清理失败时保留实际错误与恢复资料；已提交则保留结果和回执，通过相同 `operationId` 核实；清理和恢复继续使用原目录的不可中断端口。
 
 ### 4.3 写入复核
 
 - 侧栏 `MapService.request` 保留 `expectedWorkspaceKey` 校验及 `serializeMap` 队列内重新取会话、解析策略的检查，覆盖自动保存、旧格式升级、清理和恢复。两处目录不符统一提示“会话工作目录已变更，请刷新切换至当前工作目录”。
 - 工具 `createEnv` 固定来源会话与 `workspaceRoot`，向 `AtlasToolEnv` 提供可选的写入复核回调。DSH 实现从原会话重新调用 `ctx.sandboxPolicy.resolve({ session })`，按 `sameWorkspaceKey` 比对目录，拒绝目录变化或只读降级。MCP 沿用本地只读规则。
-- `atlas_create`、`atlas_apply`、`atlas_cleanup_create` 在队列实际开始执行时复核。异步准备后，在写草稿、创建占位、开始正式事务或清理前复核，审批通过后同样复核。相邻无等待的检查可共用。已进入事务不切换工作目录。只读查询、读取、预览不写盘，非本地执行沿用宿主默认拒绝。
+- `atlas_create`、`atlas_apply`、`atlas_cleanup_create` 的策略复核收口在确定性异步等待之后：① `serializeMap` 出队进入写操作时；② `requestApproval` 返回后（必要时在 `verifyCreate`/`verifyApply` 顺带复核一次）。已进入事务落盘不切换工作目录。只读查询、读取、预览不写盘，非本地执行沿用宿主默认拒绝。

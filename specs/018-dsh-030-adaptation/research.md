@@ -62,20 +62,19 @@
 
 ---
 
-## R4. 宿主托管样式（`meta().stylesheets`）与文档浮层（`useDocumentPortal`）
+## R4. 宿主托管样式（`meta().stylesheets`）与浮层隔离边界
 
 - **Decision**:
   - 将 `atlas.css`、`dark.css` 和内嵌 WOFF2 字体的 `mathCss` 从 `src/client/index.tsx` 的手动 `document.head.append(style)` 迁移至 `scripts/build.mjs` 输出的 `window.__ModuleLoader__.load({ id, factory, meta })` 中的 `meta: () => ({ stylesheets: { ... } })`。
   - 拆分为 3 个独立键注册到 `stylesheets`：`src/client/styles/atlas.css`、`src/client/styles/dark.css`、`src/client/styles/katex-math.css`，便于宿主 `DocumentStyles` 按路径标记 `<style data-plugin="@xiao-53/dsh-mindmap" data-path="...">` 并在异常时隔离单张表。
-  - 正文菜单当前通过 `createPortal(..., menu.panel)` 挂到 `.inspector`（`MarkdownNoteEditor.tsx` 的 `positionMenu` 与菜单渲染处），现有坐标按面板偏移和缩放换算。迁入宿主文档浮层后改用视口坐标，保留面板挂载作为独立测试回退。
-  - `atlas.css` 将菜单样式和主题变量放在 `.dsh-atlas` 下，`dark.css` 用 `.dsh-atlas[data-atlas-theme="dark"]` 覆写。只包 `.dsh-atlas-shell` 无法匹配。浮层须保留前者的类名和主题属性，选文浮窗显隐改用菜单开关。
-  - CodeMirror 内部挂载的图块（`MarkdownNoteEditor.tsx` 的 `hosts`、`NodeEditor.tsx` 的 `plots`）仍在 `.dsh-atlas` / `[data-plugin="..."]` 子树内部，继续使用 `createPortal(node, hostElement)` 即可保留样式作用域。
+  - **不强行迁移正文菜单至 `useDocumentPortal`**：实查全仓 `src/client/` 不存在任何 `createPortal(..., document.body)` 挂载——正文菜单（`MarkdownNoteEditor.tsx:653`）挂在 `menu.panel`（`.inspector` 内），节点右键菜单（`NodeMenu.tsx`）在 `.content-area` 内，CodeMirror 内部挂载的图块（`MarkdownNoteEditor.tsx:628`、`NodeEditor.tsx:138`）在编辑器宿主元素内，全部位于 `.dsh-atlas` / `[data-plugin="..."]` 子树内部。保持既有挂载即可在样式隔离下自然匹配本包样式，无需引入跨层透传、双套定位坐标、`.dsh-atlas` 套壳或重写 `.inspector:has(.note-position-menu)` 逻辑；仅后续新增必须挂载至 `document.body` 的文档级浮层时再接入 `useDocumentPortal`。
 - **Rationale**:
   - 上游 `packages/client/ui-renderer/src/client/styles/document-styles.ts` 与 `packages/util/package-manifest/src/client-module.ts` 证实：`DocumentStyles` 同步读取 `record.meta().stylesheets[path].text({ asset })` 并自动随模块卸载/HMR 回收 `<style>` 节点；当 `record.isolation.style` 为真时调用 `scopeStylesheet()` 包进 `@scope ([data-plugin="..."]) to ([data-plugin]:not([data-plugin="..."]))`。
-  - 上游 `packages/client/ui-renderer/src/client/document-portal.tsx` 证实：`useDocumentPortal()` 返回的 `<Portal>` 会在 `document.body` 下创建带 `data-document-portal` 和来源 `data-plugin` 的 `display: contents` 容器，使脱离原 DOM 树的浮层在开启样式隔离时仍能匹配本包样式。
+  - 上游 `packages/client/ui-renderer/src/client/document-portal.tsx` 的适用场景是“脱离原 `[data-plugin]` DOM 树挂载到 `document.body` 的浮层”；留在 `[data-plugin]` 内部的菜单本身已处于样式作用域中。
   - **已知浏览器规范边界（需在验证阶段实测记录）**：`src/client/styles/` 无 `@import`/`@namespace`（能通过 `style-scope.ts` 校验），但 `katex-math.css` 包含 `@font-face`、`atlas.css` 包含 `@keyframes`。在 Chromium 启用 `style` 隔离（`@scope`）时，需在真机中实测验证 `@font-face` 与 `@keyframes` 是否正常生效；若浏览器限制 `@scope` 内的 `@font-face`，须在验收记录中如实标注并在未隔离默认模式下确认 100% 正常。
 - **Alternatives considered**:
   - 继续在 `apply()` 中手动 `document.head.append(style)`：无法被宿主 `DocumentStyles` 感知，且开启 `style` 隔离时不受宿主管理，不符合 `FR-008b`。
+  - 将已在 `.inspector` 内的正文菜单强行迁出至 `DocumentPortal`：已否决。迁移会破坏现有面板坐标计算与 `.inspector:has(.note-position-menu)` 选文浮窗隐藏规则，需要额外维护双套定位与样式壳，无实际收益。
 
 ---
 
@@ -100,13 +99,13 @@
 ## R6. 工具失败、审批与取消
 
 - DSH `dsh-tools/src/pipeline.ts` 的 `errorInfo` 用 `instanceof HarnessError` 读取错误名和代码，失败内容保留原消息。`isUnclassifiedCancellation` 排除已有结构化错误。只有调用已取消且抛出信号原因或普通 `AbortError` 时才按取消分类。`dsh-error` 作为共享依赖，仅在 DSH 适配层导入。
-- `dsh-user-approval/src/index.ts` 的 `decide` 在信号中止时可以返回 `cancelled`。现有 `outcome === 'allowed-once'` 会把取消和审批拒绝都归为 `false`，因此审批返回后先检查信号，再区分结果。
-- `src/server/tools/engine.ts` 的 `execute`、创建与修改的草稿异常处理均会包装异常。`transaction.ts` 成功回滚后抛出 `failed_rolled_back`，目前没有保留原异常。仅在外层识别取消已太晚。按[契约 4](./contracts/host-client-contracts.md)在包装前保留取消，恢复失败和已提交结果仍按事务记录处理。
-- `map-repository.ts` 的 `commitToolTransaction` 沿用不可中断事务端口。工具取消检查放在业务写入与提交前，回滚、清理和回执核实继续走原端口。保持 `src/mcp/` 与工具引擎无 DSH 运行时依赖。
+- `dsh-user-approval/src/index.ts` 的 `decide` 在信号中止时可以返回 `cancelled`。现有 `outcome === 'allowed-once'` 会把取消和审批拒绝都归为 `false`，因此 `tools/index.ts` 在审批返回后立即 `exec.signal.throwIfAborted()` 透传取消；无信号时的非允许结果在 `tools/index.ts` 内收口处理，不强行改动 `AtlasToolEnv.requestApproval` 返回枚举。
+- `src/server/tools/engine.ts` 的 `execute`、创建与修改的草稿异常处理均会包装异常；`transaction.ts` 在 `verify()` 抛取消并安全回滚后会抛出 `CommitError('failed_rolled_back')`，目前没有保留原始 `cause`。按[契约 4.2](./contracts/host-client-contracts.md)在包装前保留真实取消，并让 `CommitError` 保留可选 `cause` 以便工具层在安全回滚后还原取消；恢复失败和已提交结果仍按事务记录处理。
+- `map-repository.ts` 的 `commitToolTransaction` 保持既有的 `unabortableStorage` 边界，**不在文件写入循环之间或标记提交前人为插取消点**，避免切碎几毫秒本地落盘而扩大回滚失败面。取消检查集中在事务前（出队、占位前与既有 `verifyCreate`/`verifyApply`），保持 `src/mcp/` 与工具引擎无 DSH 运行时依赖。
 
 ## R7. 工作树切换、导航与写入时点
 
-- **工具队列**。`tools/index.ts` 在 `serializeMap` 前取策略，`engine.ts` 的普通创建和修改可直接写草稿，无需审批。仅审批返回后检查会漏掉排队期间的目录或权限变化。沿用现有队列，通过 `AtlasToolEnv` 传入 DSH 复核回调，出队、写入前和获批后检查。
+- **工具队列**。`tools/index.ts` 在 `serializeMap` 前取策略，`engine.ts` 的普通创建和修改可直接写草稿，无需审批。仅审批返回后检查会漏掉排队期间的目录或权限变化。沿用现有队列，通过 `AtlasToolEnv` 传入 DSH 复核回调，收口在两个确定性等待后节点复核：**出队进入写操作时**与**审批返回后**（必要时在 `verifyCreate`/`verifyApply` 顺带复核），不在几毫秒本地准备步骤间重复铺点。
 - **侧栏写入**。`map-service.ts` 已在队列内获取当前会话策略，保留原检查并统一目录变化提示。上游 `dsh-api-workspace-files` 对活跃会话用 `sandboxPolicy.resolve({ session }).workspaceRoot` 构造文件作用域。
 - **手动刷新**。`ReadingController.refresh` 目前并发加载旧图和新列表，`load` 带旧工作区键。`useLibraryCatalog` 切库时仅清理历史，监听依赖缺少工作区键。需在跨目录刷新前接入 `guard`，允许切换后释放旧上下文并重订阅。聚焦和文件变化不得抢先切库。
 - **工具结果**。`open-completed-map.ts` 原先仅记录工具名，结果按 `operationId` 去重。工作树切换不会必然改变会话绑定。将实时调用目录与 `callId` 一同暂存，在结果到达和用户查看时重新比对。保留现有历史回放过滤及未保存保护。

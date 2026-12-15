@@ -6,7 +6,7 @@
 
 ## 适配目标
 
-将 `@xiao-53/dsh-mindmap` 升级到 `0.5.0` 系列，面向 DSH `>=0.3.0-rc.2 <0.4.0-0`。旧宿主继续使用 `0.4.x`。本轮升级 React 与 Cordis，接入宿主主题、托管样式、正文浮层和引用追加接口，补齐工作树切换与工具取消处理。
+将 `@xiao-53/dsh-mindmap` 升级到 `0.5.0` 系列，面向 DSH `>=0.3.0-rc.2 <0.4.0-0`。旧宿主继续使用 `0.4.x`。本轮升级 React 与 Cordis，接入宿主主题、托管样式与引用追加接口，补齐工作树切换与工具取消处理。
 
 ## Technical Context
 
@@ -82,11 +82,11 @@ WP1 提供依赖和构建基础。WP2、WP3 共用 `AtlasPane.tsx`，先接入�
 - 在线工厂外置 `react-dom` 及其子路径，输出三张托管样式表。同步移除 `src/client/index.tsx` 的手动样式注入，避免重复加载。离线入口保持独立打包。
 - 核对安装依赖无 peer 冲突，构建后分别检查在线工厂与离线脚本的依赖边界。
 
-### WP2　React 19、主题与正文菜单（FR-001、FR-003、FR-004、FR-008a、FR-008b）
+### WP2　React 19、主题与样式隔离核对（FR-001、FR-003、FR-004、FR-008a、FR-008b）
 
-- 在 `src/client/` 下调整 `index.tsx`、`register-sidebar.tsx`、`AtlasPane.tsx` 与 `theme.ts`。接入 `ui-slots/client`、`theme` 和 `useDocumentPortal`，图库与在线阅读页共用主题状态，离线阅读独立。
+- 在 `src/client/` 下调整 `index.tsx`、`register-sidebar.tsx`、`AtlasPane.tsx` 与 `theme.ts`。接入 `ui-slots/client` 与宿主 `theme` 服务，在线图库与阅读页共用宿主主题状态和临时覆盖，离线阅读保持独立。
 - 修正 19 处无参 `useRef`，涉及 `AtlasPane`、`useLibraryCatalog`、`InlineMarkdownField`、`MapLibrary`、`MapViewport`、`MarkdownNoteEditor`、`NodeCard`、`NoteInspector`。
-- 按契约 3 通过 `NoteInspector`、`NodeEditor` 将浮层能力传给 `MarkdownNoteEditor`，同步调整 `styles/atlas.css`。核对定位、明暗样式、选文浮窗与键盘操作，保留编辑器内部图块挂载。
+- 按契约 3.4 确认全仓无挂载至 `document.body` 的浮层（正文菜单挂 `menu.panel`、节点菜单在 `.content-area`、内嵌图块在编辑器子树，均处于 `[data-plugin]` 内），保留既有挂载与定位逻辑，不引入冗余的 `DocumentPortal` 迁移。
 - 客户端最终类型检查在 WP3 移除旧输入接口后执行。
 
 ### WP3　引用、导航与切库（FR-005、FR-006、FR-007c、FR-008c、FR-009b）
@@ -98,9 +98,9 @@ WP1 提供依赖和构建基础。WP2、WP3 共用 `AtlasPane.tsx`，先接入�
 
 ### WP4　工具执行与写入边界（FR-005、FR-007、FR-007a、FR-007b、FR-009、FR-009a）
 
-- `src/server/tools/index.ts` 负责 DSH 错误适配、审批结果区分与实时策略读取。`tools/engine.ts` 在出队及写入前调用宿主提供的复核函数，覆盖无需审批的创建、修改及草稿。审批通过后再核对。
+- `src/server/tools/index.ts` 负责 DSH 错误适配、审批取消透传与实时策略读取。`tools/engine.ts` 在出队进入写操作时及审批返回后调用宿主提供的复核回调（必要时在 `verifyCreate`/`verifyApply` 顺带复核），覆盖无需审批的创建、修改及草稿。
 - `map-service.ts` 保留侧栏队列内复核，对齐两处 `workspace_changed` 提示。保留只读查询、读取和预览，禁止只读落盘迁移。
-- `tools/engine.ts` 与 `transaction.ts` 按契约 4 保留原始取消原因，区分成功回滚、恢复失败与已提交。通过 `map-repository.ts` 的 `commitToolTransaction` 传入工具取消信号，沿用事务端口和操作回执。独立 MCP 继续使用原业务错误格式。
+- `tools/engine.ts` 与 `transaction.ts` 按契约 4.2 在事务前（出队、占位前、既有 `verifyCreate`/`verifyApply`）检查并透传真实取消；`CommitError` 保留可选原始 `cause`，工具路径在确认安全回滚后还原取消，不侵入 `unabortableStorage` 的文件写入循环，保持已提交结果、恢复资料与操作回执不变。独立 MCP 继续使用原业务错误格式。
 - 核对 `src/index.ts`、`src/server/prompts/register.ts` 的注册与释放，保留 `/mindmap` 和七个工具的内容契约。
 - 核对 Host 类型、取消在宿主中的分类、智能体可读的失败字段和磁盘结果。
 
