@@ -3,11 +3,13 @@ import assert from 'node:assert/strict'
 import { reference } from '../support/reference.ts'
 import { MemoryFiles } from '../support/files.ts'
 import { readSnapshot } from '../../src/server/map-files.ts'
+import { captureNoteGap } from '../../src/shared/note-position.ts'
 import {
   encodeReference,
   decodeReference,
   serializeReference,
   createReferenceSource,
+  type ReferenceSnapshot,
 } from '../../src/client/reference-source.ts'
 import { insertPending } from '../../src/client/insert-reference.ts'
 import {
@@ -32,39 +34,66 @@ test('引用自包含保存、重载解码，发送序列化只含原文与可�
   controller.abort()
   await assert.rejects(source.codec!.serialize(encoded, controller.signal))
 })
-test('插入拒绝、会话切换、生命周期结束均保留原文；没有发送接口', () => {
-  const pending = {
-    snapshot: reference(),
-    sessionId: 's1',
-    span: { start: 3, end: 3, draftRev: 2 },
-  }
-  let calls = 0
-  for (const target of [
-    { sessionId: 's2', alive: true },
-    { sessionId: 's1', alive: false },
-    { sessionId: 's1', alive: true },
-  ]) {
-    const result = insertPending(pending, {
-      ...target,
-      insert: () => {
-        calls++
-        return false
+test('节点、选文、图块与正文位置均带原工作目录插入，宿主收到完整快照', async () => {
+  const base = reference()
+  const gap = await captureNoteGap(base.text, base.mapId, base.nodeId, 0)
+  assert.ok(gap)
+  const snapshots: ReferenceSnapshot[] = [
+    { ...base, kind: 'node' },
+    { ...base, kind: 'selection' },
+    { ...base, kind: 'plot', plotId: 'p1', plotContent: '{"version":1,"id":"p1","kind":"function","series":[{"expression":"x^2"}]}' },
+    { ...base, kind: 'note-position', ...gap },
+  ]
+  for (const snapshot of snapshots) {
+    const received: unknown[] = []
+    const result = insertPending({ snapshot, sessionId: base.sessionId }, {
+      sessionId: base.sessionId,
+      alive: true,
+      insert: (ref, workspaceKey) => {
+        received.push([workspaceKey, decodeReference(ref.ref), ref.clipboardText])
+        return true
       },
     })
-    assert.equal(result.ok, false)
-    assert.equal(result.pending?.snapshot.text, pending.snapshot.text)
+    assert.equal(result.ok, true, snapshot.kind)
+    assert.equal(result.pending, undefined)
+    assert.match(result.message, /已加入输入框.*自行编辑并发送/)
+    assert.deepEqual(received, [[base.workspaceKey, snapshot, snapshot.text]])
   }
-  assert.equal(calls, 1)
-  const accepted = insertPending(pending, {
-    sessionId: 's1',
-    alive: true,
-    insert: (ref, span) => {
-      assert.equal(decodeReference(ref.ref).text, pending.snapshot.text)
-      assert.equal(span.draftRev, 2)
-      return true
-    },
-  })
+})
+test('会话切换、关闭、工作目录变化与输入框不可写均保留快照，恢复原上下文后手动重试', () => {
+  const original = { snapshot: reference(), sessionId: 's1' }
+  let pending = structuredClone(original)
+  const attempts: string[] = []
+  const inserted: ReferenceSnapshot[] = []
+  const retry = (sessionId: string, alive: boolean, workspace: string, writable: boolean) =>
+    insertPending(pending, {
+      sessionId, alive,
+      insert: (ref, workspaceKey) => {
+        attempts.push(workspaceKey)
+        if (workspaceKey !== workspace || !writable) return false
+        inserted.push(decodeReference(ref.ref))
+        return true
+      },
+    })
+  for (const [sessionId, alive, workspace, writable, reason] of [
+    ['s2', true, 'workspace-a', true, /原会话已切换或关闭/],
+    ['s1', false, 'workspace-a', true, /原会话已切换或关闭/],
+    ['s1', true, 'workspace-b', true, /会话工作目录已变更/],
+    ['s1', true, 'workspace-a', false, /输入框暂不可写/],
+  ] as const) {
+    const result = retry(sessionId, alive, workspace, writable)
+    assert.equal(result.ok, false)
+    assert.deepEqual(result.pending, original)
+    assert.match(result.message, reason)
+    assert.match(result.message, /已保留.*原会话和原工作目录.*手动重试/)
+    pending = result.pending
+  }
+  assert.deepEqual(attempts, ['workspace-a', 'workspace-a'])
+  assert.deepEqual(inserted, [])
+  const accepted = retry('s1', true, 'workspace-a', true)
+  assert.equal(accepted.ok, true)
   assert.equal(accepted.pending, undefined)
+  assert.deepEqual(inserted, [original.snapshot])
 })
 test('重复文字仅上下文唯一匹配才高亮，正文变化不改快照', () => {
   const ref = reference()

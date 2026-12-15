@@ -1,9 +1,21 @@
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { createElement, act, useSyncExternalStore } from 'react'
+import { createElement, act, useSyncExternalStore, version, type ChangeEvent } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { JSDOM } from 'jsdom'
+import type { ReferenceInsert } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { NoteBodyEditor } from '../../src/client/components/NodeEditor.tsx'
+import type { EditSession } from '../../src/client/edit-session.ts'
+import type { HostAdapter } from '../../src/client/host-adapter.ts'
+import { useLibraryCatalog } from '../../src/client/hooks/useLibraryCatalog.ts'
+import { registerCompletedMapNavigation } from '../../src/client/open-completed-map.ts'
+import type { ReadingStoreActions } from '../../src/client/reading-controller.ts'
+import type { ReadingStore } from '../../src/client/reading-state.ts'
+import type { AtlasNavigation } from '../../src/client/register-sidebar.tsx'
+import type { AtlasTheme } from '../../src/client/theme.ts'
+import { emptyLibrary } from '../../src/shared/library.ts'
 import { captureSelection } from '../../src/client/selection.ts'
+import { reference } from '../support/reference.ts'
 import { MemoryFiles } from '../support/files.ts'
 import { readSnapshot } from '../../src/server/map-files.ts'
 import { pathToFileURL } from 'node:url'
@@ -323,13 +335,33 @@ test('空选区不会沿用历史目标，选区限制在详情内，公式字�
   assert.equal(captureSelection(box, selection), undefined)
   dom.window.close()
 })
-test('首期面板实际挂载、加载、搜索、打开/关闭笔记和复制入口可用', async () => {
+
+function onlineProps(getSessionWorkspaceKey: () => string, theme: AtlasTheme = 'light') {
+  return {
+    useTheme: <T>(select: (s: { active: { colorScheme: AtlasTheme } }) => T) =>
+      select({ active: { colorScheme: theme } }),
+    getSessionWorkspaceKey,
+    addReference: (_ref: ReferenceInsert, key: string) => key === getSessionWorkspaceKey(),
+  }
+}
+
+function listing(workspaceKey: string, id = 'map-a', title = '知识地图') {
+  return {
+    maps: [{ id, title }],
+    diagnostics: [],
+    library: { workspaceKey, version: 'v1', data: emptyLibrary() },
+  }
+}
+
+async function setupSidebar() {
   const dom = new JSDOM('<div id="root"></div>', { url: 'https://atlas.test' })
   const originals = new Map<string, PropertyDescriptor | undefined>()
   for (const name of [
     'window',
     'document',
+    'Element',
     'HTMLElement',
+    'HTMLOListElement',
     'Node',
     'NodeFilter',
     'ResizeObserver',
@@ -349,7 +381,9 @@ test('首期面板实际挂载、加载、搜索、打开/关闭笔记和复制�
   const replacements = {
     window: dom.window,
     document: dom.window.document,
+    Element: dom.window.Element,
     HTMLElement: dom.window.HTMLElement,
+    HTMLOListElement: dom.window.HTMLOListElement,
     Node: dom.window.Node,
     NodeFilter: dom.window.NodeFilter,
     ResizeObserver: Observer,
@@ -383,20 +417,19 @@ test('首期面板实际挂载、加载、搜索、打开/关闭笔记和复制�
   for (const name of ['setPointerCapture','releasePointerCapture'])
     Object.defineProperty(dom.window.HTMLElement.prototype, name, { value: () => {} })
   Object.defineProperty(dom.window.HTMLElement.prototype, 'hasPointerCapture', { value: () => true })
-  let snapshot = await readSnapshot(new MemoryFiles(), 'map-a')
-  let state: any = { maps: {}, pending: {}, selectedMapId: 'map-a' }
+  let state: ReadingStore = { maps: {}, pending: {} }
   const listeners = new Set<() => void>()
-  const update = (next: any) => {
+  const update = (next: ReadingStore) => {
     state = next
     listeners.forEach((fn) => fn())
   }
-  const actions = {
-    selectMap: (id: string) => update({ ...state, selectedMapId: id }),
-    setReading: (key: string, reading: any) =>
+  const actions: ReadingStoreActions = {
+    selectMap: id => update({ ...state, selectedMapId: id }),
+    setReading: (key, reading) =>
       update({ ...state, maps: { ...state.maps, [key]: reading } }),
-    setPending: (key: string, pending: any) =>
+    setPending: (key, pending) =>
       update({ ...state, pending: { ...state.pending, [key]: pending } }),
-    setCamera: (key: string, seed: any, viewId: string, camera: any) => {
+    setCamera: (key, seed, viewId, camera) => {
       const reading = state.maps[key] ?? seed
       actions.setReading(key, {
         ...reading,
@@ -404,12 +437,43 @@ test('首期面板实际挂载、加载、搜索、打开/关闭笔记和复制�
       })
     },
   }
+  const useStore = <T>(selector: (value: ReadingStore) => T) =>
+    selector(useSyncExternalStore(fn => {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    }, () => state))
+  const tab = {
+    visible: true,
+    navigation: { revision: 0, params: undefined as AtlasNavigation | undefined },
+    actions: { close: () => {} },
+  }
+  const { createRoot } = await import('react-dom/client')
+  const container = dom.window.document.querySelector('#root')!
+  const root = createRoot(container)
+  const cleanup = async () => {
+    try {
+      await act(async () => root.unmount())
+      assert.equal(container.childElementCount, 0)
+      assert.equal(listeners.size, 0)
+    } finally {
+      for (const [key, original] of originals) {
+        if (original) Object.defineProperty(globalThis, key, original)
+        else Reflect.deleteProperty(globalThis, key)
+      }
+      dom.window.close()
+    }
+  }
+  return { dom, container, root, tab, actions, useStore, getState: () => state, cleanup }
+}
+
+test('React 19 侧栏挂载、加载、搜索、笔记与引用操作，卸载释放监听', async () => {
+  assert.match(version, /^19\./)
+  let snapshot = await readSnapshot(new MemoryFiles(), 'map-a')
+  const { dom, container, root, tab, actions, useStore, getState, cleanup } = await setupSidebar()
+  let watching = 0
   const saves: any[] = []
   const host = {
-    list: async () => ({
-      maps: [{ id: 'map-a', title: '知识地图' }],
-      diagnostics: [],
-    }),
+    list: async () => listing(snapshot.workspaceKey),
     read: async () => snapshot,
     commitEdit: async (req: any) => {
       if (req.edit.kind === 'layout') {
@@ -423,45 +487,23 @@ test('首期面板实际挂载、加载、搜索、打开/关闭笔记和复制�
       }
       return { snapshot, committedFingerprint: snapshot.fingerprint, noChange: false }
     },
-    watch: () => () => {},
+    watch: () => {
+      watching++
+      return () => { watching-- }
+    },
   }
-  const tab: any = {
-    visible: true,
-    navigation: { revision: 0 },
-    actions: { close: () => {} },
-  }
-  const inputActions = {
-    captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }),
-  }
-  const useStore = (selector: (value: any) => any) =>
-    selector(
-      useSyncExternalStore(
-        (fn) => {
-          listeners.add(fn)
-          return () => listeners.delete(fn)
-        },
-        () => state,
-      ),
-    )
-  const { createRoot } = await import('react-dom/client')
-  const container = dom.window.document.querySelector('#root')!
-  const root = createRoot(container)
-  const references: any[] = []
-  const insertReference = (ref:any) => { references.push(ref); return true }
+  const references: ReferenceInsert[] = []
+  const render = () => root.render(createElement(AtlasPane, {
+    host, sessionId: 's1', actions, useStore, useTabInfo: () => ({ tab }),
+    ...onlineProps(() => snapshot.workspaceKey),
+    addReference: (ref: ReferenceInsert, workspaceKey: string) => {
+      if (workspaceKey !== snapshot.workspaceKey) return false
+      references.push(ref)
+      return true
+    },
+  }))
   try {
-    await act(async () => {
-      root.render(
-        createElement(AtlasPane, {
-          host,
-          sessionId: 's1',
-          actions,
-          useStore,
-          useTabInfo: () => ({ tab }),
-          inputActions,
-          insertReference,
-        }),
-      )
-    })
+    await act(async () => render())
     assert.equal(container.querySelectorAll('.map-scene').length, 0)
     assert.ok(container.textContent?.includes('思维导图'))
     await act(async () => {
@@ -504,15 +546,16 @@ test('首期面板实际挂载、加载、搜索、打开/关闭笔记和复制�
     })
     assert.equal(parseX(draggable), beforeX+40)
     assert.equal(container.querySelector('.inspector'), null)
-    assert.notEqual((Object.values(state.maps)[0] as any)?.viewId, 'child')
+    const readingState = () => Object.values(getState().maps)[0]
+    assert.notEqual(readingState()?.viewId, 'child')
     await act(async () => {
       leaf.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles:true, clientX:120,clientY:120 }))
     })
     await act(async () => {
       Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(b => b.textContent?.includes('添加到正文'))!.click()
     })
-    assert.equal(JSON.parse(references.at(-1).ref).kind, 'node')
-    assert.equal(JSON.parse(references.at(-1).ref).nodeId, 'b')
+    assert.equal(JSON.parse(references.at(-1)!.ref).kind, 'node')
+    assert.equal(JSON.parse(references.at(-1)!.ref).nodeId, 'b')
     assert.equal(saves.at(-1).manual, true)
     assert.equal(saves.at(-1).layout.views.find((v:any) => v.viewId === 'root').nodes.find((n:any) => n.nodeId === 'a').manual, true)
     await act(async () => {
@@ -559,7 +602,6 @@ test('首期面板实际挂载、加载、搜索、打开/关闭笔记和复制�
     assert.ok(container.querySelector('[data-relation="ba"][data-focus="supplement"]'))
     assert.ok(container.querySelector('.edges-focus [data-relation="ab"][data-focus="in"]'))
     assert.equal(container.querySelector('.edges-base [data-focus="in"]'), null)
-    const readingState = () => Object.values(state.maps)[0] as any
     const cameraBeforeNeighbor = { ...readingState().cameras.root }
     await act(async () => { container.querySelector<HTMLButtonElement>('[data-neighbor-node="a"]')!.click() })
     assert.equal(readingState().viewId, 'root') // a 有 childViewId，胶囊不下钻。
@@ -602,13 +644,12 @@ test('首期面板实际挂载、加载、搜索、打开/关闭笔记和复制�
       draggable.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 115, clientY: 100 }))
     })
     await act(async () => {
-      tab.navigation = { revision: 2, params: { mapId: 'map-b', autoOpen: true } }
-      root.render(createElement(AtlasPane, {
-        host, sessionId: 's1', actions, useStore,
-        useTabInfo: () => ({ tab }), inputActions, insertReference,
-      }))
+      tab.navigation = { revision: 1, params: { mapId: 'map-b', workspaceKey: snapshot.workspaceKey, autoOpen: true } }
+      render()
     })
     assert.ok(container.textContent?.includes('AI 已完成导图更新'))
+    assert.ok(container.textContent?.includes('查看更新'))
+    assert.equal(getState().selectedMapId, 'map-a')
     assert.ok(container.querySelector('.inspector'))
     await act(async () => {
       Array.from(container.querySelectorAll<HTMLButtonElement>('.status-region button')).find(b => b.textContent === '忽略')?.click()
@@ -643,55 +684,413 @@ test('首期面板实际挂载、加载、搜索、打开/关闭笔记和复制�
     assert.equal(container.querySelector('.map-scene'), null)
     // 引用导航携带 mapId 时直接进入原图，普通打开仍停留在目录。
     await act(async () => {
-      tab.navigation = { revision: 1, params: { mapId: 'map-a' } }
-      root.render(createElement(AtlasPane, {
-        host, sessionId: 's1', actions, useStore,
-        useTabInfo: () => ({ tab }), inputActions, insertReference,
-      }))
+      tab.navigation = { revision: 2, params: { mapId: 'map-a' } }
+      render()
     })
     assert.ok(container.querySelector('.map-scene'))
     const subgraphNode = container.querySelector<HTMLElement>('[data-node="a"]')!
     const leafNode = container.querySelector<HTMLElement>('[data-node="b"]')!
-    const currentReading = () => Object.values(state.maps)[0] as any
     await act(async () => { leafNode.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
     assert.ok(container.querySelector('.inspector'))
-    const cameraBeforeSubgraphClick = { ...currentReading().cameras.root }
+    const cameraBeforeSubgraphClick = { ...readingState().cameras.root }
     await act(async () => { subgraphNode.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
-    assert.equal(currentReading().viewId, 'root')
-    assert.equal(currentReading().selectedNodeId, 'a')
-    assert.equal(currentReading().detailHidden, false)
+    assert.equal(readingState().viewId, 'root')
+    assert.equal(readingState().selectedNodeId, 'a')
+    assert.equal(readingState().detailHidden, false)
     assert.ok(container.querySelector('.inspector'))
     assert.ok(container.querySelector('.inspector-drill-btn'))
-    assert.notDeepEqual(currentReading().cameras.root, cameraBeforeSubgraphClick)
+    assert.notDeepEqual(readingState().cameras.root, cameraBeforeSubgraphClick)
     assert.ok(container.querySelector('.edges-focus [data-relation="ab"][data-focus="out"]'))
     await act(async () => {
       container.querySelector('.reading-pane')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     })
-    assert.equal(currentReading().detailHidden, true)
+    assert.equal(readingState().detailHidden, true)
     await act(async () => {
       container.querySelector('.reading-pane')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     })
-    assert.equal(currentReading().selectedNodeId, undefined)
+    assert.equal(readingState().selectedNodeId, undefined)
     await act(async () => {
       subgraphNode.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: ' ', bubbles: true }))
     })
-    assert.equal(currentReading().viewId, 'root')
-    assert.equal(currentReading().selectedNodeId, 'a')
-    assert.equal(currentReading().detailHidden, false)
+    assert.equal(readingState().viewId, 'root')
+    assert.equal(readingState().selectedNodeId, 'a')
+    assert.equal(readingState().detailHidden, false)
     await act(async () => {
       subgraphNode.dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true }))
     })
-    assert.equal(currentReading().viewId, 'child')
+    assert.equal(readingState().viewId, 'child')
+    assert.equal(watching, 1)
   } finally {
-    await act(async () => root.unmount())
-    for (const [key, original] of originals) {
-      if (original) Object.defineProperty(globalThis, key, original)
-      else Reflect.deleteProperty(globalThis, key)
-    }
-    dom.window.close()
+    await cleanup()
   }
+  assert.equal(watching, 0)
 })
 
+function stubBodyEditor(onSession?: (session: EditSession) => void) {
+  const Editor: NoteBodyEditor = ({ session, markdown, onMarkdown }) => {
+    onSession?.(session)
+    return createElement('textarea', {
+      'aria-label': '正文编辑',
+      value: markdown,
+      onChange: (e: ChangeEvent<HTMLTextAreaElement>) => onMarkdown(e.currentTarget.value, [], false, false),
+    })
+  }
+  Editor.Field = ({ ariaLabel, value, onChange }) =>
+    createElement('input', {
+      'aria-label': ariaLabel,
+      value,
+      onChange: e => onChange(e.currentTarget.value, false),
+    })
+  return Editor
+}
+
+const workspaceChanged = '会话工作目录已变更，请刷新切换至当前工作目录'
+const updateA = { mapId: 'map-a', workspaceKey: 'workspace-a', autoOpen: true }
+const updateOther = { ...updateA, mapId: 'map-b' }
+
+async function mountAtlas(t: TestContext) {
+  const snapshot = await readSnapshot(new MemoryFiles(), 'map-a')
+  const { dom, container, root, actions, useStore, tab, getState, cleanup } = await setupSidebar()
+  const live = { workspaceKey: snapshot.workspaceKey, theme: 'light' as AtlasTheme }
+  const reads: [string, string | undefined][] = []
+  const lists: string[] = []
+  const watches = new Map<string, () => void>()
+  const watch = (name: string, changed: () => void) => {
+    assert.ok(!watches.has(name), '同一目录不应重复监听')
+    watches.set(name, changed)
+    return () => { watches.delete(name) }
+  }
+  t.after(async () => {
+    await cleanup()
+    assert.equal(watches.size, 0)
+  })
+  const requireWorkspace = (key?: string) => {
+    if (key !== live.workspaceKey) throw Object.assign(new Error(workspaceChanged), { code: 'workspace_changed' })
+  }
+  const host = {
+    list: async () => {
+      const key = live.workspaceKey
+      lists.push(key)
+      const result = listing(key, 'map-a', key + ' 主图')
+      result.maps.push({ id: 'map-b', title: key + ' 副图' })
+      return result
+    },
+    read: async (id, _signal, expected) => {
+      reads.push([id, expected])
+      requireWorkspace(expected)
+      return { ...snapshot, workspaceKey: live.workspaceKey, map: { ...snapshot.map, id } }
+    },
+    watch: (map, changed) => watch('map/' + map.workspaceKey, changed),
+    watchLibrary: (list, changed) => watch('library/' + list.library!.workspaceKey, changed),
+    commitEdit: async request => {
+      requireWorkspace(request.expectedWorkspaceKey)
+      throw new Error('未收到保存回执')
+    },
+  } satisfies Partial<HostAdapter>
+  let editor: EditSession
+  const bodyEditor = stubBodyEditor(session => { editor = session })
+  const render = async (params?: AtlasNavigation) => {
+    if (params) tab.navigation = { revision: tab.navigation.revision + 1, params }
+    await act(async () => {
+      root.render(createElement(AtlasPane, {
+        host, actions, useStore, bodyEditor, sessionId: t.name, useTabInfo: () => ({ tab }),
+        ...onlineProps(() => live.workspaceKey, live.theme),
+      }))
+    })
+  }
+  const button = (label: string) => Array.from(container.querySelectorAll('button'))
+    .find(b => b.textContent === label || b.getAttribute('aria-label') === label)
+  const click = async (label: string) => {
+    const target = button(label)
+    assert.ok(target, label)
+    await act(async () => target.click())
+  }
+  const editTitle = async () => {
+    await act(async () => container.querySelector<HTMLElement>('[data-node="b"]')!.click())
+    await click('编辑')
+    const field = container.querySelector<HTMLInputElement>('input[aria-label="节点标题"]')!
+    const setTitle = async (title: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(field, title)
+        field.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+      })
+    }
+    return { field, setTitle, editor }
+  }
+  await render()
+  return { dom, container, live, reads, lists, watches, getState, render, button, click, editTitle }
+}
+
+test('018 跨目录加入节点引用保留快照，返回原目录后只在手动重试时插入', async t => {
+  const { dom, container, live, getState, render, click, button } = await mountAtlas(t)
+  await render(updateA)
+  const node = container.querySelector<HTMLElement>('[data-node="b"]')!
+  await act(async () => node.click())
+  live.workspaceKey = 'workspace-b'
+  await act(async () => {
+    node.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true }))
+  })
+  await act(async () => container.querySelector<HTMLButtonElement>('.node-menu [role="menuitem"]')!.click())
+  const pending = () => Object.values(getState().pending)[0]
+  assert.equal(pending()?.snapshot.workspaceKey, 'workspace-a')
+  assert.equal(pending()?.snapshot.nodeId, 'b')
+  assert.equal(pending()?.sessionId, t.name)
+  assert.ok(container.querySelector('.notice')?.textContent?.includes('手动重试'))
+  live.workspaceKey = 'workspace-a'
+  await render()
+  assert.ok(pending())
+  await click('重试加入提问框')
+  assert.equal(pending(), undefined)
+  assert.equal(button('重试加入提问框'), undefined)
+  assert.ok(container.querySelector('.notice')?.textContent?.includes('已加入输入框'))
+})
+
+test('018 编辑中仅提示更新，查看时重新核对工作目录并保护未保存修改', async t => {
+  const { container, live, reads, render, click, button, editTitle } = await mountAtlas(t)
+  await render(updateA)
+  const { field, setTitle } = await editTitle()
+  await act(async () => field.focus())
+  await render(updateOther)
+  assert.ok(button('查看更新'))
+  assert.equal(field.ownerDocument.activeElement, field)
+  assert.equal(container.querySelector('.editor-exit-dialog'), null)
+  live.workspaceKey = 'workspace-b'
+  await click('查看更新')
+  assert.ok(container.querySelector('.notice')?.textContent?.includes(workspaceChanged))
+  assert.ok(button('查看更新'))
+  live.workspaceKey = 'workspace-a'
+  await setTitle('   ')
+  await click('查看更新')
+  assert.ok(container.querySelector('.editor-exit-dialog'))
+  await click('保留并取消离开')
+  assert.equal(field.value, '   ')
+  assert.ok(button('查看更新'))
+  assert.deepEqual(reads, [['map-a', 'workspace-a']])
+  await click('查看更新')
+  await click('放弃修改并继续')
+  assert.equal(button('查看更新'), undefined)
+  assert.deepEqual(reads.at(-1), ['map-b', 'workspace-a'])
+})
+
+test('018 撤销至原值但保存回执待核实时，自动导航仍只提示', async t => {
+  const { dom, container, reads, render, button, click, editTitle } = await mountAtlas(t)
+  await render(updateA)
+  const { setTitle, editor } = await editTitle()
+  await setTitle('等待回执')
+  await click('完成')
+  await act(async () => {
+    container.querySelector('.reading-pane')!.dispatchEvent(
+      new dom.window.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }),
+    )
+  })
+  assert.equal(editor.dirty, false)
+  assert.equal(editor.uncertain, true)
+  await render(updateOther)
+  assert.ok(button('查看更新'))
+  assert.equal(container.querySelector('.editor-exit-dialog'), null)
+  assert.deepEqual(reads, [['map-a', 'workspace-a']])
+  await click('查看更新')
+  await click('放弃修改并继续')
+  assert.equal(editor.uncertain, false)
+  assert.deepEqual(reads.at(-1), ['map-b', 'workspace-a'])
+})
+
+test('018 图库与回收站拦截跨目录导航，历史引用不误定位同 ID，核对引用期间仅提示更新', async t => {
+  const { container, reads, live, getState, render, button, click } = await mountAtlas(t)
+  const foreign = { ...updateA, workspaceKey: 'workspace-b' }
+  const ref = { ...reference(), kind: 'node' as const }
+  const foreignRef = { ...ref, workspaceKey: foreign.workspaceKey }
+  const checkFallback = () => {
+    const fallback = container.querySelector('.reference-fallback')!
+    assert.equal(fallback.querySelector('blockquote')?.textContent, foreignRef.text)
+    assert.match(fallback.textContent!, /引用来源与当前工作区不符.*保留原文快照/)
+    assert.equal(container.querySelector('.inspector'), null)
+  }
+  for (const page of ['回收站', '返回全部导图']) {
+    await render(foreign)
+    assert.ok(button(page))
+    await render({ reference: foreignRef })
+    checkFallback()
+    await click('关闭快照')
+    live.workspaceKey = foreign.workspaceKey
+    await render(foreign)
+    assert.ok(container.querySelector('[role="alert"]')?.textContent?.includes(workspaceChanged))
+    assert.ok(button(page))
+    assert.equal(getState().selectedMapId, undefined)
+    live.workspaceKey = ref.workspaceKey
+    await click(page)
+  }
+  assert.deepEqual(reads, [])
+  await render(updateA)
+  await render({ reference: foreignRef })
+  checkFallback()
+  assert.deepEqual(reads, [['map-a', 'workspace-a']])
+  await click('关闭快照')
+  await render({ reference: ref })
+  assert.ok(container.querySelector('.inspector[aria-label="甲 的笔记"]'))
+  await render(updateOther)
+  assert.ok(button('查看更新'))
+  assert.deepEqual(reads, [['map-a', 'workspace-a'], ['map-a', 'workspace-a']])
+  await click('查看更新')
+  assert.deepEqual(reads.at(-1), ['map-b', 'workspace-a'])
+  assert.equal(button('查看更新'), undefined)
+})
+
+test('018 图库与阅读页同步宿主主题，手动覆盖跨页生效，宿主再次切换后复位', async t => {
+  const { container, live, render, click, button } = await mountAtlas(t)
+  const check = (page: string, theme: AtlasTheme) => {
+    assert.equal(container.querySelector('.dsh-atlas-shell')?.getAttribute('data-atlas-theme'), theme)
+    assert.equal(container.querySelector(page)?.getAttribute('data-atlas-theme'), theme)
+    assert.ok(button(theme === 'dark' ? '切换浅色模式' : '切换深色模式'))
+  }
+  check('.library-page', 'light')
+  live.theme = 'dark'
+  await render()
+  check('.library-page', 'dark')
+  await click('切换浅色模式')
+  check('.library-page', 'light')
+  await render(updateA)
+  check('.reading-pane', 'light')
+  live.theme = 'light'
+  await render()
+  check('.reading-pane', 'light')
+  live.theme = 'dark'
+  await render()
+  check('.reading-pane', 'dark')
+  await click('切换浅色模式')
+  await click('全部导图')
+  check('.library-page', 'light')
+  live.theme = 'light'
+  await render()
+  live.theme = 'dark'
+  await render()
+  check('.library-page', 'dark')
+})
+
+test('018 工作树 A → B → A 同 ID 切库仅由手动刷新触发，取消保留编辑，确认释放旧上下文与历史', async t => {
+  const { dom, container, live, reads, lists, watches, render, click, button, editTitle } = await mountAtlas(t)
+  const active = (name: string) => {
+    assert.deepEqual([...watches.keys()], [name])
+    return watches.get(name)!
+  }
+  const background = async (notify: () => void) => {
+    await act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event('focus'))
+      notify()
+    })
+    await render({ ...updateA, workspaceKey: live.workspaceKey })
+  }
+  const back = async () => {
+    await act(async () => {
+      container.querySelector('.dsh-atlas-shell')!.dispatchEvent(new dom.window.MouseEvent('mouseup', { button: 3, bubbles: true }))
+    })
+  }
+  const firstWatch = active('library/workspace-a')
+  await click('回收站')
+  await render(updateA)
+  const mapWatch = active('map/workspace-a')
+  const { field, setTitle, editor } = await editTitle()
+  await setTitle('A 的未保存标题')
+  await render(updateOther)
+  assert.ok(button('查看更新'))
+  live.workspaceKey = 'workspace-b'
+  await background(mapWatch)
+  assert.deepEqual(lists, ['workspace-a'])
+  assert.deepEqual(reads, [['map-a', 'workspace-a']])
+  assert.ok(button('查看更新'))
+  await click('刷新地图')
+  assert.ok(container.querySelector('.editor-exit-dialog')?.textContent?.includes(workspaceChanged))
+  await click('保留并取消离开')
+  assert.ok(field.isConnected)
+  assert.equal(field.value, 'A 的未保存标题')
+  assert.equal(editor.dirty, true)
+  assert.equal(editor.isDetached, false)
+  assert.equal(active('map/workspace-a'), mapWatch)
+  assert.deepEqual(lists, ['workspace-a'])
+  await click('刷新地图')
+  await click('放弃并返回')
+  assert.equal(editor.isDetached, true)
+  assert.equal(editor.dirty, false)
+  assert.deepEqual(reads.at(-1), ['map-a', 'workspace-a'])
+  assert.ok(container.querySelector('.library-page')?.textContent?.includes('workspace-b 主图'))
+  assert.equal(button('查看更新'), undefined)
+  await back()
+  assert.ok(button('回收站'), '返回操作不得重放 A 的回收站历史')
+  const libraryB = active('library/workspace-b')
+  live.workspaceKey = 'workspace-a'
+  await background(libraryB)
+  assert.ok(container.querySelector('.library-page')?.textContent?.includes('workspace-b 主图'))
+  assert.equal(active('library/workspace-b'), libraryB)
+  assert.deepEqual(lists, ['workspace-a', 'workspace-b'])
+  await click('重新载入')
+  assert.deepEqual(lists, ['workspace-a', 'workspace-b', 'workspace-a'])
+  assert.ok(container.querySelector('.library-page')?.textContent?.includes('workspace-a 主图'))
+  const newWatch = active('library/workspace-a')
+  assert.notEqual(newWatch, firstWatch)
+  await act(async () => newWatch())
+  assert.equal(lists.length, 4)
+  await render(updateA)
+  assert.notEqual(active('map/workspace-a'), mapWatch)
+  assert.equal(button('查看更新'), undefined)
+  assert.ok(!container.textContent?.includes('A 的未保存标题'))
+  const reopened = await editTitle()
+  assert.notEqual(reopened.editor, editor)
+  assert.equal(reopened.field.value, '乙')
+})
+
+test('018 completedMap 只刷新当前图库，后台工具完成不代替手动切库', async t => {
+  // UI 包内有独立的事件订阅集合，直接挂载源码 Hook 与工具监听以共享同一个集合。
+  const { root, tab, container, cleanup } = await setupSidebar()
+  t.after(cleanup)
+  let workspace = 'workspace-a'
+  const lists: string[] = []
+  const host: Pick<HostAdapter, 'list'> = {
+    list: async () => {
+      lists.push(workspace)
+      return listing(workspace)
+    },
+  }
+  function Catalog() {
+    const catalog = useLibraryCatalog({
+      host: host as HostAdapter, tab, sessionId: 's1', selectMap: () => {}, getSessionWorkspaceKey: () => workspace,
+    })
+    return catalog.listing.library?.workspaceKey
+  }
+  let revision = 0
+  let notify: () => void
+  const subscribe = () => () => {}
+  const binding = {
+    sessionId: 's1',
+    session: { projections: { faceOf: () => ({ getSnapshot: () => workspace }) } },
+    eventSource: {
+      subscribe: (fn: () => void) => { notify = fn; return () => {} },
+      getSnapshot: () => ({
+        revision,
+        change: { kind: 'append', entries: [
+          { type: 'event', event: { type: 'tool/call', data: { name: 'atlas_cleanup_create', callId: String(revision) } } },
+          { type: 'event', event: { type: 'tool/result', data: {
+            message: { toolCallId: String(revision), content: [{ type: 'text', text: '{"status":"success"}' }] },
+          } } },
+        ] },
+      }),
+    },
+  }
+  registerCompletedMapNavigation({
+    effect: (init: () => () => void) => t.after(init()),
+    sessions: { binding: () => binding, list: { subscribe } },
+    sidebarRight: { mounted: { getSnapshot: () => 's1', subscribe } },
+  } as unknown as Parameters<typeof registerCompletedMapNavigation>[0])
+  const complete = async () => {
+    await act(async () => { revision++; notify() })
+  }
+  await act(async () => root.render(createElement(Catalog)))
+  await complete()
+  assert.deepEqual(lists, ['workspace-a', 'workspace-a'])
+  workspace = 'workspace-b'
+  await complete()
+  assert.equal(container.textContent, 'workspace-a')
+  assert.equal(lists.length, 2)
+})
 
 test('管理页支持直接拖到目标导图下方、展开文件夹内不冒泡回根目录、文件夹排序不嵌套且搜索禁用拖拽', async () => {
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/' })
@@ -762,8 +1161,7 @@ test('管理页支持直接拖到目标导图下方、展开文件夹内不冒�
         host, sessionId: 's1',
         actions: { selectMap: () => {}, setReading: () => {}, setPending: () => {}, setCamera: () => {} },
         useStore, useTabInfo: () => ({ tab }),
-        inputActions: { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }) },
-        insertReference: () => true,
+        ...onlineProps(() => libraryState.workspaceKey),
       }))
     })
     const rowByTitle = (title: string) =>
@@ -1055,7 +1453,7 @@ test('014 非离线工具栏“整理未锁定节点”保留手动拖动节点�
   }
   let saveSeq = 0
   const host = {
-    list: async () => ({ maps: [{ id: 'tidy-map', title: '局部整理图' }], diagnostics: [] }),
+    list: async () => listing(snapshot.workspaceKey, 'tidy-map', '局部整理图'),
     read: async () => snapshot,
     commitEdit: async (req: any) => {
       if (req.edit.kind === 'layout') {
@@ -1094,8 +1492,7 @@ test('014 非离线工具栏“整理未锁定节点”保留手动拖动节点�
           actions,
           useStore,
           useTabInfo: () => ({ tab }),
-          inputActions: { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }) },
-          insertReference: () => true,
+          ...onlineProps(() => snapshot.workspaceKey),
         }),
       )
     })
@@ -1322,8 +1719,8 @@ test('全部导图管理页采用类文件管理器交互：单击选中、再�
         loading: false,
         error: '',
         refresh: () => {},
-        open: id => opened.push(id),
-        rename: async (id, title, prev) => { renamed.push([id, title, prev]) },
+        open: (id: string) => opened.push(id),
+        rename: async (id: string, title: string, prev: string) => { renamed.push([id, title, prev]) },
         save: async () => {},
         purge: async () => {},
         cleanupCreate: async () => {},
@@ -1422,7 +1819,7 @@ test('016 US2: 异常态图内点击零弹窗死循环，冲突隐藏无效重�
     setCamera: () => {},
   }
   const host: any = {
-    list: async () => ({ maps: [{ id: 'map-a', title: '知识地图' }], diagnostics: [] }),
+    list: async () => listing(snapshot.workspaceKey),
     read: async () => snapshot,
     commitEdit: async () => {
       throw Object.assign(new Error('磁盘已被外部修改'), { code: 'version_conflict' })
@@ -1432,18 +1829,7 @@ test('016 US2: 异常态图内点击零弹窗死循环，冲突隐藏无效重�
   const tab: any = { visible: true, navigation: { revision: 0 }, actions: { close: () => {} } }
   const useStore = (selector: (v: any) => any) =>
     selector(useSyncExternalStore(fn => { listeners.add(fn); return () => listeners.delete(fn) }, () => state))
-  const StubBodyEditor: any = ({ markdown, onMarkdown }: any) =>
-    createElement('textarea', {
-      'aria-label': '正文编辑',
-      value: markdown,
-      onChange: (e: any) => onMarkdown(e.target.value, [], false),
-    })
-  StubBodyEditor.Field = ({ ariaLabel, value, onChange }: any) =>
-    createElement('input', {
-      'aria-label': ariaLabel,
-      value,
-      onChange: (e: any) => onChange(e.target.value, false),
-    })
+  const StubBodyEditor = stubBodyEditor()
 
   const { createRoot } = await import('react-dom/client')
   const container = dom.window.document.querySelector('#root')!
@@ -1457,8 +1843,7 @@ test('016 US2: 异常态图内点击零弹窗死循环，冲突隐藏无效重�
         useStore,
         useTabInfo: () => ({ tab }),
         onLibrary: () => {},
-        inputActions: { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }) },
-        insertReference: () => true,
+        ...onlineProps(() => snapshot.workspaceKey),
         bodyEditor: StubBodyEditor,
       }))
     })
@@ -1608,7 +1993,7 @@ test('016 US3: 读取遇锁自动静默 safe 自愈直接展示画布；损坏�
       root.render(createElement(ReadingPane, {
         host: envA.host, sessionId: 's-us3-a', actions: envA.actions, useStore: envA.useStore,
         useTabInfo: () => ({ tab: envA.tab }), onLibrary: () => {},
-        inputActions: { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }) }, insertReference: () => true,
+        ...onlineProps(() => snapshot.workspaceKey),
       }))
     })
     assert.deepEqual(modesA, ['safe'])
@@ -1638,7 +2023,7 @@ test('016 US3: 读取遇锁自动静默 safe 自愈直接展示画布；损坏�
         key: 'corrupt-case',
         host: envB.host, sessionId: 's-us3-b', actions: envB.actions, useStore: envB.useStore,
         useTabInfo: () => ({ tab: envB.tab }), onLibrary: () => {},
-        inputActions: { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }) }, insertReference: () => true,
+        ...onlineProps(() => snapshot.workspaceKey),
       }))
     })
     assert.deepEqual(modesB, ['safe'])

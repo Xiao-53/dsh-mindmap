@@ -58,7 +58,7 @@
 
 ### Tests for User Story 1
 
-- [ ] T010 [P] [US1] 更新 `tests/integration/client-contract.test.ts` 与 `tests/integration/dom.test.ts`：覆盖 `lib/client.js` 在线入口外置 `react`/`react-dom`（排除 `__OFFLINE_VIEWER__` 字符串干扰）、`meta().stylesheets` 三个精确路径键、`dsh.client.inject` 清单以及 React 19 侧栏基础挂载与卸载释放
+- [X] T010 [P] [US1] 更新 `tests/integration/client-contract.test.ts` 与 `tests/integration/dom.test.ts`：覆盖 `lib/client.js` 在线入口外置 `react`/`react-dom`（排除 `__OFFLINE_VIEWER__` 字符串干扰）、`meta().stylesheets` 三个精确路径键、`dsh.client.inject` 清单以及 React 19 侧栏基础挂载与卸载释放
 
 **Checkpoint**: User Story 1（MVP）完成后，插件可在 DSH `0.3.0-rc.2+` 正常构建、加载并渲染完整导图工作台。
 
@@ -82,7 +82,7 @@
 
 ### Tests for User Story 2
 
-- [ ] T018 [US2] 更新 `tests/integration/reference.test.ts` 与 `tests/integration/dom.test.ts`（依赖 T010、T014，因与 T010 共改 `dom.test.ts` 须串行）：移除 `span.draftRev` 断言，覆盖四类引用插入、工作目录不符保留快照、回到原上下文手动重试、自动导航防打扰（编辑/拖拽/核对引用/待核实保存）、停留在图库页收到跨目录导航拦截及历史引用不跨目录同 ID 误定位
+- [X] T018 [US2] 更新 `tests/integration/reference.test.ts` 与 `tests/integration/dom.test.ts`（依赖 T010、T014，因与 T010 共改 `dom.test.ts` 须串行）：移除 `span.draftRev` 断言，覆盖四类引用插入、工作目录不符保留快照、回到原上下文手动重试、自动导航防打扰（编辑/拖拽/核对引用/待核实保存）、停留在图库页收到跨目录导航拦截及历史引用不跨目录同 ID 误定位
 - [X] T019 [P] [US2] 更新 `tests/integration/atlas-tools-internal.test.ts`（依赖 T017）：将工具失败断言适配为 `DshAtlasToolError`（`instanceof HarnessError`、稳定错误码与智能体可读诊断/草稿/删除确认字段）；覆盖有中止信号时的审批与执行前取消原样透传、无中止信号时审批返回 `rejected`/`cancelled`/`unavailable` 均不提交且拒绝与取消提示可区分、`verify()` 取消经安全回滚还原取消，以及已提交后凭显式复用同一 `operationId` 核实回执（明确省略 `operationId` 时保持新建不同地图契约）
 
 **Checkpoint**: User Story 2 完成后，客户端引用闭环、自动导航保护与服务端工具错误/取消链路全部可独立验证。
@@ -105,7 +105,7 @@
 
 ### Tests for User Story 3
 
-- [ ] T025 [US3] 更新 `tests/integration/dom.test.ts`、`tests/integration/host-contract.test.ts` 与 `tests/integration/atlas-tools-internal.test.ts`（依赖 T018、T019、T021–T024，因共享测试文件须串行收口）：覆盖 `props.useTheme` 明暗同步与临时覆盖复位、停留在图库页收到跨目录导航保护、A → B → A 工作树切换时手动刷新 `guard()` 取消与确认切库、同 ID 列表重建监听、`purgeMaps` 首次进入库队列前切目录/只读拦截、排队期间与审批返回后切换工作目录或降级只读拦截、审批等待期间删除令牌过期拦截以及统一 `workspace_changed` 提示语
+- [X] T025 [US3] 更新 `tests/integration/dom.test.ts`、`tests/integration/host-contract.test.ts` 与 `tests/integration/atlas-tools-internal.test.ts`（依赖 T018、T019、T021–T024，因共享测试文件须串行收口）：覆盖 `props.useTheme` 明暗同步与临时覆盖复位、停留在图库页收到跨目录导航保护、A → B → A 工作树切换时手动刷新 `guard()` 取消与确认切库、同 ID 列表重建监听、`purgeMaps` 首次进入库队列前切目录/只读拦截、排队期间与审批返回后切换工作目录或降级只读拦截、审批等待期间删除令牌过期拦截以及统一 `workspace_changed` 提示语
 
 **Checkpoint**: User Story 3 完成后，宿主主题同步与 Worktree 工作目录边界保护均可独立验证。
 
@@ -119,8 +119,8 @@
 
 ### Implementation & Verification Coverage for User Story 4
 
-- [ ] T026 [US4] 在 `tests/integration/client-contract.test.ts` 补齐 `SC-005` 版本边界矩阵测试（依赖 T010，因共享 `client-contract.test.ts` 与 T010/T027 串行）：无豁免时，以 SemVer `includePrerelease: true` 验证 `engines.dsh` 接受 `0.3.0-rc.2`、`0.3.0`、`0.3.1` 且拒绝 `0.2.2`、`0.3.0-rc.1`、`0.4.0-0`、`0.4.0-rc.1`、`0.4.0`；验证 `engines.node` 接受 `24.22.3`、`26.13.1` 且拒绝 `24.19.0`、`25.0.0`、`26.13.0`
-- [ ] T027 [US4] 核对 `src/client/offline.tsx`、`src/client/export-html.ts` 并在 `tests/integration/client-contract.test.ts` 补齐离线导出断言（依赖 T026，与 T010/T026 串行）：确认 `__OFFLINE_VIEWER__` 独立打包 React 19、三份样式表与内嵌 WOFF2 字体，不引用 `useTheme` 或 DSH 宿主服务，且导出产物不含本机绝对路径、会话 ID、草稿或凭据
+- [X] T026 [US4] 在 `tests/integration/client-contract.test.ts` 补齐 `SC-005` 版本边界矩阵测试（依赖 T010，因共享 `client-contract.test.ts` 与 T010/T027 串行）：无豁免时，以 SemVer `includePrerelease: true` 验证 `engines.dsh` 接受 `0.3.0-rc.2`、`0.3.0`、`0.3.1` 且拒绝 `0.2.2`、`0.3.0-rc.1`、`0.4.0-0`、`0.4.0-rc.1`、`0.4.0`；验证 `engines.node` 接受 `24.22.3`、`26.13.1` 且拒绝 `24.19.0`、`25.0.0`、`26.13.0`
+- [X] T027 [US4] 核对 `src/client/offline.tsx`、`src/client/export-html.ts` 并在 `tests/integration/client-contract.test.ts` 补齐离线导出断言（依赖 T026，与 T010/T026 串行）：确认 `__OFFLINE_VIEWER__` 独立打包 React 19、三份样式表与内嵌 WOFF2 字体，不引用 `useTheme` 或 DSH 宿主服务，且导出产物不含本机绝对路径、会话 ID、草稿或凭据
 
 **Checkpoint**: User Story 4 完成后，版本边界契约与独立离线 HTML 导出契约全部验证闭环。
 
@@ -132,7 +132,7 @@
 
 - [X] T028 [P] 核对并适配 `scripts/e2e-env.mjs`：对齐 DSH `0.3.0-rc.2+` 的 Node.js 运行时检测、临时 `DSH_HOME` / `e2e-workspace` 初始化、`--profile web --no-open` 启动及清理流程
 - [X] T029 [P] 同步目标宿主版本声明（区分 `0.5.x` 面向 DSH `>=0.3.0-rc.2 <0.4.0-0` 与 `0.4.x` 面向旧宿主），更新 `README.md`、`docs/dsh-development.md` 与 `AGENTS.md`，并按 `FR-012` 显式标注 `.specify/memory/constitution.md` 的目标宿主版本待用户确认后单独修订
-- [ ] T030 在 `dev` 工作区执行 `npm.cmd run typecheck` 与 `npm.cmd run build`，核对 `lib/index.js`、`lib/typert.js`、`lib/client.js` 产物及外置/托管样式边界；按 `specs/018-dsh-030-adaptation/quickstart.md` 整理交付验证状态清单（自动化测试 `npm.cmd test`、`npm.cmd run verify:layer1`、隔离 E2E 与 `.tgz` 打包严格按仓库约定在用户明确授权后执行，未执行项与样式隔离 `@scope` 字体限制单列记录）
+- [X] T030 在 `dev` 工作区执行 `npm.cmd run typecheck` 与 `npm.cmd run build`，核对 `lib/index.js`、`lib/typert.js`、`lib/client.js` 产物及外置/托管样式边界；按 `specs/018-dsh-030-adaptation/quickstart.md` 整理交付验证状态清单（自动化测试 `npm.cmd test`、`npm.cmd run verify:layer1`、隔离 E2E 与 `.tgz` 打包严格按仓库约定在用户明确授权后执行，未执行项与样式隔离 `@scope` 字体限制单列记录）
 
 ---
 
