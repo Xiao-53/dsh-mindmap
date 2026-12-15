@@ -1,17 +1,21 @@
 import { test } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
+import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { TypertRegistry } from '@deepseek-ai/dsh-typert-registry'
 import { TypertGatewayService } from '@deepseek-ai/dsh-api-gateway'
 import { validateTypertManifest } from '@deepseek-ai/dsh-typert-loader'
 import { posix } from 'node:path'
 import { sampleMap } from '../support/maps.ts'
 import { requestMethod } from '../../src/shared/rpc.ts'
+import type {} from '../../src/server/map-service.ts'
 import manifest from '../../package.json' with { type: 'json' }
 import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
 const { TYPERT } = await import(pathToFileURL(resolve('lib/typert.js')).href)
 const plugin = await import(pathToFileURL(resolve('lib/index.js')).href)
+const workspaceChanged = '会话工作目录已变更，请刷新切换至当前工作目录'
 test('构建后的插件通过真实 Cordis/Typert/Gateway 绑定会话并检查授权', async () => {
   const ctx = new Context()
   new TypertRegistry(ctx)
@@ -121,21 +125,92 @@ test('构建后的插件通过真实 Cordis/Typert/Gateway 绑定会话并检查
       })) as string,
     )
     assert.equal(changed.code, 'workspace_changed')
+    assert.equal(changed.message, workspaceChanged)
     denied = true
     await assert.rejects(
       invoke('s1', { op: 'read', mapId: 'map-a' }),
       /access denied/,
     )
-    const parsed = requestMethod
-      .input({ strict: true })
-      .create()
-      .safeParse({ workspaceFileScopeId: 's1', payload: '{}', extra: true })
-    assert.equal(parsed.success, false)
+    const schema = requestMethod.input({ strict: true }).create()
+    assert.throws(() => schema.parse({ workspaceFileScopeId: 's1', payload: '{}', extra: true }))
   } finally {
     await ctx.fiber.dispose()
   }
 })
 
+test('purgeMaps 首次等待 __library__ 期间切换目录或降为只读，不写 purgingMapIds', async () => {
+  const ctx = new Context()
+  new TypertRegistry(ctx)
+  const scope = { workspaceRoot: '/one', sessionId: SessionId('s1') }
+  const session = { id: scope.sessionId, header: { cwd: scope.workspaceRoot }, mode: 'workspace-write' }
+  const library = JSON.stringify({
+    schemaVersion: 1, folders: [], mapFolders: {},
+    deletedMapIds: ['map-a'], deletedMapTitles: { 'map-a': '待删除' },
+  })
+  let checks = 0
+  let reads = 0
+  let writes = 0
+  let gate: Promise<void>
+  ctx.provide('sessions', { get: (id: string) => id === session.id ? session : undefined } as any)
+  ctx.provide('sandboxPolicy', {
+    resolve: ({ session: source }: { session: typeof session }) => {
+      checks++
+      return { workspaceRoot: source.header.cwd, mode: source.mode }
+    },
+  } as any)
+  ctx.provide('fs', {
+    resolve: async (path: string, options?: { cwd?: string }) => ({ targetKey: posix.resolve(options?.cwd ?? '/', path) }),
+    contains: (a: any, b: any) => b.targetKey.startsWith(a.targetKey + '/'),
+    lstat: async () => undefined,
+    stat: async () => ({ version: '1' }),
+    readText: async () => {
+      reads++
+      return library
+    },
+    writeText: async () => {
+      writes++
+      throw new Error('不得写入图库')
+    },
+  } as any)
+  ctx.provide('workspaceFiles', {
+    list: async () => {
+      await gate
+      return { entries: [], truncated: false }
+    },
+  } as any)
+  plugin.apply(ctx)
+  const request = async (payload: object) => JSON.parse(await ctx.dshAtlas.request(
+    scope, JSON.stringify({ expectedWorkspaceKey: '/one', ...payload }), new AbortController().signal,
+  ))
+  try {
+    for (const code of ['workspace_changed', 'permission_denied']) {
+      session.header.cwd = '/one'
+      session.mode = 'workspace-write'
+      checks = reads = 0
+      // compactRetired 在 list 等待，占住构建产物内部的 __library__ 队列。
+      let release!: () => void
+      gate = new Promise<void>(resolve => { release = resolve })
+      const compact = request({ op: 'compactRetired' })
+      const purge = request({ op: 'purge', mapIds: ['map-a'], version: '1' })
+      await setImmediate()
+      const waiting = { checks, reads }
+      if (code === 'workspace_changed') session.header.cwd = '/two'
+      else session.mode = 'read-only'
+      release()
+      assert.deepEqual(waiting, { checks: 2, reads: 0 })
+      assert.equal((await compact).ok, true)
+      const result = await purge
+      assert.equal(result.ok, false)
+      assert.equal(result.code, code)
+      assert.equal(result.commitState, 'not_applied')
+      if (code === 'workspace_changed') assert.equal(result.message, workspaceChanged)
+      assert.equal(checks, 3)
+      assert.equal(writes, 0)
+    }
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
 
 test('/mindmap 渐进式 Skill 目录、<=450 字符描述门禁、atlas_guide 按需手册与示例公式可解析', async () => {
   const {

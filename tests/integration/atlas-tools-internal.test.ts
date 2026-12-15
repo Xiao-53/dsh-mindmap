@@ -1,15 +1,47 @@
 import { posix } from 'node:path'
 import { test } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { commitEdit, editStatus, migrateLegacyMap, readMapWithConditional, type EditRequest } from '../../src/server/edit-service.ts'
 import { defaultRepositoryCache } from '../../src/server/map-repository.ts'
+import { serializeMap } from '../../src/server/map-queue.ts'
+import { AtlasError } from '../../src/server/workspace-fs.ts'
 import { createHostFiles, readSnapshot } from '../../src/server/map-files.ts'
 import { digest, canonicalJson } from '../../src/shared/fingerprint.ts'
 import { captureNoteGap } from '../../src/shared/note-position.ts'
 import { EditSession } from '../../src/client/edit-session.ts'
 import type { HostAdapter } from '../../src/client/host-adapter.ts'
-import { registerTools, AtlasToolError } from '../../src/server/tools/index.ts'
+import { createNodeAtlasEnv } from '../../src/mcp/node-storage.ts'
+import { AtlasToolEngine, AtlasToolError } from '../../src/server/tools/engine.ts'
+import { registerTools, DshAtlasToolError } from '../../src/server/tools/index.ts'
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
+
+function execution(workspace = '/one', mode = 'workspace-write', signal = new AbortController().signal) {
+  return {
+    agent: { id: 'session-' + workspace, session: { header: { cwd: workspace }, mode } },
+    signal,
+    callId: 'call',
+  }
+}
+
+function decodeFailure(error: unknown) {
+  assert.ok(error instanceof DshAtlasToolError)
+  assert.ok(error instanceof HarnessError)
+  assert.equal(error.name, 'AtlasToolError')
+  assert.ok(error.cause instanceof AtlasToolError)
+  assert.equal(error.code, error.cause.code)
+  assert.equal(error.message, error.cause.message)
+  const body = JSON.parse(error.message)
+  assert.equal(body.status, error.code)
+  assert.equal(typeof body.message, 'string')
+  assert.ok(body.message.length > 0)
+  assert.deepEqual(body.diagnostics, error.cause.diagnostics)
+  for (const key of ['draftDir', 'draftFile', 'notesDir', 'expectedFingerprint', 'affectedIds', 'removals', 'previewToken'] as const) {
+    assert.deepEqual(body[key], error.cause[key])
+  }
+  return body
+}
 
 function harness() {
   const files = new Map<string, { text: string; version: string }>()
@@ -131,24 +163,23 @@ function harness() {
     },
   }
   registerTools(ctx)
-  const call = async (name: string, args: any, workspace = '/one', mode = 'workspace-write') => {
+  const run = async (name: string, args: object, exec: ReturnType<typeof execution>) => {
     try {
-      return await tools.get(name).execute(args, {
-        agent: { id: 'session-' + workspace, session: { header: { cwd: workspace }, mode } },
-        signal: new AbortController().signal,
-        callId: 'call',
-      })
+      return await tools.get(name).execute(args, exec)
     } catch (e) {
-      if (e instanceof AtlasToolError) return JSON.parse(e.message)
+      if (e instanceof DshAtlasToolError) return decodeFailure(e)
       throw e
     }
   }
+  const call = (name: string, args: object, workspace?: string, mode?: string) =>
+    run(name, args, execution(workspace, mode))
   return {
     ctx,
     files,
     dirs,
     setFile,
     tools,
+    run,
     call,
     fail: (path: string) => {
       failPath = path
@@ -166,6 +197,225 @@ const sampleDsl = [
   '## view root | 架构',
   '- api [layers, blue] 接口 | 请求入口',
 ].join('\n')
+
+async function prepareDeletion(h: ReturnType<typeof harness>) {
+  const created = await h.call('atlas_create', { dsl: sampleDsl + '\n- db [book] 数据库 | 存储' })
+  assert.equal(created.status, 'success')
+  const request = { mapId: created.mapId, expectedFingerprint: created.fingerprint, operationId: 'delete-db' }
+  const preview = await h.call('atlas_apply', { ...request, dsl: sampleDsl })
+  assert.equal(preview.status, 'preview_required')
+  assert.equal(preview.expectedFingerprint, created.fingerprint)
+  assert.ok(preview.affectedIds.includes('db'))
+  assert.ok(preview.removals.includes('节点 db'))
+  assert.ok(preview.previewToken && preview.draftFile)
+  return { ...request, dslFile: preview.draftFile, previewToken: preview.previewToken }
+}
+
+test('执行前和等待审批时中止均透传原取消原因，普通业务失败仍保留错误码', async () => {
+  const h = harness()
+  const stopped = new AbortController()
+  stopped.abort(new Error('执行前取消'))
+  await assert.rejects(
+    h.run('atlas_create', { dsl: sampleDsl }, execution('/one', 'workspace-write', stopped.signal)),
+    (err: unknown) => err === stopped.signal.reason,
+  )
+  assert.equal(h.files.size, 0)
+
+  const request = await prepareDeletion(h)
+  const before = new Map(h.files)
+  const waiting = new AbortController()
+  h.ctx.approval.request = async () => {
+    waiting.abort(new Error('等待审批时取消'))
+    return 'cancelled'
+  }
+  await assert.rejects(
+    h.run('atlas_apply', request, execution('/one', 'workspace-write', waiting.signal)),
+    (err: unknown) => err === waiting.signal.reason,
+  )
+  const concurrent = new AbortController()
+  h.ctx.approval.request = async () => {
+    concurrent.abort()
+    throw new AtlasError('permission_denied', '审批权限已撤回')
+  }
+  const failure = await h.run('atlas_apply', request, execution('/one', 'workspace-write', concurrent.signal))
+  assert.equal(failure.status, 'permission_denied')
+  assert.equal(failure.message, '审批权限已撤回')
+  assert.deepEqual(h.files, before)
+})
+
+test('信号未中止时拒绝、取消、服务不可用分别提示，均不提交删除', async () => {
+  const h = harness()
+  const request = await prepareDeletion(h)
+  const before = new Map(h.files)
+  for (const [outcome, message] of [
+    ['rejected', '用户已拒绝审批'],
+    ['cancelled', '审批已取消'],
+    ['unavailable', '宿主审批服务不可用'],
+  ]) {
+    h.ctx.approval.request = async () => outcome
+    const failure = await h.call('atlas_apply', request)
+    assert.equal(failure.status, 'approval_required')
+    assert.equal(failure.message, message)
+    assert.deepEqual(h.files, before)
+  }
+})
+
+function abortOnJournal(h: ReturnType<typeof harness>, state: 'prepared' | 'committed') {
+  const controller = new AbortController()
+  const write = h.ctx.fs.writeText
+  h.ctx.fs.writeText = async (target: { targetKey: string }, text: string, ...args: unknown[]) => {
+    const result = await write(target, text, ...args)
+    if (target.targetKey.endsWith('/.transactions/active.json') && JSON.parse(text).state === state) {
+      controller.abort(new Error(`事务 ${state} 时取消`))
+    }
+    return result
+  }
+  return execution('/one', 'workspace-write', controller.signal)
+}
+
+test('verifyCreate 和 verifyApply 中止后仅在安全回滚时还原原因，清理失败保留恢复资料', async () => {
+  const h = harness()
+  const create = { operationId: 'cancel-create', dsl: sampleDsl }
+  const exec = abortOnJournal(h, 'prepared')
+  await assert.rejects(h.run('atlas_create', create, exec), (err: unknown) => err === exec.signal.reason)
+  assert.ok([...h.files.keys()].some(path => path.endsWith('/cancel-create/failed.json')))
+  assert.ok(![...h.files.keys()].some(path => /\/(map|active|result|reservation)\.json$/.test(path)))
+
+  for (const failCleanup of [false, true]) {
+    const apply = harness()
+    const { mapId, fingerprint } = await apply.call('atlas_create', { dsl: sampleDsl })
+    const root = `/one/dsh-knowledge-maps/${mapId}`
+    const active = `${root}/.transactions/active.json`
+    const before = apply.files.get(`${root}/map.json`)
+    const exec = abortOnJournal(apply, 'prepared')
+    if (failCleanup) {
+      const remove = apply.ctx.fs.deleteFile
+      apply.ctx.fs.deleteFile = async (target: { targetKey: string }, guard: unknown) => {
+        if (target.targetKey === active) throw new Error('活动记录无法清除')
+        return remove(target, guard)
+      }
+    }
+    const pending = apply.run('atlas_apply', {
+      mapId, expectedFingerprint: fingerprint, operationId: 'cancel-apply', dsl: sampleDsl.replace('系统架构', '新标题'),
+    }, exec)
+    if (failCleanup) {
+      const failure = await pending
+      assert.equal(failure.status, 'recovery_required')
+      assert.match(failure.message, /活动记录无法清除/)
+      assert.equal(JSON.parse(apply.files.get(active)!.text).state, 'prepared')
+    } else {
+      await assert.rejects(pending, (err: unknown) => err === exec.signal.reason)
+      assert.equal(apply.files.has(active), false)
+    }
+    assert.ok(exec.signal.aborted)
+    assert.deepEqual(apply.files.get(`${root}/map.json`), before)
+    assert.equal(apply.files.has(`${root}/.transactions/cancel-apply/result.json`), false)
+  }
+})
+
+test('标记已提交后取消仍完成回执，显式复用同一 operationId 只重放原结果', async () => {
+  const h = harness()
+  const request = { operationId: 'committed-create', dsl: sampleDsl }
+  const exec = abortOnJournal(h, 'committed')
+  const result = await h.run('atlas_create', request, exec)
+  assert.ok(exec.signal.aborted)
+  assert.equal(result.status, 'success')
+  assert.equal(result.operationId, request.operationId)
+  const tx = `/one/dsh-knowledge-maps/${result.mapId}/.transactions`
+  assert.equal(h.files.has(`${tx}/active.json`), false)
+  assert.deepEqual(JSON.parse(h.files.get(`${tx}/${request.operationId}/result.json`)!.text).result, result)
+  const before = new Map(h.files)
+  assert.deepEqual(await h.call('atlas_create', request), result)
+  assert.deepEqual(h.files, before)
+})
+
+for (const status of ['workspace_changed', 'permission_denied']) {
+  const changePolicy = ({ agent: { session } }: ReturnType<typeof execution>) => {
+    if (status === 'workspace_changed') session.header.cwd = '/two'
+    else session.mode = 'read-only'
+  }
+  const message = status === 'workspace_changed' ? '会话工作目录已变更，请刷新切换至当前工作目录' : '当前会话为只读'
+
+  test(`工具排队或审批期间发生 ${status}，拦截行内草稿、删除和未完成创建清理`, async () => {
+    const h = harness()
+    const deletion = await prepareDeletion(h)
+    h.fail('/map.json')
+    const failed = await h.call('atlas_create', { operationId: 'incomplete', dsl: sampleDsl })
+    assert.equal(failed.status, 'failed_rolled_back')
+    const [{ mapId, operationId }] = (await h.call('atlas_list', {})).incompleteCreates
+    const cleanup = { mapId, operationId }
+    const before = new Map(h.files)
+    const dirs = new Set(h.dirs)
+
+    for (const [name, lockId, args] of [
+      ['atlas_create', '__auto_create__', { dsl: sampleDsl }],
+      ['atlas_apply', deletion.mapId, {
+        mapId: deletion.mapId, expectedFingerprint: deletion.expectedFingerprint,
+        dsl: sampleDsl.replace('系统架构', '新标题') + '\n- db [book] 数据库 | 存储',
+      }],
+      ['atlas_cleanup_create', mapId, cleanup],
+    ] as const) {
+      const exec = execution()
+      const blocker = serializeMap(`/one\0${lockId}`, async () => {
+        await setImmediate()
+        changePolicy(exec)
+      })
+      const pending = h.run(name, args, exec)
+      await blocker
+      const failure = await pending
+      assert.equal(failure.status, status, name)
+      assert.equal(failure.message, message)
+      assert.equal(h.approvals(), 0)
+      assert.deepEqual(h.files, before)
+      assert.deepEqual(h.dirs, dirs)
+    }
+
+    for (const [name, args] of [['atlas_apply', deletion], ['atlas_cleanup_create', cleanup]] as const) {
+      const exec = execution()
+      let approved = false
+      h.ctx.approval.request = async () => {
+        changePolicy(exec)
+        approved = true
+        return 'allowed-once'
+      }
+      const failure = await h.run(name, args, exec)
+      assert.ok(approved)
+      assert.equal(failure.status, status, name)
+      assert.equal(failure.message, message)
+      assert.deepEqual(h.files, before)
+    }
+  })
+}
+
+test('等待审批超过删除令牌有效期，旧令牌不标记获批，新令牌必须重新审批', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const execute = t.mock.method(AtlasToolEngine.prototype, 'execute')
+  const h = harness()
+  const request = await prepareDeletion(h)
+  // 签发新令牌会淘汰过期项，提前留住原对象以检查 approved。
+  const engine = execute.mock.calls[0].this
+  assert.ok(engine instanceof AtlasToolEngine)
+  const preview = engine['previews'].get(request.previewToken)
+  assert.ok(preview)
+  const before = new Map(h.files)
+  let approvals = 0
+  h.ctx.approval.request = async () => {
+    if (++approvals === 1) now += 15 * 60 * 1000 + 1
+    return 'allowed-once'
+  }
+  const expired = await h.call('atlas_apply', request)
+  assert.equal(approvals, 1)
+  assert.equal(expired.status, 'preview_required')
+  assert.ok(expired.previewToken && expired.previewToken !== request.previewToken)
+  assert.equal(expired.expectedFingerprint, request.expectedFingerprint)
+  assert.deepEqual(expired.removals, preview.removals)
+  assert.equal(preview.approved, false)
+  assert.deepEqual(h.files, before)
+  const retry = await h.call('atlas_apply', { ...request, previewToken: expired.previewToken })
+  assert.equal(retry.status, 'success')
+  assert.equal(approvals, 2)
+})
 
 test('统一 7 工具契约：atlas_guide 按需读手册、dsl 自动建草稿、报错 draftFile 局部重试、notesDir、幂等与跨工作区隔离', async () => {
   const h = harness()
@@ -192,8 +442,9 @@ test('统一 7 工具契约：atlas_guide 按需读手册、dsl 自动建草稿�
     dsl: '# 坏草图\n## view root | 总览\n- api [layers] 接口 | 摘要\n### edges\n- api -> ghost\n',
   })
   assert.equal(badCreate.status, 'invalid_data')
-  assert.ok(badCreate.draftFile?.startsWith('dsh-knowledge-maps/.drafts/'))
-  assert.ok(badCreate.notesDir?.endsWith('/notes'))
+  assert.ok(badCreate.draftDir?.startsWith('dsh-knowledge-maps/.drafts/'))
+  assert.equal(badCreate.draftFile, `${badCreate.draftDir}/map.atlas.md`)
+  assert.equal(badCreate.notesDir, `${badCreate.draftDir}/notes`)
   assert.equal((await h.call('atlas_list', {})).maps.length, 0)
 
   // 局部修正草稿文件后以同一 operationId 用 dslFile 重试成功
@@ -465,7 +716,13 @@ async function editHarness() {
       },
       signal,
     )
-  return { ...h, scope, policy, read, baseline, request, commit, status }
+  const unsupported = () => { throw new Error('编辑测试不应调用图库操作或监听') }
+  const host: HostAdapter = {
+    read: () => read(), commitEdit: commit,
+    purge: unsupported, rename: unsupported, create: unsupported,
+    saveLibrary: unsupported, list: unsupported, watch: unsupported,
+  }
+  return { ...h, scope, policy, read, baseline, request, commit, status, host }
 }
 
 test('手动详情和排版保存，回执查询只读，外部更新后拒绝重放', async () => {
@@ -521,7 +778,8 @@ test('保存响应丢失后撤销，先查回执再写当前净差异', async ()
   const h = await editHarness()
   const events: string[] = []
   let lost = true
-  const host = {
+  const host: HostAdapter = {
+    ...h.host,
     commitEdit: async (req: EditRequest) => {
       events.push('write')
       const result = await h.commit(req)
@@ -535,7 +793,7 @@ test('保存响应丢失后撤销，先查回执再写当前净差异', async ()
       events.push('receipt')
       return editStatus(h.ctx, { workspaceRoot: '/one', sessionId: 'edit-session' } as Parameters<typeof editStatus>[1], req, new AbortController().signal)
     },
-  } as HostAdapter
+  }
   const session = new EditSession(host, h.baseline)
   try {
     session.input({ ...session.details('api'), markdown: '新正文' }, 'root')
@@ -554,7 +812,7 @@ test('保存响应丢失后撤销，先查回执再写当前净差异', async ()
 
 test('确定回退后保留编辑，复核恢复后的文件版本并重试保存', async () => {
   const h = await editHarness()
-  const session = new EditSession({ read: () => h.read(), commitEdit: h.commit } as HostAdapter, h.baseline)
+  const session = new EditSession(h.host, h.baseline)
   try {
     h.fail('notes/api.md')
     session.input({ ...session.details('api'), title: '新标题', markdown: '新正文' }, 'root')
@@ -577,13 +835,13 @@ test('输入法组字期间不写入，输入结束后停顿触发自动保存',
   })
   const session = new EditSession(
     {
-      read: () => h.read(),
+      ...h.host,
       commitEdit: async (req: EditRequest) => {
         const result = await h.commit(req)
         publish()
         return result
       },
-    } as HostAdapter,
+    },
     h.baseline,
   )
   try {
@@ -621,15 +879,19 @@ test('认领后取消多文件保存，回退已写入的正文和结构', async
   assert.equal((await h.status(req)).state, 'absent')
 })
 
-test('AtlasToolError 触发 dsh-tools isError: true 与 retiredCreateIds 防复活', async () => {
+test('DSH 包装环境和执行错误，MCP 引擎保留 AtlasToolError，作废创建不可复活', async () => {
   const h = harness()
   await assert.rejects(
-    () =>
-      h.tools.get('atlas_read').execute(
-        { mapId: 'missing-map' },
-        { agent: { id: 's1', session: { header: { cwd: '/one' }, mode: 'workspace-write' } }, signal: new AbortController().signal, callId: 'c1' },
-      ),
-    (err: unknown) => err instanceof AtlasToolError && ['FS_NOT_FOUND', 'workspace-file/not-found'].includes(err.status),
+    h.tools.get('atlas_list').execute({}, { ...execution(), agent: undefined }),
+    (err: unknown) => decodeFailure(err).status === 'session_unavailable',
+  )
+  await assert.rejects(
+    h.tools.get('atlas_read').execute({ mapId: 'missing-map' }, execution()),
+    (err: unknown) => decodeFailure(err).status === 'FS_NOT_FOUND',
+  )
+  await assert.rejects(
+    new AtlasToolEngine().execute('atlas_create', { dsl: sampleDsl }, createNodeAtlasEnv(process.cwd(), { readOnly: true })),
+    (err: unknown) => err instanceof AtlasToolError && !(err instanceof HarnessError) && err.code === 'permission_denied',
   )
   assert.equal(typeof ToolExecutionPipeline, 'function')
   const hashId = await digest(new TextEncoder().encode(JSON.stringify({ operationId: 'op-retired' })))
@@ -1399,6 +1661,7 @@ test('专题A #2/#3: 视图级局部 DSL 读写、可选 operationId、两步删
   assert.equal(auto2.status, 'success', JSON.stringify(auto2))
   assert.notEqual(auto1.mapId, auto2.mapId, '省略 operationId 创建同名导图应分配独立 mapId')
   assert.ok(auto1.operationId && auto2.operationId)
+  assert.notEqual(auto1.operationId, auto2.operationId)
 
   // 2) 视图级局部读取：仅返回 sub-wal 局部 DSL（dslScope: 'partial'），不回传 overview/sub-mem
   const fullRead = await h.call('atlas_read', { mapId: auto1.mapId })
@@ -1458,6 +1721,7 @@ test('专题A #2/#3: 视图级局部 DSL 读写、可选 operationId、两步删
   assert.equal(step1Delete.status, 'preview_required')
   assert.ok(typeof step1Delete.previewToken === 'string' && step1Delete.previewToken.length > 0)
   assert.equal(step1Delete.expectedFingerprint, afterPartial.fingerprint)
+  assert.ok(step1Delete.affectedIds.includes('sync'))
   assert.ok(Array.isArray(step1Delete.removals) && step1Delete.removals.includes('节点 sync'))
   assert.ok(step1Delete.draftFile?.startsWith('dsh-knowledge-maps/.drafts/'))
 

@@ -1,4 +1,4 @@
-import type { ReferenceInsert, TokenSpan } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { ReferenceInsert } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
 import {
   fillLayout,
@@ -69,6 +69,20 @@ export interface ReadingTabInfo {
   navigation: { revision: number; params?: unknown }
 }
 
+export const referenceWorkspaceError = '引用来源与当前工作区不符或无法核实，已保留原文快照。'
+
+export function matchesNavigationWorkspace(
+  params: AtlasNavigation,
+  sidebar: string | undefined,
+  live: string | undefined,
+): boolean {
+  const source = params.reference?.workspaceKey ?? params.workspaceKey
+  if (!params.autoOpen && !params.reference && params.workspaceKey === undefined) return true
+  return sameWorkspaceKey(source, sidebar) && sameWorkspaceKey(source, live) &&
+    (params.workspaceKey === undefined || sameWorkspaceKey(source, params.workspaceKey)) &&
+    (!params.reference || !params.mapId || params.reference.mapId === params.mapId)
+}
+
 export interface RecoveryPromptState {
   canForceUnlock: boolean
   message: string
@@ -89,8 +103,9 @@ export interface ReadingControllerCallbacks {
   onPageHistory?: (direction: HistoryDirection, workspaceKey: string) => void
   onViewNavigation?: () => void
   onRefreshListing?: () => Promise<MapListing | void>
-  inputActions?: { captureInsertion: () => TokenSpan }
-  insertReference?: (ref: ReferenceInsert, span: TokenSpan) => boolean
+  onSwitchWorkspace?: () => void
+  addReference?: (ref: ReferenceInsert, workspaceKey: string) => boolean
+  getSessionWorkspaceKey?: () => string | undefined
   getViewportRect?: () => { width: number; height: number; left: number; top: number }
   getActiveElement?: () => Element | null
   restoreFocusElement?: (element: HTMLElement | null) => void
@@ -140,7 +155,8 @@ export interface ReadingControllerSnapshot {
   searchOpen: boolean
   inspectorWidth: number
   reference?: ReferenceSnapshot
-  pendingAutoOpen?: string
+  referenceError?: string
+  pendingAutoOpen?: { mapId: string; workspaceKey: string }
   nodeMenu?: { id: string; x: number; y: number }
   notice: string
   noticeFading: boolean
@@ -292,7 +308,8 @@ export class ReadingController {
   private searchOpen = false
   private inspectorWidth = 320
   private reference?: ReferenceSnapshot
-  private pendingAutoOpen?: string
+  private referenceError?: string
+  private pendingAutoOpen?: ReadingControllerSnapshot['pendingAutoOpen']
   private nodeMenu?: { id: string; x: number; y: number }
   private notice = ''
   private noticeFading = false
@@ -455,28 +472,17 @@ export class ReadingController {
   }
 
   handleTabNavigation(nav: { revision: number; params?: unknown }): void {
-    if (this.disposed) return
+    if (this.disposed || this.appliedNavRevision === nav.revision) return
     this.navRevision = nav.revision
     const params = nav.params as AtlasNavigation | undefined
     const isInitial = this.appliedNavRevision === undefined
     this.appliedNavRevision = nav.revision
-    if (isInitial) {
-      if (this.skipInitialReference) {
-        this.skipInitialReference = false
-        return
-      }
-      if (params?.mapId && (!this.mapId || params.mapId === this.mapId)) {
-        if (!this.mapId) this.actions.selectMap(params.mapId)
-        if (params.reference) {
-          this.reference = params.reference
-          this.processedReference = ''
-          this.emit()
-          this.processPendingReference()
-        }
-      }
-      return
-    }
+    const mapId = params?.reference?.mapId ?? params?.mapId
+    if (isInitial && (this.skipInitialReference || !mapId || (this.mapId && mapId !== this.mapId))) return
     if (params?.autoOpen) {
+      if (!mapId || !params.workspaceKey || !this.matchesNavigation(params)) return
+      if (isInitial && mapId === this.mapId) return // 首次挂载由 setMapId 加载
+      const target = { mapId, workspaceKey: params.workspaceKey }
       const activeEl = this.getActiveElement()
       const editingInput = Boolean(
         activeEl?.closest?.('.inspector input, .inspector textarea, .inspector [contenteditable="true"], .note-live-editor'),
@@ -490,31 +496,30 @@ export class ReadingController {
         this.reference !== undefined ||
         editingInput
       if (protectedState) {
-        this.pendingAutoOpen = params.mapId ?? this.mapId
+        this.pendingAutoOpen = target
         this.emit()
         return
       }
-      this.pendingAutoOpen = undefined
-      this.emit()
-      if (params.mapId && params.mapId !== this.mapId) {
-        if (this.callbacks.onMap) this.callbacks.onMap(params.mapId)
-        else this.actions.selectMap(params.mapId)
-      } else {
-        void this.load()
-      }
+      this.openUpdate(target)
       return
     }
-    if (params?.mapId || params?.reference) {
+    if (params && mapId) {
       void this.guard(() => {
+        const matches = this.matchesNavigation(params)
+        if (!matches && !params.reference) return
         this.pendingAutoOpen = undefined
-        if (params?.mapId && params.mapId !== this.mapId) {
-          if (this.callbacks.onMap) this.callbacks.onMap(params.mapId)
-          else this.actions.selectMap(params.mapId)
-        }
-        this.reference = params?.reference
+        this.reference = params.reference
+        this.referenceError = matches ? undefined : referenceWorkspaceError
         this.processedReference = ''
         this.emit()
-        this.processPendingReference()
+        if (!matches) return
+        if (mapId !== this.mapId) {
+          if (this.callbacks.onMap) this.callbacks.onMap(mapId)
+          else this.actions.selectMap(mapId)
+        } else if (params.reference) {
+          if (!isInitial) void this.load()
+          else this.processPendingReference()
+        }
       })
       return
     }
@@ -524,6 +529,12 @@ export class ReadingController {
       this.emit()
       this.callbacks.onLibrary(this.snapshot?.workspaceKey)
     })
+  }
+
+  private matchesNavigation(params: AtlasNavigation): boolean {
+    const sidebar = this.snapshot?.workspaceKey ?? this.listing.library?.workspaceKey
+    return matchesNavigationWorkspace(params, sidebar, this.callbacks.getSessionWorkspaceKey?.()) &&
+      (!this.listing.library || sameWorkspaceKey(sidebar, this.listing.library.workspaceKey))
   }
 
   getReading(): ReadingState | undefined {
@@ -589,7 +600,7 @@ export class ReadingController {
 
   // ==================== 文档加载、外部刷新与自愈 ====================
 
-  load = async (): Promise<void> => {
+  load = async (manualRefresh = false): Promise<void> => {
     const currentId = this.mapId
     if (!currentId || this.lifetime.signal.aborted || this.disposed) return
     this.watchRefreshController?.abort()
@@ -599,10 +610,19 @@ export class ReadingController {
       this.host.read(
         currentId,
         signal,
-        this.reference?.workspaceKey ?? this.snapshot?.workspaceKey,
+        this.expectedWorkspaceKey,
       ),
     )
     if (!result || this.mapId !== currentId || this.lifetime.signal.aborted || this.disposed) return
+    if (manualRefresh) {
+      if (result.errorCode === 'workspace_changed' || this.workspaceChanged() ||
+          (result.snapshot && this.expectedWorkspaceKey && !sameWorkspaceKey(result.snapshot.workspaceKey, this.expectedWorkspaceKey))) {
+        this.loading = false
+        this.switchWorkspace()
+        return
+      }
+      void this.refreshListing()
+    }
     if (result.errorCode === 'recovery_required' && !this.offline && this.host.recoverMap) {
       const auto = await this.attemptAutoRecover(currentId, this.lifetime.signal)
       if (this.mapId !== currentId || this.lifetime.signal.aborted || this.disposed) return
@@ -617,7 +637,8 @@ export class ReadingController {
       this.emit()
       return
     }
-    if (result.snapshot) {
+    if (result.error && this.reference && !this.referenceError) this.referenceError = result.error
+    if (result.snapshot && !result.stale) {
       if (!this.applyLoadedSnapshot(result.snapshot, currentId)) return
     }
     this.error = result.error ?? ''
@@ -626,11 +647,31 @@ export class ReadingController {
   }
 
   refresh = (): void => {
-    void this.load()
-    void this.refreshListing()
+    if (this.workspaceChanged()) this.switchWorkspace()
+    else void this.load(true)
+  }
+
+  private workspaceChanged(): boolean {
+    const current = this.expectedWorkspaceKey
+    const live = this.callbacks.getSessionWorkspaceKey?.()
+    return !!current && !!live && !sameWorkspaceKey(current, live)
+  }
+
+  private switchWorkspace(): void {
+    void this.guard(() => {
+      this.pendingAutoOpen = undefined
+      this.reference = undefined
+      this.referenceError = undefined
+      this.listing = { maps: [], diagnostics: [] }
+      // 复用切图清理，先取消在途读取、解除监听并分离编辑会话，再加载新图库。
+      this.setMapId(undefined)
+      if (this.callbacks.onSwitchWorkspace) this.callbacks.onSwitchWorkspace()
+      else this.callbacks.onLibrary()
+    })
   }
 
   refreshAndSelectFirst = (): void => {
+    if (this.mapId) return this.refresh()
     this.error = ''
     this.loading = true
     this.emit()
@@ -652,7 +693,6 @@ export class ReadingController {
         this.loading = false
         this.emit()
       })
-    if (this.mapId) void this.load()
   }
 
   forceUnlock = async (): Promise<void> => {
@@ -1392,8 +1432,8 @@ export class ReadingController {
   ): void => {
     const snapshot = this.snapshot
     const reading = this.getReading()
-    const { inputActions, insertReference } = this.callbacks
-    if (this.offline || !inputActions || !insertReference || !snapshot || !nodeId || !reading) return
+    const { addReference } = this.callbacks
+    if (this.offline || !addReference || !snapshot || !nodeId || !reading) return
     const saved = kind === 'plot' || kind === 'note-position' ? this.editor?.baseline ?? snapshot : snapshot
     const node = saved.map.nodes.find(n => n.id === nodeId)
     if (!node || (anchor && (anchor.mapId !== saved.map.id || anchor.nodeId !== nodeId))) return
@@ -1427,29 +1467,13 @@ export class ReadingController {
       ...(anchor && { anchor }),
       resourceAddress: safeFileAddress(this.sessionId, `dsh-knowledge-maps/${saved.map.id}/map.json`),
     }
-    const next: PendingInsertion = {
-      snapshot: snapshotRef,
-      sessionId: this.sessionId,
-      span: inputActions.captureInsertion(),
-    }
-    const outcome = insertPending(next, {
-      sessionId: this.sessionId,
-      alive: !this.lifetime.signal.aborted && this.visible,
-      insert: insertReference,
-    })
-    const key = this.getReadingKey()
-    if (key) this.actions.setPending(key, outcome.pending)
-    this.notify(outcome.message)
+    this.insertSnapshot({ snapshot: snapshotRef, sessionId: this.sessionId })
   }
 
   retryPendingInsert = (): void => {
     const snapshot = this.snapshot
     const pending = this.getPendingInsertion()
-    const { inputActions, insertReference } = this.callbacks
     if (
-      this.offline ||
-      !inputActions ||
-      !insertReference ||
       !pending ||
       !snapshot ||
       !sameWorkspaceKey(pending.snapshot.workspaceKey, snapshot.workspaceKey) ||
@@ -1457,29 +1481,41 @@ export class ReadingController {
     ) {
       return
     }
-    const outcome = insertPending(
-      { ...pending, span: inputActions.captureInsertion() },
-      {
-        sessionId: this.sessionId,
-        alive: !this.lifetime.signal.aborted && this.visible,
-        insert: insertReference,
-      },
-    )
+    this.insertSnapshot(pending)
+  }
+
+  private insertSnapshot(pending: PendingInsertion): void {
+    const { addReference } = this.callbacks
+    if (this.offline || !addReference) return
+    const outcome = insertPending(pending, {
+      sessionId: this.sessionId,
+      alive: !this.lifetime.signal.aborted && this.visible,
+      insert: addReference,
+    })
     const key = this.getReadingKey()
     if (key) this.actions.setPending(key, outcome.pending)
     this.notify(outcome.message)
   }
 
   acceptPendingAutoOpen = (): void => {
-    const targetId = this.pendingAutoOpen
-    this.pendingAutoOpen = undefined
-    this.emit()
+    const target = this.pendingAutoOpen
+    if (!target) return
+    if (!this.matchesNavigation(target)) {
+      this.notify('会话工作目录已变更，请刷新切换至当前工作目录。')
+      return
+    }
+    this.openUpdate(target)
+  }
+
+  private openUpdate(target: { mapId: string; workspaceKey: string }): void {
     void this.guard(() => {
+      if (!this.matchesNavigation(target)) return
+      this.pendingAutoOpen = undefined
       this.reference = undefined
       this.emit()
-      if (targetId && targetId !== this.mapId) {
-        if (this.callbacks.onMap) this.callbacks.onMap(targetId)
-        else this.actions.selectMap(targetId)
+      if (target.mapId !== this.mapId) {
+        if (this.callbacks.onMap) this.callbacks.onMap(target.mapId)
+        else this.actions.selectMap(target.mapId)
       } else {
         void this.load()
       }
@@ -1630,9 +1666,15 @@ export class ReadingController {
     return false
   }
 
+  private get expectedWorkspaceKey(): string | undefined {
+    return this.snapshot?.workspaceKey ?? this.listing.library?.workspaceKey ??
+      (this.referenceError ? undefined : this.reference?.workspaceKey)
+  }
+
   private applyLoadedSnapshot(nextSnapshot: MapSnapshot, currentId: string): boolean {
-    if (this.reference && !sameWorkspaceKey(nextSnapshot.workspaceKey, this.reference.workspaceKey)) {
-      this.error = '来源工作区已变化，引用原文已保留。'
+    if (this.expectedWorkspaceKey && !sameWorkspaceKey(nextSnapshot.workspaceKey, this.expectedWorkspaceKey)) {
+      this.error = '会话工作目录已变更，请刷新切换至当前工作目录。'
+      if (this.reference) this.referenceError = this.error
       this.loading = false
       this.emit()
       return false
@@ -1723,11 +1765,7 @@ export class ReadingController {
   }
 
   private async resolveWorkspaceKey(signal: AbortSignal): Promise<string | undefined> {
-    const known =
-      this.reference?.workspaceKey ??
-      this.snapshot?.workspaceKey ??
-      this.editor?.baseline.workspaceKey ??
-      this.listing.library?.workspaceKey
+    const known = this.expectedWorkspaceKey ?? this.editor?.baseline.workspaceKey
     if (known) return known
     try {
       const freshList = this.callbacks.onRefreshListing
@@ -1746,21 +1784,23 @@ export class ReadingController {
   private async refreshListing(): Promise<void> {
     const signal = this.lifetime.signal
     try {
-      if (this.callbacks.onRefreshListing) {
-        const value = await this.callbacks.onRefreshListing()
-        if (!signal.aborted && !this.disposed && value) {
-          this.listing = value
-          this.emit()
-        }
-      } else {
-        const value = await this.host.list(signal)
-        if (!signal.aborted && !this.disposed) {
-          this.listing = value
-          this.emit()
-        }
+      const value = this.callbacks.onRefreshListing
+        ? await this.callbacks.onRefreshListing()
+        : await this.host.list(signal)
+      if (signal.aborted || this.disposed || !value) return
+      if (this.workspaceChanged() || (this.expectedWorkspaceKey && value.library &&
+          !sameWorkspaceKey(this.expectedWorkspaceKey, value.library.workspaceKey))) {
+        this.switchWorkspace()
+        return
       }
+      this.listing = value
+      this.emit()
     } catch (e) {
       if (!signal.aborted && !this.disposed) {
+        if (e && typeof e === 'object' && 'code' in e && e.code === 'workspace_changed') {
+          this.switchWorkspace()
+          return
+        }
         this.error = String(e)
         this.emit()
       }
@@ -1820,7 +1860,7 @@ export class ReadingController {
 
   private async refreshFromWatch(): Promise<void> {
     const currentId = this.mapId
-    if (!currentId || this.lifetime.signal.aborted || this.disposed) return
+    if (!currentId || this.lifetime.signal.aborted || this.disposed || this.workspaceChanged()) return
     const knownFp = this.editor?.baseline.fingerprint || this.snapshot?.fingerprint
     const readIfChanged = this.host.readIfChanged
     if (!this.offline && readIfChanged && knownFp) {
@@ -1834,14 +1874,14 @@ export class ReadingController {
           currentId,
           knownFp,
           controller.signal,
-          this.reference?.workspaceKey ?? this.snapshot?.workspaceKey,
+          this.expectedWorkspaceKey,
         )
         if (controller.signal.aborted || this.mapId !== currentId || this.lifetime.signal.aborted || this.disposed) {
           return
         }
         if (res.notModified) return
         this.loader.snapshot = res.snapshot
-        this.applyLoadedSnapshot(res.snapshot, currentId)
+        if (!this.applyLoadedSnapshot(res.snapshot, currentId)) return
         this.error = ''
         this.emit()
         return
@@ -1977,14 +2017,22 @@ export class ReadingController {
   }
 
   private processPendingReference(): void {
-    if (!this.reference || !this.snapshot || this.snapshot.map.id !== this.reference.mapId) return
+    if (!this.reference || this.referenceError || !this.snapshot || this.snapshot.map.id !== this.reference.mapId) return
     const token = `${this.navRevision}:${JSON.stringify(this.reference)}`
     if (this.processedReference === token) return
     this.processedReference = token
-    const target = resolveReference(this.reference, this.snapshot)
-    if (target.nodeId && target.viewId) {
-      this.runInMapAction(() => this.navigate(target.viewId!, target.nodeId))
+    if (!this.matchesNavigation({ reference: this.reference })) {
+      this.referenceError = referenceWorkspaceError
+      this.emit()
+      return
     }
+    const target = resolveReference(this.reference, this.snapshot)
+    if (!target.nodeId || !target.viewId) {
+      this.referenceError = target.message
+      this.emit()
+      return
+    }
+    this.runInMapAction(() => this.navigate(target.viewId!, target.nodeId))
     if (target.message) this.notify(target.message)
   }
 
@@ -2075,6 +2123,7 @@ export class ReadingController {
       searchOpen: this.searchOpen,
       inspectorWidth: this.inspectorWidth,
       reference: this.reference,
+      referenceError: this.reference ? this.referenceError : undefined,
       pendingAutoOpen: this.pendingAutoOpen,
       nodeMenu: this.nodeMenu,
       notice: this.notice,

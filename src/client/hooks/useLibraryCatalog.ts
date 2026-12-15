@@ -8,20 +8,25 @@ import type { HostAdapter } from '../host-adapter.ts'
 import type { HistoryDirection } from '../navigation.ts'
 import { onCompletedMapChange } from '../open-completed-map.ts'
 import type { AtlasNavigation } from '../register-sidebar.tsx'
-import { dropReadingSession } from '../reading-controller.ts'
+import { dropReadingSession, matchesNavigationWorkspace } from '../reading-controller.ts'
+import type { ReferenceSnapshot } from '../reference-source.ts'
 
 export type AtlasPage = { kind: 'library' | 'trash' } | { kind: 'map'; id: string; workspaceKey?: string }
+
+const workspaceChanged = '会话工作目录已变更，请刷新切换至当前工作目录'
 
 export function useLibraryCatalog({
   host,
   sessionId,
   tab,
   selectMap,
+  getSessionWorkspaceKey,
 }: {
   host: HostAdapter
   sessionId: string
   tab: { visible: boolean; navigation: { revision: number; params?: unknown } }
   selectMap: (id: string) => void
+  getSessionWorkspaceKey?: () => string | undefined
 }) {
   const [page, setPage] = useState<AtlasPage>({ kind: 'library' })
   const pages = useRef<{ current: AtlasPage; back: AtlasPage[]; forward: AtlasPage[] }>({
@@ -34,16 +39,27 @@ export function useLibraryCatalog({
   const [listing, setListing] = useState<MapListing>({ maps: [], diagnostics: [] })
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [referenceFallback, setReferenceFallback] = useState<ReferenceSnapshot>()
+  const handledNavigation = useRef<number | undefined>(undefined)
   const lifetime = useRef(new AbortController())
   const listingRevision = useRef(0)
-  const refreshing = useRef<Promise<MapListing>>()
+  const refreshing = useRef<Promise<MapListing> | undefined>(undefined)
   const reloadNeeded = useRef(false)
   const catalogReady = useRef(false)
   const migratedLibraryVersions = useRef<Set<string>>(new Set())
   const catalog = useRef(listing)
   catalog.current = listing
+  const sessionWorkspace = useRef(getSessionWorkspaceKey)
+  sessionWorkspace.current = getSessionWorkspaceKey
+  const sessionChanged = (key?: string) =>
+    !!key && !!sessionWorkspace.current && !sameWorkspaceKey(key, sessionWorkspace.current())
 
   const refresh = useCallback((changed = false): Promise<MapListing> => {
+    const workspaceKey = catalog.current.library?.workspaceKey
+    if (sessionChanged(workspaceKey)) {
+      setError(workspaceChanged)
+      return Promise.resolve(catalog.current)
+    }
     if (refreshing.current) {
       if (changed) reloadNeeded.current = true
       return refreshing.current
@@ -58,8 +74,12 @@ export function useLibraryCatalog({
         try {
           const list = await host.list(signal)
           if (!signal.aborted && revision === listingRevision.current) {
-            catalogReady.current = true
             const lib = list.library
+            if ((workspaceKey && !sameWorkspaceKey(workspaceKey, lib?.workspaceKey)) || sessionChanged(lib?.workspaceKey)) {
+              setError(workspaceChanged)
+              return catalog.current
+            }
+            catalogReady.current = true
             const migrated = lib ? migrateLegacyLibrary(lib.data) : undefined
             const needsSave = Boolean(lib && (lib.legacyMigrated || migrated?.changed))
             const nextList = lib && migrated?.changed
@@ -97,56 +117,91 @@ export function useLibraryCatalog({
     return pending
   }, [host])
 
-  useEffect(() => {
+  const resetCatalog = () => {
+    lifetime.current.abort()
     lifetime.current = new AbortController()
     refreshing.current = undefined
     reloadNeeded.current = false
     catalogReady.current = false
-    setListing({ maps: [], diagnostics: [] })
+    catalog.current = { maps: [], diagnostics: [] }
+    setListing(catalog.current)
     setLoading(true)
+  }
+
+  useEffect(() => {
+    resetCatalog()
     return () => lifetime.current.abort()
   }, [refresh])
 
   const libraryDependencies = [
+    listing.library?.workspaceKey ?? '',
     ...listing.maps.map(map => map.id),
     ...(listing.incompleteCreates ?? []).map(item => item.mapId + ':' + item.state),
     ...listing.diagnostics.map(d => d.path),
   ].sort().join('\n')
 
   useEffect(() => {
-    if (selected || !tab.visible) return
+    if (selected || !tab.visible || loading) return
     const onFocus = () => { void refresh() }
     window.addEventListener('focus', onFocus)
     const stop = host.watchLibrary?.(catalog.current, (changed = true) => { void refresh(changed) }, lifetime.current.signal)
-    const unlistenCompleted = onCompletedMapChange(() => { void refresh(true) })
+    const unlistenCompleted = onCompletedMapChange(workspaceKey => {
+      const current = catalog.current.library?.workspaceKey
+      if (sameWorkspaceKey(workspaceKey, current)) void refresh(true)
+      else if (sessionChanged(current)) setError(workspaceChanged)
+    })
     return () => {
       window.removeEventListener('focus', onFocus)
       stop?.()
       unlistenCompleted()
     }
-  }, [host, refresh, selected, tab.visible, libraryDependencies])
+  }, [host, refresh, selected, tab.visible, loading, libraryDependencies])
 
   useEffect(() => {
     if (!selected && tab.visible) void refresh()
   }, [selected, tab.visible, refresh])
 
   const showPage = (next: AtlasPage, restore = false) => {
+    setReferenceFallback(undefined)
     restoreReading.current = restore
     pages.current.current = next
     if (next.kind === 'map') selectMap(next.id)
     setPage(next)
   }
 
-  const visitPage = (next: AtlasPage) => {
+  const visitPage = (next: AtlasPage, restore = false) => {
     const current = pages.current.current
     if (current.kind !== next.kind || (current.kind === 'map' && next.kind === 'map' && current.id !== next.id)) {
       pages.current.back.push(current)
       pages.current.forward = []
     }
-    showPage(next)
+    showPage(next, restore)
   }
 
-  const open = (id: string) => visitPage({ kind: 'map', id, workspaceKey: listing.library?.workspaceKey })
+  const open = (id: string, fromNavigation = false) => {
+    const workspaceKey = listing.library?.workspaceKey
+    if (sessionChanged(workspaceKey)) {
+      setError(workspaceChanged)
+      return
+    }
+    // 手动打开时不消费侧栏上一次导航留下的历史引用。
+    visitPage({ kind: 'map', id, workspaceKey }, !fromNavigation)
+  }
+
+  const switchWorkspace = () => {
+    resetCatalog()
+    pages.current.back = []
+    pages.current.forward = []
+    showPage({ kind: 'library' })
+    // 从阅读页返回后由 selected 变化触发首次加载。
+    if (!selected) void refresh()
+  }
+
+  const manualRefresh = () => {
+    const current = catalog.current.library?.workspaceKey
+    if (sessionChanged(current) || (!getSessionWorkspaceKey && error === workspaceChanged)) switchWorkspace()
+    else void refresh()
+  }
 
   const traversePages = (direction: HistoryDirection, workspaceKey?: string) => {
     if (!tab.visible) return
@@ -166,7 +221,7 @@ export function useLibraryCatalog({
     showPage(target, true)
   }
 
-  const libraryWorkspace = useRef<string>()
+  const libraryWorkspace = useRef<string | undefined>(undefined)
   useEffect(() => {
     const workspaceKey = listing.library?.workspaceKey
     if (!workspaceKey) return
@@ -178,11 +233,21 @@ export function useLibraryCatalog({
   }, [listing.library?.workspaceKey])
 
   useEffect(() => {
-    if (selected) return
+    if (handledNavigation.current === tab.navigation.revision) return
     const params = tab.navigation.params as AtlasNavigation | undefined
-    if (params?.mapId) open(params.mapId)
+    // 首次打开时等待实际图库身份，切库后不重放已处理的导航。
+    if (!selected && loading && (params?.autoOpen || params?.workspaceKey || params?.reference)) return
+    handledNavigation.current = tab.navigation.revision
+    if (selected) return
+    if (params && !matchesNavigationWorkspace(params, listing.library?.workspaceKey, getSessionWorkspaceKey?.())) {
+      if (sessionChanged(listing.library?.workspaceKey)) setError(workspaceChanged)
+      if (params.reference) setReferenceFallback(params.reference)
+      return
+    }
+    const mapId = params?.reference?.mapId ?? params?.mapId
+    if (mapId) open(mapId, true)
     else visitPage({ kind: 'library' })
-  }, [tab.navigation.revision])
+  }, [tab.navigation.revision, loading, selected])
 
   const backToLibrary = (workspaceKey?: string) => {
     if (pages.current.current.kind === 'map' && workspaceKey) {
@@ -266,7 +331,11 @@ export function useLibraryCatalog({
     listing,
     loading,
     error,
+    referenceFallback,
+    dismissReference: () => setReferenceFallback(undefined),
     refresh,
+    manualRefresh,
+    switchWorkspace,
     open,
     visitPage,
     traversePages,

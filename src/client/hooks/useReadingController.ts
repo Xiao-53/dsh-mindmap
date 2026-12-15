@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type RefObject } from 'react'
-import type { ReferenceInsert, TokenSpan } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MapListing } from '../../shared/map-types.ts'
 import { restoreFocus } from '../focus-management.ts'
 import { measureNodes } from '../measure-nodes.ts'
@@ -28,8 +27,9 @@ export interface UseReadingControllerOptions {
   onPageHistory?: (direction: HistoryDirection, workspaceKey: string) => void
   onViewNavigation?: () => void
   onRefreshListing?: () => Promise<MapListing | void>
-  inputActions?: { captureInsertion: () => TokenSpan }
-  insertReference?: (ref: ReferenceInsert, span: TokenSpan) => boolean
+  onSwitchWorkspace?: () => void
+  addReference?: ReadingControllerCallbacks['addReference']
+  getSessionWorkspaceKey?: ReadingControllerCallbacks['getSessionWorkspaceKey']
 }
 
 export function useReadingController(options: UseReadingControllerOptions) {
@@ -48,8 +48,9 @@ export function useReadingController(options: UseReadingControllerOptions) {
     onPageHistory,
     onViewNavigation,
     onRefreshListing,
-    inputActions,
-    insertReference,
+    onSwitchWorkspace,
+    addReference,
+    getSessionWorkspaceKey,
   } = options
   const mapId = store.selectedMapId
   const measurementsRef = useRef<HTMLDivElement>(null)
@@ -60,8 +61,9 @@ export function useReadingController(options: UseReadingControllerOptions) {
     onPageHistory,
     onViewNavigation,
     onRefreshListing,
-    inputActions,
-    insertReference,
+    onSwitchWorkspace,
+    addReference,
+    getSessionWorkspaceKey,
     getViewportRect: () => {
       const rect = rootRef.current?.querySelector('.content-area')?.getBoundingClientRect()
       return rect

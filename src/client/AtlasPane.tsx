@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ReferenceInsert, TokenSpan } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
+import type { ReferenceInsert } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { MapListing } from '../shared/map-types.ts'
 import { sameWorkspaceKey } from '../shared/workspace-path.ts'
 import { MapHeader } from './components/MapHeader.tsx'
@@ -17,37 +17,46 @@ import type { HostAdapter } from './host-adapter.ts'
 import { useLibraryCatalog } from './hooks/useLibraryCatalog.ts'
 import { useReadingController } from './hooks/useReadingController.ts'
 import { nodeDestination, type HistoryDirection } from './navigation.ts'
+import { referenceWorkspaceError } from './reading-controller.ts'
+import type { ReferenceSnapshot } from './reference-source.ts'
 import type { createReadingStore } from './register-sidebar.tsx'
-import { AtlasThemeProvider, useAtlasTheme } from './theme.ts'
+import { AtlasThemeProvider, useAtlasTheme, type AtlasTheme } from './theme.ts'
 
 export type AtlasPaneProps = PropsRuntime<'sidebar.right.pane.tab'> &
   PropsStore<ReturnType<typeof createReadingStore>> & {
     host: HostAdapter
     bodyEditor?: NoteBodyEditor
-    insertReference: (ref: ReferenceInsert, span: TokenSpan) => boolean
+    addReference: (ref: ReferenceInsert, workspaceKey: string) => boolean
+    getSessionWorkspaceKey?: () => string | undefined
   }
 
 export function AtlasPane(props: AtlasPaneProps) {
   const { tab } = props.useTabInfo()
-  const theme = useAtlasTheme(false)
+  const hostTheme = props.useTheme(s => s.active.colorScheme)
+  const theme = useAtlasTheme(false, hostTheme)
   const catalog = useLibraryCatalog({
     host: props.host,
     sessionId: props.sessionId,
     tab,
     selectMap: props.actions.selectMap,
+    getSessionWorkspaceKey: props.getSessionWorkspaceKey,
   })
   if (catalog.selected) {
     return (
-      <ReadingPane
-        {...props}
-        listing={catalog.listing}
-        onRefreshListing={() => catalog.refresh()}
-        restoreReading={catalog.restoreReading}
-        onMap={catalog.open}
-        onPageHistory={catalog.traversePages}
-        onViewNavigation={catalog.clearForwardHistory}
-        onLibrary={catalog.backToLibrary}
-      />
+      <AtlasThemeProvider value={theme}>
+        <ReadingPane
+          {...props}
+          theme={theme.theme}
+          listing={catalog.listing}
+          onRefreshListing={() => catalog.refresh()}
+          onSwitchWorkspace={catalog.switchWorkspace}
+          restoreReading={catalog.restoreReading}
+          onMap={catalog.open}
+          onPageHistory={catalog.traversePages}
+          onViewNavigation={catalog.clearForwardHistory}
+          onLibrary={catalog.backToLibrary}
+        />
+      </AtlasThemeProvider>
     )
   }
   return (
@@ -55,6 +64,7 @@ export function AtlasPane(props: AtlasPaneProps) {
       <div
         className="dsh-atlas-shell"
         data-atlas-theme={theme.theme}
+        style={{ position: 'relative' }}
         onMouseDownCapture={e => {
           if (e.button === 3 || e.button === 4) { e.preventDefault(); e.stopPropagation() }
         }}
@@ -69,10 +79,11 @@ export function AtlasPane(props: AtlasPaneProps) {
         }}
       >
         <MapLibrary
+          key={catalog.listing.library?.workspaceKey}
           listing={catalog.listing}
           loading={catalog.loading}
           error={catalog.error}
-          refresh={() => { void catalog.refresh() }}
+          refresh={catalog.manualRefresh}
           open={catalog.open}
           trash={catalog.page.kind === 'trash'}
           setTrash={trash => catalog.visitPage({ kind: trash ? 'trash' : 'library' })}
@@ -83,8 +94,33 @@ export function AtlasPane(props: AtlasPaneProps) {
           rename={catalog.rename}
           save={catalog.saveLibrary}
         />
+        {catalog.referenceFallback && (
+          <div className="dsh-atlas" data-atlas-theme={theme.theme} style={{ position: 'absolute', inset: 0 }}>
+            <ReferenceFallback
+              reference={catalog.referenceFallback}
+              message={referenceWorkspaceError}
+              dismiss={catalog.dismissReference}
+            />
+          </div>
+        )}
       </div>
     </AtlasThemeProvider>
+  )
+}
+
+function ReferenceFallback({ reference, message, dismiss }: {
+  reference: ReferenceSnapshot
+  message?: string
+  dismiss: () => void
+}) {
+  return (
+    <aside className="reference-fallback">
+      <strong>引用原文快照</strong>
+      {message && <p>{message}</p>}
+      <blockquote>{reference.text}</blockquote>
+      <p>{reference.mapTitle} / {reference.nodeTitle}</p>
+      <button className="btn" onClick={dismiss}>关闭快照</button>
+    </aside>
   )
 }
 
@@ -96,16 +132,26 @@ export type ReadingPaneProps = Pick<AtlasPaneProps, 'actions' | 'useStore'> & {
   onPageHistory?: (direction: HistoryDirection, workspaceKey: string) => void
   onViewNavigation?: () => void
   onRefreshListing?: () => Promise<MapListing | void>
+  onSwitchWorkspace?: () => void
   listing?: MapListing
   restoreReading?: boolean
+  theme?: AtlasTheme
 } & (
-  | ({ offline?: false; host: HostAdapter } & Pick<AtlasPaneProps, 'inputActions' | 'insertReference' | 'bodyEditor'>)
+  | ({ offline?: false; host: HostAdapter } & Pick<AtlasPaneProps, 'addReference' | 'getSessionWorkspaceKey' | 'bodyEditor'>)
   | { offline: true; host: Pick<HostAdapter, 'read' | 'list'> }
 )
 
 export function ReadingPane(props: ReadingPaneProps) {
+  return props.offline ? <OfflineReadingPane {...props} /> : <ReadingView {...props} />
+}
+
+function OfflineReadingPane(props: ReadingPaneProps) {
+  const theme = useAtlasTheme(true)
+  return <AtlasThemeProvider value={theme}><ReadingView {...props} theme={theme.theme} /></AtlasThemeProvider>
+}
+
+function ReadingView(props: ReadingPaneProps) {
   const { host, sessionId, actions, useStore, useTabInfo } = props
-  const theme = useAtlasTheme(props.offline)
   const { tab } = useTabInfo()
   const stored = useStore(s => s)
   const mapId = stored.selectedMapId
@@ -130,8 +176,9 @@ export function ReadingPane(props: ReadingPaneProps) {
     onPageHistory: props.onPageHistory,
     onViewNavigation: props.onViewNavigation,
     onRefreshListing: props.onRefreshListing,
-    inputActions: props.offline ? undefined : props.inputActions,
-    insertReference: props.offline ? undefined : props.insertReference,
+    onSwitchWorkspace: props.onSwitchWorkspace,
+    addReference: props.offline ? undefined : props.addReference,
+    getSessionWorkspaceKey: props.offline ? undefined : props.getSessionWorkspaceKey,
   })
 
   useEffect(() => {
@@ -144,6 +191,10 @@ export function ReadingPane(props: ReadingPaneProps) {
   }, [mapId, state.recoveryState?.canForceUnlock])
 
   const snapshot = state.snapshot
+  const reference = state.reference
+  const referenceMatches = reference && !state.referenceError &&
+    snapshot?.map.id === reference.mapId && sameWorkspaceKey(snapshot.workspaceKey, reference.workspaceKey) &&
+    snapshot.map.nodes.some(n => n.id === reference.nodeId)
   const reading = controller.getReading()
   const pending = controller.getPendingInsertion()
   const view = controller.getCurrentView()
@@ -158,9 +209,9 @@ export function ReadingPane(props: ReadingPaneProps) {
     scroll: number
     open: boolean
   } | undefined>()
-  const inspectorCloseTimer = useRef<ReturnType<typeof setTimeout>>()
-  const inspectorFrameA = useRef<number>()
-  const inspectorFrameB = useRef<number>()
+  const inspectorCloseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const inspectorFrameA = useRef<number | undefined>(undefined)
+  const inspectorFrameB = useRef<number | undefined>(undefined)
 
   useLayoutEffect(() => {
     const clearScheduled = () => {
@@ -226,12 +277,11 @@ export function ReadingPane(props: ReadingPaneProps) {
   const canRetrySave = !isConflict && !isRecoveryRequired && !isReadonlyMap
 
   return (
-    <AtlasThemeProvider value={theme}>
-      <div className="dsh-atlas-shell" data-atlas-theme={theme.theme}>
+      <div className="dsh-atlas-shell" data-atlas-theme={props.theme}>
         <div
           ref={root}
           className="dsh-atlas reading-pane"
-          data-atlas-theme={theme.theme}
+          data-atlas-theme={props.theme}
           tabIndex={-1}
           onMouseDownCapture={e => {
             if (e.button !== 3 && e.button !== 4) return
@@ -515,7 +565,7 @@ export function ReadingPane(props: ReadingPaneProps) {
                 offline={props.offline}
                 onRetry={!props.offline && pending ? controller.retryPendingInsert : undefined}
                 notify={controller.notify}
-                reference={state.reference?.nodeId === inspectorNode.id ? state.reference : undefined}
+                reference={referenceMatches && reference.nodeId === inspectorNode.id ? reference : undefined}
               />
             )}
             {state.searchOpen && snapshot && (
@@ -555,13 +605,8 @@ export function ReadingPane(props: ReadingPaneProps) {
                 <button className="btn" onClick={controller.dismissPendingAutoOpen}>忽略</button>
               </div>
             )}
-            {state.reference && (!snapshot || !snapshot.map.nodes.some(n => n.id === state.reference!.nodeId) || !sameWorkspaceKey(snapshot.workspaceKey, state.reference.workspaceKey)) && (
-              <aside className="reference-fallback">
-                <strong>引用原文快照</strong>
-                <blockquote>{state.reference.text}</blockquote>
-                <p>{state.reference.mapTitle} / {state.reference.nodeTitle}</p>
-                <button className="btn" onClick={controller.dismissReference}>关闭快照</button>
-              </aside>
+            {reference && !referenceMatches && (
+              <ReferenceFallback reference={reference} message={state.referenceError} dismiss={controller.dismissReference} />
             )}
           </div>
           <div ref={measurementsRef} className="measure-nodes" aria-hidden="true">
@@ -579,6 +624,5 @@ export function ReadingPane(props: ReadingPaneProps) {
           </div>
         </div>
       </div>
-    </AtlasThemeProvider>
   )
 }
