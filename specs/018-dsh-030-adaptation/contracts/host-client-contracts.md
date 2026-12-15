@@ -116,7 +116,7 @@
 6. **结果导航与历史引用（FR-007c、FR-009b）**
    - `open-completed-map.ts` 在实时 `tool/call` 按 `callId` 记录工具名、会话和当时目录。收到 `tool/result` 时校验当前绑定、来源目录与实时目录。历史回放不得用当前目录补造来源。来源不明、跨目录、失败、取消、重复结果均不导航。
    - 仅 `atlas_create` / `atlas_apply` 的首次实时成功可打开目标，按工作区和 `operationId` 去重。当前工作区 `atlas_cleanup_create` 成功只刷新对应列表。查询和预览保持原画面。
-   - 导航参数与“查看更新”均携带来源目录。侧栏仍在旧目录时保留画面，等待手动切库。目标与当前图相同只刷新，编辑、拖拽、核对引用或保存结果待核实时只提示。点击后重新核对目录并走 `guard`。
+   - 导航参数与“查看更新”均携带来源目录。无论侧栏当前在阅读页还是停留在图库页（`useLibraryCatalog` 在 `ReadingController` 尚未挂载前收到导航），进入目标地图前均须比对导航来源、当前图库目录与实时目录：侧栏仍在旧目录时保留原画面，等待手动切库，禁止绕过工作区校验直接 `open(params.mapId)`。目标与当前图相同只刷新，编辑、拖拽、核对引用或保存结果待核实时只提示。点击后重新核对目录并走 `guard`。
    - 点击历史引用也先保护编辑。用实时目录比对快照来源，读取时继续传 `expectedWorkspaceKey`。不匹配或来源失效时保留快照并说明，禁止按同 ID 打开其他目录地图。
 7. **手动刷新（FR-009b）**
    - 同目录沿用原图刷新。检测到目录变化时，手动刷新先经 `guard`，取消则保留原画面和编辑。允许离开后解除旧图和旧库监听、分离旧编辑上下文、清空旧页历史与待导航目标，再加载当前目录导图库并恢复监听。
@@ -130,7 +130,7 @@
 
 - 在 `src/server/tools/index.ts` 中用同一个 `try/catch` 覆盖 `createEnv` 和 `return await engine.execute(...)`。只在 DSH 边界接入 `@deepseek-ai/dsh-error`。
 - `AtlasError` 先按现有业务规则转成 `AtlasToolError`。以 `DshAtlasToolError extends HarnessError` 保留 `name = 'AtlasToolError'`、原 `code`、原 JSON `message` 和 `cause`。保留 `status`、`message`、`diagnostics` 以及业务生成的 `draftDir`、`draftFile`、`notesDir`、`expectedFingerprint`、`affectedIds`、`removals`、`previewToken`。
-- 首次删除仍返回 `preview_required`。复用现有工作区、地图、请求摘要、版本与有效期校验，令牌失配重新确认。独立 MCP 仍消费 `AtlasToolError`。
+- 首次删除仍返回 `preview_required`。复用现有工作区、地图、请求摘要、版本与有效期校验，令牌失配或过期（含审批等待期间超过 `PREVIEW_TTL_MS` 过期）均须重新确认，审批通过后先确认令牌仍有效再标记 `preview.approved`。独立 MCP 仍消费 `AtlasToolError`。
 
 ### 4.2 取消与事务
 
@@ -140,6 +140,6 @@
 
 ### 4.3 写入复核
 
-- 侧栏 `MapService.request` 保留 `expectedWorkspaceKey` 校验及 `serializeMap` 队列内重新取会话、解析策略的检查，覆盖自动保存、旧格式升级、清理和恢复。两处目录不符统一提示“会话工作目录已变更，请刷新切换至当前工作目录”。
+- 侧栏 `MapService.request` 保留 `expectedWorkspaceKey` 校验及 `serializeMap` 队列内重新取会话、解析策略的检查，覆盖自动保存、旧格式升级、清理和恢复；`map-repository.ts` 的 `purgeMaps` 在首次进入 `__library__` 队列写 `purgingMapIds` 前复用该策略复核回调（已开始清理的后续步骤保持原目录与既有恢复机制）。两处目录不符统一提示“会话工作目录已变更，请刷新切换至当前工作目录”。
 - 工具 `createEnv` 固定来源会话与 `workspaceRoot`，向 `AtlasToolEnv` 提供可选的写入复核回调。DSH 实现从原会话重新调用 `ctx.sandboxPolicy.resolve({ session })`，按 `sameWorkspaceKey` 比对目录，拒绝目录变化或只读降级。MCP 沿用本地只读规则。
-- `atlas_create`、`atlas_apply`、`atlas_cleanup_create` 的策略复核收口在确定性异步等待之后：① `serializeMap` 出队进入写操作时；② `requestApproval` 返回后（必要时在 `verifyCreate`/`verifyApply` 顺带复核一次）。已进入事务落盘不切换工作目录。只读查询、读取、预览不写盘，非本地执行沿用宿主默认拒绝。
+- `atlas_create`、`atlas_apply`、`atlas_cleanup_create` 的策略复核收口在两处确定性异步等待之后：① `serializeMap` 出队进入写操作时；② `requestApproval` 返回后（删除确认同时复核令牌有效期，既有 `verifyCreate`/`verifyApply` 可按需复用）。已进入事务落盘不切换工作目录。只读查询、读取、预览不写盘，非本地执行沿用宿主默认拒绝。

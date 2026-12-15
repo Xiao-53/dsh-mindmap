@@ -75,15 +75,15 @@
 - [ ] T011 [P] [US2] 简化 `src/client/insert-reference.ts`（Contract 3.5）：移除 `TokenSpan` 与 `draftRev` 依赖，将 `PendingInsertion` 收敛为 `{ snapshot, sessionId }`，`insertPending` 改为调用 `(ref: ReferenceInsert, workspaceKey: string) => boolean` 并在拒绝或会话/目录不符时保留原文快照与可读提示
 - [ ] T012 [P] [US2] 更新 `src/client/register-sidebar.tsx`（Contract 3.2 & 3.5）：增加 `import type {} from '@deepseek-ai/dsh-client-ui-theme/client'` 与 `@deepseek-ai/dsh-api-session-controller/client/directories` 的 `sessionDirectory`；将 `insertReference` 替换为 `addReference(ref, workspaceKey)`，执行绑定未变 + `sidebarRight.mounted.getSnapshot() === sessionId` + `sameWorkspaceKey(workspaceKey, sessionDirectory(sessions, sessionId))` + `input.canInsertReferences() && input.addReferences([ref])` 校验；扩展 `AtlasNavigation` 增加 `workspaceKey?: string`
 - [ ] T013 [US2] 更新 `src/client/open-completed-map.ts`（Contract 3.6）：在实时 `tool/call` 按 `callId` 记录 `{ name, sessionId, workspaceKey }`（来自 `sessionDirectory`）；收到实时 `tool/result` 时比对当前绑定、来源目录与实时目录，禁止历史回放补造来源；仅 `atlas_create`/`atlas_apply` 首次实时成功按 `(workspaceKey, operationId)` 去重并携 `workspaceKey` 触发 `openTab`；当前工作区 `atlas_cleanup_create` 成功仅通知对应目录的 `onCompletedMapChange(workspaceKey)`
-- [ ] T014 [US2] 更新 `src/client/reading-controller.ts`、`src/client/hooks/useReadingController.ts` 与 `src/client/AtlasPane.tsx`（Contract 3.5 & 3.6，依赖 T011、T012、T013）：移除 `inputActions.captureInsertion()` 与 `TokenSpan` 传递，接入 `addReference` 首次插入与手动重试；让 `pendingAutoOpen` 携带 `{ mapId, workspaceKey }`，在自动打开、点击“查看更新”及历史引用回跳时核对实时目录与未保存编辑保护 `guard()`，来源不符或失效时保留快照且不按同 ID 跨目录误定位
+- [ ] T014 [US2] 更新 `src/client/reading-controller.ts`、`src/client/hooks/useReadingController.ts`、`src/client/hooks/useLibraryCatalog.ts` 与 `src/client/AtlasPane.tsx`（Contract 3.5 & 3.6，依赖 T007、T008、T011、T012、T013）：移除 `inputActions.captureInsertion()` 与 `TokenSpan` 传递，接入 `addReference` 首次插入与手动重试；让 `pendingAutoOpen` 携带 `{ mapId, workspaceKey }`，在自动打开、点击“查看更新”及历史引用回跳时核对实时目录与未保存编辑保护 `guard()`，来源不符或失效时保留快照且不按同 ID 跨目录误定位；同步补齐停留在图库页（`ReadingController` 尚未挂载）时 `useLibraryCatalog` 收到导航参数的前置目录校验，避免跨目录直接 `open(params.mapId)` 切离原图库
 - [ ] T015 [P] [US2] 更新 `src/server/transaction.ts`（Contract 4.2）：为 `CommitError` 增加可选 `cause?: unknown` 属性，在 `commit()` 确认安全回滚后抛出 `failed_rolled_back` 时保留原始异常为 `cause`（保持既有 `unabortableStorage` 写入循环与侧栏 `failed_rolled_back` 契约不变，不在文件写入循环或标记提交前插取消点）
 - [ ] T016 [US2] 更新 `src/server/tools/engine.ts`（Contract 4.2，依赖 T015）：在 `serializeMap` 出队、占位前与既有 `verifyCreate`/`verifyApply` 检查 `signal.throwIfAborted()`；在 `execute`、创建与修改草稿 `catch` 包装前识别并原样透传真实取消（仅当 `signal.aborted` 且异常是原 `signal.reason`、普通 `AbortError` 或确认安全回滚后的 `CommitError.cause` 为取消时透传，绝不改写已有结构化业务失败）；保持 `src/mcp/` 与工具引擎无 DSH 运行时依赖
 - [ ] T017 [US2] 更新 `src/server/tools/index.ts`（Contract 4.1 & 4.2，依赖 T016）：使用统一 `try/catch` 包裹 `createEnv` 与 `await engine.execute(...)`，在 DSH 边界定义 `DshAtlasToolError extends HarnessError`（`@deepseek-ai/dsh-error`），保留 `name = 'AtlasToolError'`、原 `code`、原 JSON `message`（完整保留 `status`、`message`、`diagnostics`、`draftDir`、`draftFile`、`notesDir`、`expectedFingerprint`、`affectedIds`、`removals`、`previewToken`）与 `cause`；在 `requestApproval` 等待 `ctx.approval.request` 返回后立即调用 `exec.signal.throwIfAborted()` 透传取消，无信号时的非允许结果（`rejected`/`cancelled`/`unavailable`）在边界内收口处理
 
 ### Tests for User Story 2
 
-- [ ] T018 [P] [US2] 更新 `tests/integration/reference.test.ts` 与 `tests/integration/dom.test.ts`：移除 `span.draftRev` 断言，覆盖四类引用插入、工作目录不符保留快照、回到原上下文手动重试、自动导航防打扰（编辑/拖拽/核对引用/待核实保存）及历史引用不跨目录同 ID 误定位
-- [ ] T019 [P] [US2] 更新 `tests/integration/atlas-tools-internal.test.ts`：将工具失败断言适配为 `DshAtlasToolError`（`instanceof HarnessError`、稳定错误码与智能体可读诊断/草稿/删除确认字段），覆盖审批等待与执行前取消原样透传、`verify()` 取消经安全回滚还原取消以及已提交回执核实
+- [ ] T018 [US2] 更新 `tests/integration/reference.test.ts` 与 `tests/integration/dom.test.ts`（依赖 T010、T014，因与 T010 共改 `dom.test.ts` 须串行）：移除 `span.draftRev` 断言，覆盖四类引用插入、工作目录不符保留快照、回到原上下文手动重试、自动导航防打扰（编辑/拖拽/核对引用/待核实保存）、停留在图库页收到跨目录导航拦截及历史引用不跨目录同 ID 误定位
+- [ ] T019 [P] [US2] 更新 `tests/integration/atlas-tools-internal.test.ts`（依赖 T017）：将工具失败断言适配为 `DshAtlasToolError`（`instanceof HarnessError`、稳定错误码与智能体可读诊断/草稿/删除确认字段）；覆盖有中止信号时的审批与执行前取消原样透传、无中止信号时审批返回 `rejected`/`cancelled`/`unavailable` 均不提交且拒绝与取消提示可区分、`verify()` 取消经安全回滚还原取消，以及已提交后凭显式复用同一 `operationId` 核实回执（明确省略 `operationId` 时保持新建不同地图契约）
 
 **Checkpoint**: User Story 2 完成后，客户端引用闭环、自动导航保护与服务端工具错误/取消链路全部可独立验证。
 
@@ -98,14 +98,14 @@
 ### Implementation for User Story 3
 
 - [ ] T020 [P] [US3] 重构 `src/client/theme.ts`（Contract 3.3）：更新 `useAtlasTheme(offline, hostTheme)` 接收宿主解析后的 `'light' | 'dark'`（仅消费 `active.colorScheme`），在 `hostTheme` 变化时自动清除内存临时 `override` 恢复同步；移除在线模式对 `document.body[data-ds-dark-theme]` 的 `MutationObserver` 依赖，保留离线模式 `override` → `localStorage['dsh-mindmap-offline-theme']` → `prefers-color-scheme` 优先级链
-- [ ] T021 [US3] 更新 `src/client/AtlasPane.tsx`（Contract 3.3，依赖 T020）：在线 `AtlasPane` 通过 `props.useTheme(s => s.active.colorScheme)` 驱动单一 `useAtlasTheme(false, hostTheme)`，并通过属性/上下文向图库与 `ReadingPane` 共享主题值及切换动作；离线 `ReadingPane` 保留独立主题提供者，确保在线与离线分支的 React Hook 调用顺序固定
+- [ ] T021 [US3] 更新 `src/client/AtlasPane.tsx`（Contract 3.3，依赖 T014、T020，因与 T014 共改 `AtlasPane.tsx` 须串行）：在线 `AtlasPane` 通过 `props.useTheme(s => s.active.colorScheme)` 驱动单一 `useAtlasTheme(false, hostTheme)`，并通过属性/上下文向图库与 `ReadingPane` 共享主题值及切换动作；离线 `ReadingPane` 保留独立主题提供者，确保在线与离线分支的 React Hook 调用顺序固定
 - [ ] T022 [US3] 实现跨目录手动刷新切库与旧监听释放，更新 `src/client/hooks/useLibraryCatalog.ts` 与 `src/client/reading-controller.ts`（Contract 3.7，依赖 T014）：将 `listing.library?.workspaceKey` 纳入 `useLibraryCatalog` 的 `libraryDependencies` 以防止 A/B 两库同 ID 列表时沿用旧监听；禁止后台聚焦、文件变化与工具结果抢先切库；改造 `ReadingController.refresh` 区分同目录刷新与跨目录切库，跨目录前经 `guard()` 保护未保存编辑（取消则留在原图），允许离开后解除旧图与旧库监听、分离旧编辑上下文、清空旧页历史与待导航目标，再加载当前工作目录导图库并恢复监听
-- [ ] T023 [P] [US3] 更新 `src/server/map-service.ts`（Contract 4.3）：核对并保留 `expectedWorkspaceKey` 校验与 `serializeMap` 队列内重取会话和解析 `sandboxPolicy` 的检查（覆盖自动保存、旧格式升级、清理与恢复，只读禁止落盘升级），将两处 `workspace_changed` 错误文案统一为 `"会话工作目录已变更，请刷新切换至当前工作目录"`
-- [ ] T024 [US3] 补齐工具写入策略复核，更新 `src/server/tools/index.ts` 与 `src/server/tools/engine.ts`（Contract 4.3，依赖 T016、T017）：`createEnv` 固定来源会话与 `workspaceRoot` 并向 `AtlasToolEnv` 提供可选的实时策略复核回调（调用 `ctx.sandboxPolicy.resolve({ session })` 以 `sameWorkspaceKey` 校验目录且拒绝 `mode === 'read-only'`，目录不符统一提示 `"会话工作目录已变更，请刷新切换至当前工作目录"`）；`engine.ts` 在 `atlas_create`、`atlas_apply`、`atlas_cleanup_create` 的两个确定性等待后节点——`serializeMap` 出队进入写操作时与 `requestApproval` 返回后（必要时在 `verifyCreate`/`verifyApply` 顺带复核）执行复核，不破坏已进入落盘的事务目录上下文
+- [ ] T023 [P] [US3] 更新 `src/server/map-service.ts` 与 `src/server/map-repository.ts`（Contract 4.3）：核对并保留 `MapService.request` 的 `expectedWorkspaceKey` 校验与 `serializeMap` 队列内重取会话和解析 `sandboxPolicy` 的检查（覆盖自动保存、旧格式升级、清理与恢复，只读禁止落盘升级），将两处 `workspace_changed` 错误文案统一为 `"会话工作目录已变更，请刷新切换至当前工作目录"`；在 `map-repository.ts` 的 `purgeMaps` 首次进入 `__library__` 队列写 `purgingMapIds` 前接入可选策略复核回调，防止等待库队列期间切目录或降级只读后误写（已开始的后续清理步骤保持原目录与既有恢复机制）
+- [ ] T024 [US3] 补齐工具写入策略与删除令牌有效期复核，更新 `src/server/tools/index.ts` 与 `src/server/tools/engine.ts`（Contract 4.1 & 4.3，依赖 T016、T017）：`createEnv` 固定来源会话与 `workspaceRoot` 并向 `AtlasToolEnv` 提供可选的实时策略复核回调（调用 `ctx.sandboxPolicy.resolve({ session })` 以 `sameWorkspaceKey` 校验目录且拒绝 `mode === 'read-only'`，目录不符统一提示 `"会话工作目录已变更，请刷新切换至当前工作目录"`）；`engine.ts` 在 `atlas_create`、`atlas_apply`、`atlas_cleanup_create` 的两处确定性等待后节点——`serializeMap` 出队进入写操作时与 `requestApproval` 返回后（删除确认同时复核 `Date.now() - preview.createdAt <= PREVIEW_TTL_MS`，过期则重新确认而不置 `preview.approved`；既有 `verifyCreate`/`verifyApply` 可按需复用）执行复核，不破坏已进入落盘的事务目录上下文
 
 ### Tests for User Story 3
 
-- [ ] T025 [P] [US3] 更新 `tests/integration/dom.test.ts`、`tests/integration/host-contract.test.ts` 与 `tests/integration/atlas-tools-internal.test.ts`：覆盖 `props.useTheme` 明暗同步与临时覆盖复位、A → B → A 工作树切换时手动刷新 `guard()` 取消与确认切库、同 ID 列表重建监听、排队期间与审批返回后切换工作目录或降级只读被拒绝以及统一 `workspace_changed` 提示语
+- [ ] T025 [US3] 更新 `tests/integration/dom.test.ts`、`tests/integration/host-contract.test.ts` 与 `tests/integration/atlas-tools-internal.test.ts`（依赖 T018、T019、T021–T024，因共享测试文件须串行收口）：覆盖 `props.useTheme` 明暗同步与临时覆盖复位、停留在图库页收到跨目录导航保护、A → B → A 工作树切换时手动刷新 `guard()` 取消与确认切库、同 ID 列表重建监听、`purgeMaps` 首次进入库队列前切目录/只读拦截、排队期间与审批返回后切换工作目录或降级只读拦截、审批等待期间删除令牌过期拦截以及统一 `workspace_changed` 提示语
 
 **Checkpoint**: User Story 3 完成后，宿主主题同步与 Worktree 工作目录边界保护均可独立验证。
 
@@ -119,8 +119,8 @@
 
 ### Implementation & Verification Coverage for User Story 4
 
-- [ ] T026 [P] [US4] 在 `tests/integration/client-contract.test.ts` 补齐 `SC-005` 版本边界矩阵测试：无豁免时，以 SemVer `includePrerelease: true` 验证 `engines.dsh` 接受 `0.3.0-rc.2`、`0.3.0`、`0.3.1` 且拒绝 `0.2.2`、`0.3.0-rc.1`、`0.4.0-0`、`0.4.0-rc.1`、`0.4.0`；验证 `engines.node` 接受 `24.22.3`、`26.13.1` 且拒绝 `24.19.0`、`25.0.0`、`26.13.0`
-- [ ] T027 [P] [US4] 核对 `src/client/offline.tsx`、`src/client/export-html.ts` 及 `tests/integration/client-contract.test.ts` 中的离线导出契约：确认 `__OFFLINE_VIEWER__` 独立打包 React 19、三份样式表与内嵌 WOFF2 字体，不引用 `useTheme` 或 DSH 宿主服务，且导出产物不含本机绝对路径、会话 ID、草稿或凭据
+- [ ] T026 [US4] 在 `tests/integration/client-contract.test.ts` 补齐 `SC-005` 版本边界矩阵测试（依赖 T010，因共享 `client-contract.test.ts` 与 T010/T027 串行）：无豁免时，以 SemVer `includePrerelease: true` 验证 `engines.dsh` 接受 `0.3.0-rc.2`、`0.3.0`、`0.3.1` 且拒绝 `0.2.2`、`0.3.0-rc.1`、`0.4.0-0`、`0.4.0-rc.1`、`0.4.0`；验证 `engines.node` 接受 `24.22.3`、`26.13.1` 且拒绝 `24.19.0`、`25.0.0`、`26.13.0`
+- [ ] T027 [US4] 核对 `src/client/offline.tsx`、`src/client/export-html.ts` 并在 `tests/integration/client-contract.test.ts` 补齐离线导出断言（依赖 T026，与 T010/T026 串行）：确认 `__OFFLINE_VIEWER__` 独立打包 React 19、三份样式表与内嵌 WOFF2 字体，不引用 `useTheme` 或 DSH 宿主服务，且导出产物不含本机绝对路径、会话 ID、草稿或凭据
 
 **Checkpoint**: User Story 4 完成后，版本边界契约与独立离线 HTML 导出契约全部验证闭环。
 
@@ -138,49 +138,62 @@
 
 ## Dependencies & Execution Order
 
-### Phase Dependencies
+### Phase Dependencies & Shared-File Serialization
 
 - **Phase 1 (Setup, T001–T002)**: 无前置依赖，必须最先执行。
 - **Phase 2 (Foundational, T003–T004)**: 依赖 Phase 1 完成；阻塞所有用户故事。
-- **Phase 3 (US1, T005–T010)**: 依赖 Phase 2 完成；完成客户端 React 19 基础类型与 Slot 导入对齐（MVP）。
-- **Phase 4 (US2, T011–T019)**: 客户端线（T011–T014）依赖 T008（共用 `AtlasPane.tsx`）；服务端线（T015–T017）可在 Phase 2 完成后即与 US1 并行推进。
-- **Phase 5 (US3, T020–T025)**:
-  - 主题线（T020–T021）在 T008 完成后即可执行（与 US2 服务端并行）；
-  - 手动切库线（T022）依赖 T014（共用 `reading-controller.ts`）；
-  - 侧栏服务线（T023）可在 Phase 2 后独立并行；
-  - 工具策略复核（T024）依赖 T016、T017（共用 `tools/index.ts`、`tools/engine.ts`）。
-- **Phase 6 (US4, T026–T027)**: 依赖 Phase 2 完成，可与 US2/US3 并行。
-- **Phase 7 (Polish, T028–T030)**: T028–T029 可在 Phase 1 完成后随时并行；T030 作为最终汇合门禁，依赖 T001–T029 全部完成。
+- **共享文件串行约束（防并行写冲突）**：
+  - `src/client/AtlasPane.tsx`：`T008` → `T014` → `T021` 串行；
+  - `src/client/hooks/useLibraryCatalog.ts`：`T007` → `T014` → `T022` 串行；
+  - `src/client/reading-controller.ts`：`T014` → `T022` 串行；
+  - `src/server/tools/engine.ts` & `index.ts`：`T015` → `T016` → `T017` → `T024` 串行；
+  - `tests/integration/client-contract.test.ts`：`T010` → `T026` → `T027` 串行；
+  - `tests/integration/dom.test.ts`：`T010` → `T018` → `T025` 串行；
+  - `tests/integration/atlas-tools-internal.test.ts`：`T019` → `T025` 串行。
+- **Phase 7 (Polish, T028–T030)**: T028–T029 可在 Phase 2 完成后随时并行；T030 作为最终汇合门禁，依赖 T001–T029 全部完成。
 
 ### User Story Dependencies
 
 - **US1 (P1, MVP)**: 仅依赖 Setup + Foundational，独立可测。
-- **US2 (P1)**: 客户端共用 `AtlasPane.tsx`（在 T008 后实施），服务端完全独立于 US1。
-- **US3 (P2)**: 主题与 `map-service.ts` 独立于 US2；手动切库复用 US2 在 `reading-controller.ts` 中建立的工作区字段，工具策略复核复用 US2 整理后的 `tools/index.ts` 与 `tools/engine.ts`。
-- **US4 (P2)**: 仅依赖 Setup + Foundational，独立可测。
-
-### Parallel Opportunities
-
-- **US1 内部并行**：T005、T006、T007、T009 涉及完全不同文件，可同时推进。
-- **US2 双端并行**：客户端（T011、T012 → T013 → T014）与服务端（T015 → T016 → T017）零文件重叠，可双线并行；测试适配 T018 与 T019 亦可并行。
-- **US3 内部并行**：T020（`theme.ts`）、T023（`map-service.ts`）可在前置就绪后同步进行，不阻塞彼此。
-- **US4 & Polish 并行**：T026、T027、T028、T029 均可彼此并行推进。
+- **US2 (P1)**: 客户端线在 `T007`/`T008` 后实施（共用 `AtlasPane.tsx`、`useLibraryCatalog.ts`）；服务端线完全独立于 US1。
+- **US3 (P2)**: `theme.ts`（`T020`）与 `map-service.ts`/`map-repository.ts`（`T023`）独立于 US2；`T021` 承接 `T014`、`T022` 承接 `T014`、`T024` 承接 `T016`/`T017`。
+- **US4 (P2)**: 源码核对独立，测试收敛至 `client-contract.test.ts` 串行链（`T010` → `T026` → `T027`）。
 
 ---
 
-## Parallel Example: User Story 2（双端并行）
+## Multi-Agent Parallel Execution Waves（主控审核 + GPT-6.3-Astra 并行开发）
+
+以下波次按**同波零文件重叠**原则划分，可直接通过 Zeron `create_chats`（`harness: "codex"`, `model: "gpt-6.3-astra"`, `cwd: "C:\\Users\\Xiao\\mypython\\learn-dev"`, `sandbox: "workspace-write"`, `wake: "all"`）按波次并发派发，每波结束后由主控统一执行 `git diff` 审查、`npm.cmd run typecheck` 检查与本地 `git commit` 检查点：
 
 ```text
-# 客户端引用与导航线：
-T011 [P] [US2] 简化 src/client/insert-reference.ts
-T012 [P] [US2] 更新 src/client/register-sidebar.tsx（addReference + sessionDirectory）
-  -> T013 [US2] 更新 src/client/open-completed-map.ts
-  -> T014 [US2] 更新 src/client/reading-controller.ts / hooks/useReadingController.ts / AtlasPane.tsx
+Wave 0（底座前置，主控直做或单子代理串行）:
+  T001 -> T002 -> T003 -> T004
+  [文件] package.json, package-lock.json, scripts/build.mjs, src/client/index.tsx
 
-# 服务端工具错误与取消线（与客户端线同时推进）：
-T015 [P] [US2] 更新 src/server/transaction.ts（CommitError.cause）
-  -> T016 [US2] 更新 src/server/tools/engine.ts（事务前取消检查与取消透传）
-  -> T017 [US2] 更新 src/server/tools/index.ts（DshAtlasToolError + 审批取消透传）
+Wave 1（4 路 GPT-6.3-Astra 真并行，零文件重叠）:
+  Worker A: T005 + T006
+    [独占] src/client/components/{InlineMarkdownField,MapLibrary,MapViewport,MarkdownNoteEditor,NodeCard,NoteInspector}.tsx
+  Worker B: T011 + T012 + T013 + T020
+    [独占] src/client/{insert-reference.ts,register-sidebar.tsx,open-completed-map.ts,theme.ts}
+  Worker C: T009 + T015 -> T016 -> T017 -> T024
+    [独占] src/index.ts, src/server/prompts/register.ts, src/server/transaction.ts, src/server/tools/{engine.ts,index.ts}
+  Worker D: T023 + T028 + T029
+    [独占] src/server/{map-service.ts,map-repository.ts}, scripts/e2e-env.mjs, README.md, docs/dsh-development.md, AGENTS.md
+  --> 主控 Wave 1 审核 + 局部类型检查 + dev 本地提交
+
+Wave 2（2 路 GPT-6.3-Astra 并行，零文件重叠）:
+  Worker E（客户端核心整合）: T007 -> T008 -> T014 -> T021 -> T022
+    [独占] src/client/{AtlasPane.tsx,reading-controller.ts}, src/client/hooks/{useLibraryCatalog.ts,useReadingController.ts}
+  Worker F（服务端测试与离线源码核对）: T019 -> T025(服务端部分) + T027(离线源码核对)
+    [独占] tests/integration/{atlas-tools-internal.test.ts,host-contract.test.ts}, src/client/{offline.tsx,export-html.ts}
+  --> 主控 Wave 2 审核 + npm.cmd run typecheck + npm.cmd run build + dev 本地提交
+
+Wave 3（2 路 GPT-6.3-Astra 并行，客户端测试统一收敛，零文件重叠）:
+  Worker G（契约与离线测试）: T010(client-contract部分) -> T026 -> T027(断言部分)
+    [独占] tests/integration/client-contract.test.ts
+  Worker H（引用与 DOM 测试）: T010(dom部分) -> T018 -> T025(dom部分)
+    [独占] tests/integration/{reference.test.ts,dom.test.ts}
+  --> 主控 Wave 3 审核 + 终审 T030（typecheck + build + 产物核对 + 验收记录整理）+ dev 本地提交
 ```
 
 ---
