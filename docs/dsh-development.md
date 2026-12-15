@@ -6,7 +6,7 @@
 
 按[验证指南](../specs/018-dsh-030-adaptation/quickstart.md)分别记录开发机 Node.js、DSH CLI 和桌面内置运行时版本。隔离验证以 DSH `0.3.0-rc.2` 为基线，`scripts/e2e-env.mjs` 优先使用 DSH Desktop 内置 Node.js。
 
-治理待办（FR-012）：[项目宪章](../.specify/memory/constitution.md)中的目标宿主仍为 `v0.2.2-rc.3`，待用户确认后单独修订。
+治理记录（FR-012）：[项目宪章](../.specify/memory/constitution.md)已于 `2026-12-15` 经用户确认修订至 `v1.2.0`，目标宿主同步为 DSH `>=0.3.0-rc.2 <0.4.0-0`、Node.js `^24.22.3 || >=26.13.1`。
 
 ## 早期调研记录
 

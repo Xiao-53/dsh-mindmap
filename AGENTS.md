@@ -8,7 +8,7 @@
 ## 已确认方向
 
 - 插件 `0.5.x` 的目标宿主为 DSH `>=0.3.0-rc.2 <0.4.0-0`，Node.js 要求 `^24.22.3 || >=26.13.1`。旧宿主 DSH `0.2.x` 继续使用插件 `0.4.x`。使用原生侧栏接入，不将 Better Sidebar 作为必需依赖。
-- [宿主适配规范](specs/018-dsh-030-adaptation/spec.md) FR-012 治理待办：[项目宪章](.specify/memory/constitution.md)中的目标宿主仍为 `v0.2.2-rc.3`，待用户确认后单独修订。
+- [宿主适配规范](specs/018-dsh-030-adaptation/spec.md) FR-012 治理记录：[项目宪章](.specify/memory/constitution.md)已于 `2026-12-15` 经用户确认修订至 `v1.2.0`，目标宿主同步为 DSH `>=0.3.0-rc.2 <0.4.0-0`、Node.js `^24.22.3 || >=26.13.1`。
 - 原首期与输入框的交互闭环为“选中文本 → 加入输入框 → 点击引用回跳”；后续0.2.0入口扩展见下一条，均由用户自行发送，不自动提交现有草稿或直接发起模型请求。阅读、搜索和外部文件刷新等能力以产品规范为准。
 - 用户后续指定0.2.0纳入选择收纳、v17整体移植、拖动与布局保存、节点引用、问题草稿文本及全图离线HTML下载；均待人工验收。问题草稿的稳定来源引用、显式重排/撤销、完整分享预检/范围/默认保存及DSH原生CRUD工具仍有剩余任务。提问只生成可编辑草稿，由用户手动发送。
 - 以用户提供的 HTML v17 为视觉基准，桌面侧栏专用；输入为雾霾蓝实心圆，输出为灰豆沙空心圆（2px 描边）；进入或退出子图每次完整过渡均为0.5秒，无重影回弹。
@@ -32,7 +32,7 @@
 
 - 使用 GitHub 官方 Spec Kit，Codex 集成为 `.agents/skills/speckit-*/SKILL.md`，辅助脚本使用 PowerShell（`pwsh`）。
 - 项目已执行 `$speckit-specify`、`$speckit-clarify` 和 `$speckit-constitution`；后续按任务需要手动调用相应步骤，包括 `$speckit-plan` → `$speckit-tasks` → `$speckit-analyze` → `$speckit-implement`，不自动推进。
-- [项目宪章](.specify/memory/constitution.md)版本为 `1.0.0`；`specs/001-sidebar-knowledge-atlas/` 已有规范、计划、任务和本地实现。任务编号唯一；实现完成和人工验收分别记录，当前人工交接见 [验收清单](docs/archive/validation/current-candidate.md)。已撤回的五阶段开发顺序不恢复；未完成任务只按用户选择推进，不自动进入下一Spec Kit步骤。
+- [项目宪章](.specify/memory/constitution.md)版本为 `1.2.0`；`specs/001-sidebar-knowledge-atlas/` 已有规范、计划、任务和本地实现。任务编号唯一；实现完成和人工验收分别记录，当前人工交接见 [验收清单](docs/archive/validation/current-candidate.md)。已撤回的五阶段开发顺序不恢复；未完成任务只按用户选择推进，不自动进入下一Spec Kit步骤。
 - 开始和结束工作时检查 Git 状态；不覆盖已有用户修改，不自行推送或发布。
 - 已有 `.specify/` 时先运行 `specify integration status`；修复或升级使用 `specify integration install codex` / `specify integration upgrade codex`，不要重复执行 `specify init`。
 - 初始化检查使用 `specify check`、`specify integration status`；不为了验证工具而生成产品规范或执行实现命令。

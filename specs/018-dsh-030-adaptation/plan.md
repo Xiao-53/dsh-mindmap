@@ -37,7 +37,7 @@
 
 ## Constitution Check
 
-对照 [.specify/memory/constitution.md](../../.specify/memory/constitution.md)（v1.1.0）逐条核查：
+对照 [.specify/memory/constitution.md](../../.specify/memory/constitution.md)（v1.2.0）逐条核查：
 
 | 宪章条款 | 门禁状态 | 核查依据（Phase 0 前 & Phase 1 设计后复核） |
 | --- | --- | --- |
@@ -46,7 +46,7 @@
 | **III. 用户控制发送与修改保护** | PASS | 改用 `SessionInput.addReferences` 仍仅写入原会话可编辑草稿，支持单步撤销且绝不自动发送；出队及审批后复核 `sandboxPolicy`，切换工作区前保护编辑。 |
 | **IV. 官方契约与最小实现** | PASS | 全部变更均基于 `deepseek-ai/deepseek-harness@dsh-v0.3.0-rc.2` 源码与官方升级指南实证，未引入任何额外前端框架、图形库、状态库或新测试框架；最小增量改动。 |
 | **V. 一致呈现与可验证交付** | PASS | HTML v17 视觉基准（输入雾霾蓝实心圆、输出灰豆沙空心圆 2px 描边、0.5s 过渡动画）保持不变；`quickstart.md` 明确区分静态检查、契约测试与真机验收及未验证项标注规则。 |
-| **产品与交付边界** | **待确认** | 宪章仍记载 `v0.2.2-rc.3`。[research.md](./research.md) 记录了新版本兼容依据，按 FR-012 待用户确认后单独同步宪章。 |
+| **产品与交付边界** | PASS | [项目宪章](../../.specify/memory/constitution.md)已于 `2026-12-15` 按 FR-012 经用户确认修订至 `v1.2.0`，目标宿主同步为 DSH `>=0.3.0-rc.2 <0.4.0-0`、Node.js `^24.22.3 || >=26.13.1`（兼容依据见 [research.md](./research.md)）。 |
 
 已对照[存储契约](../../docs/mindmap-storage-format.md)与[创作规则](../../docs/mindmap-authoring-prompts.md)。保留原有地图身份、布局、DSL 与 `/mindmap` 职责。以上为设计核对，宿主行为与写入保护待验证。
 
@@ -112,5 +112,5 @@ WP1 提供依赖和构建基础。WP2、WP3 共用 `AtlasPane.tsx`，先接入�
 
 ## 待确认与待实测
 
-- 宪章目标版本按 FR-012 单独处理。
+- 宪章目标版本已按 FR-012 经用户确认修订至 `v1.2.0`（2026-12-15）。
 - SC-009 在普通和样式隔离两种模式分别验证 KaTeX 字体与动画。分表注册便于单独定位问题，浏览器对 `@scope` 内 `@font-face` 的实际支持仍待记录。
