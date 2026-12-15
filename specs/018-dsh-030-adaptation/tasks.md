@@ -24,8 +24,8 @@
 
 **Purpose**: 将插件版本号、宿主版本范围、Node.js 运行时约束、共享 peer 依赖与客户端动态插件依赖清单升级至 DSH `0.3.0-rc.2+` 契约。
 
-- [ ] T001 更新 `package.json` 插件清单（Contract 1）：`version` 升至 `"0.5.0-preview.1"`；`engines.node` 设为 `"^24.22.3 || >=26.13.1"`；`engines.dsh` 设为 `">=0.3.0-rc.2 <0.4.0-0"`；`peerDependencies` 对齐 `@deepseek-ai/cordis: "~4.2.0"`、`@deepseek-ai/dsh-client-store` / `@deepseek-ai/dsh-error`（新增）/ `@deepseek-ai/dsh-skill` / `@deepseek-ai/dsh-tools` / `@deepseek-ai/dsh-typert-protocol` 均为 `">=0.3.0-rc.2 <0.4.0-0"`、`react: "^19.3.1"`、`react-dom: "^19.3.1"`（新增）、`zod: "^4.0.0"`；`devDependencies` 中全部 `@deepseek-ai/dsh-*` 升至 `"0.3.0-rc.2"` 并新增 `@deepseek-ai/dsh-error`、`@deepseek-ai/dsh-client-ui-theme`、`@deepseek-ai/dsh-session-store`，`react`/`react-dom` 升至 `"^19.3.1"`，`@types/react`/`@types/react-dom` 升至 `"~19.3"`，`@deepseek-ai/cordis` 升至 `"~4.2.0"`；`dsh.client.inject` 移除 `@deepseek-ai/dsh-client-store` 并新增 `@deepseek-ai/dsh-client-ui-theme`
-- [ ] T002 在满足 `^24.22.3 || >=26.13.1` 的 Node.js 环境中执行 `npm.cmd install` 同步更新 `package-lock.json`（确认根节点与 `packages[""].version` 同步为 `"0.5.0-preview.1"` 且无 peer 依赖冲突）
+- [X] T001 更新 `package.json` 插件清单（Contract 1）：`version` 升至 `"0.5.0-preview.1"`；`engines.node` 设为 `"^24.22.3 || >=26.13.1"`；`engines.dsh` 设为 `">=0.3.0-rc.2 <0.4.0-0"`；`peerDependencies` 对齐 `@deepseek-ai/cordis: "~4.2.0"`、`@deepseek-ai/dsh-client-store` / `@deepseek-ai/dsh-error`（新增）/ `@deepseek-ai/dsh-skill` / `@deepseek-ai/dsh-tools` / `@deepseek-ai/dsh-typert-protocol` 均为 `">=0.3.0-rc.2 <0.4.0-0"`、`react: "^19.3.1"`、`react-dom: "^19.3.1"`（新增）、`zod: "^4.0.0"`；`devDependencies` 中全部 `@deepseek-ai/dsh-*` 升至 `"0.3.0-rc.2"` 并新增 `@deepseek-ai/dsh-error`、`@deepseek-ai/dsh-client-ui-theme`、`@deepseek-ai/dsh-session-store`，`react`/`react-dom` 升至 `"^19.3.1"`，`@types/react`/`@types/react-dom` 升至 `"~19.3"`，`@deepseek-ai/cordis` 升至 `"~4.2.0"`；`dsh.client.inject` 移除 `@deepseek-ai/dsh-client-store` 并新增 `@deepseek-ai/dsh-client-ui-theme`
+- [X] T002 在满足 `^24.22.3 || >=26.13.1` 的 Node.js 环境中执行 `npm.cmd install` 同步更新 `package-lock.json`（确认根节点与 `packages[""].version` 同步为 `"0.5.0-preview.1"` 且无 peer 依赖冲突）
 
 ---
 
@@ -35,8 +35,8 @@
 
 **⚠️ CRITICAL**: 所有用户故事实施前必须完成本阶段。
 
-- [ ] T003 更新 `scripts/build.mjs` 客户端构建配置（Contract 2）：将在线入口 `external` 扩充为 `['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/cordis', '@deepseek-ai/dsh-client-store', 'zod']`；将 `lib/client.js` 尾部包装改为 `window.__ModuleLoader__.load({ id, factory, meta })`，通过 `meta: () => ({ stylesheets: { 'src/client/styles/atlas.css', 'src/client/styles/dark.css', 'src/client/styles/katex-math.css' } })` 导出三张托管样式表；保持 `src/client/offline.tsx` 独立浏览器 IIFE（内联 React 19 + ReactDOM 19 与离线样式）不变
-- [ ] T004 更新 `src/client/index.tsx`（Contract 2 & 3.1）：删除运行时手动 `document.head.append(style)` 及 `atlas.css`/`dark.css`/`__NOTE_MATH_CSS__` 内联样式导入；将顶层 `inject` 数组更新为 `['slots', 'sidebarRight', 'sidebarRightTabs', 'remote', 'remote.workspaceFiles', 'inputTriggers', 'conversation', 'sessions', 'theme']`
+- [X] T003 更新 `scripts/build.mjs` 客户端构建配置（Contract 2）：将在线入口 `external` 扩充为 `['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/cordis', '@deepseek-ai/dsh-client-store', 'zod']`；将 `lib/client.js` 尾部包装改为 `window.__ModuleLoader__.load({ id, factory, meta })`，通过 `meta: () => ({ stylesheets: { 'src/client/styles/atlas.css', 'src/client/styles/dark.css', 'src/client/styles/katex-math.css' } })` 导出三张托管样式表；保持 `src/client/offline.tsx` 独立浏览器 IIFE（内联 React 19 + ReactDOM 19 与离线样式）不变
+- [X] T004 更新 `src/client/index.tsx`（Contract 2 & 3.1）：删除运行时手动 `document.head.append(style)` 及 `atlas.css`/`dark.css`/`__NOTE_MATH_CSS__` 内联样式导入；将顶层 `inject` 数组更新为 `['slots', 'sidebarRight', 'sidebarRightTabs', 'remote', 'remote.workspaceFiles', 'inputTriggers', 'conversation', 'sessions', 'theme']`
 
 **Checkpoint**: 依赖升级、React 19 共享运行时外置与宿主托管样式契约已就绪，各用户故事可按依赖推进。
 

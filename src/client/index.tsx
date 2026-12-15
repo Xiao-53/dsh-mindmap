@@ -5,9 +5,6 @@ import { atlasRemote } from '../shared/rpc.ts'
 import { createReferenceSource } from './reference-source.ts'
 import { registerSidebar, ATLAS_KIND } from './register-sidebar.tsx'
 import { MarkdownNoteEditor } from './components/MarkdownNoteEditor.tsx'
-declare const __NOTE_MATH_CSS__: string
-import atlasCss from './styles/atlas.css'
-import darkCss from './styles/dark.css'
 export const inject = [
   'slots',
   'sidebarRight',
@@ -17,6 +14,7 @@ export const inject = [
   'inputTriggers',
   'conversation',
   'sessions',
+  'theme',
 ]
 export async function apply(ctx: Context): Promise<void> {
   try {
@@ -33,14 +31,6 @@ export async function apply(ctx: Context): Promise<void> {
   }
 }
 function registerClient(ctx: Context): void {
-  if (typeof document !== 'undefined' && document.head) {
-    ctx.effect(() => {
-      const style = document.createElement('style')
-      style.textContent = atlasCss + '\n' + darkCss + '\n' + __NOTE_MATH_CSS__
-      document.head.append(style)
-      return () => style.remove()
-    })
-  }
   try {
     ctx.effect(() =>
       ctx.inputTriggers.registerSource(

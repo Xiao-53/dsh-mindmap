@@ -62,9 +62,18 @@ export async function buildPlugin(name, outdir = 'lib') {
     loader: { '.css': 'text' },
   })
 
-  // DSH rc.3 的 /plugins 路由装载闭包工厂，不装载普通 ESM。
-  // 依据官方 packages/client/tsdown.client.ts 及 web/src/platform.ts：
-  // 只有宿主提供的模块保持 require，其余依赖必须随客户端打包。
+  // DSH 0.3.0-rc.2+ 的 /plugins 路由装载闭包工厂与托管样式元数据，不装载普通 ESM。
+  // 依据官方 packages/client/web/src/platform.ts：宿主提供的共享模块保持 external，
+  // 样式表通过 meta().stylesheets 交由宿主 DocumentStyles 按模块生命周期托管。
+  const atlasCss = await readFile(new URL('../src/client/styles/atlas.css', import.meta.url), 'utf8')
+  const darkCss = await readFile(new URL('../src/client/styles/dark.css', import.meta.url), 'utf8')
+  const stylesheetsMeta =
+    `meta: () => ({ stylesheets: { ` +
+    `"src/client/styles/atlas.css": { text: () => ${JSON.stringify(atlasCss)} }, ` +
+    `"src/client/styles/dark.css": { text: () => ${JSON.stringify(darkCss)} }, ` +
+    `"src/client/styles/katex-math.css": { text: () => ${JSON.stringify(mathCss)} } ` +
+    `} })`
+
   await build({
     entryPoints: ['src/client/index.tsx'],
     outfile: join(outdir, 'client.js'),
@@ -73,16 +82,23 @@ export async function buildPlugin(name, outdir = 'lib') {
     format: 'cjs',
     target: 'es2023',
     jsx: 'automatic',
-    external: ['react', 'react/jsx-runtime', '@deepseek-ai/cordis', '@deepseek-ai/dsh-client-store', 'zod'],
+    external: [
+      'react',
+      'react/jsx-runtime',
+      'react-dom',
+      'react-dom/client',
+      '@deepseek-ai/cordis',
+      '@deepseek-ai/dsh-client-store',
+      'zod',
+    ],
     define: {
       ...define,
-      __NOTE_MATH_CSS__: JSON.stringify(mathCss),
       'process.env.NODE_ENV': '"production"',
       __OFFLINE_VIEWER__: JSON.stringify(offline.outputFiles[0].text),
     },
     loader: { '.css': 'text' },
     banner: { js: `window.__ModuleLoader__.load({ id: ${packageName}, factory: (require) => {\nvar module = { exports: {} }; var exports = module.exports;` },
-    footer: { js: 'return module.exports; } });' },
+    footer: { js: `return module.exports; }, ${stylesheetsMeta} });` },
   })
 }
 
