@@ -16,7 +16,7 @@ const require = createRequire(import.meta.url)
 const dshRange = '>=0.3.0-rc.2 <0.4.0-0'
 
 test('0.5 客户端只注入宿主服务，共享运行时由宿主提供', () => {
-  assert.equal(manifest.version, '0.5.0-preview.1')
+  assert.equal(manifest.version, '0.5.0')
   assert.equal(manifest.engines.node, '^24.22.3 || >=26.13.1')
   assert.equal(manifest.engines.dsh, dshRange)
   assert.deepEqual(manifest.dsh.client.inject.toSorted(), [
