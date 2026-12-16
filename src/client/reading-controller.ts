@@ -982,7 +982,7 @@ export class ReadingController {
           ? v
           : {
               ...v,
-              nodes: v.nodes.map(n => (n.nodeId === id ? { ...n, x, y, manual: true } : n)),
+              nodes: v.nodes.map(n => (n.nodeId === id ? { ...n, x, y } : n)),
             },
       ),
     }

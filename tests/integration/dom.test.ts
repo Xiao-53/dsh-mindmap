@@ -557,8 +557,10 @@ test('React 19 侧栏挂载、加载、搜索、笔记与引用操作，卸载�
     })
     assert.equal(JSON.parse(references.at(-1)!.ref).kind, 'node')
     assert.equal(JSON.parse(references.at(-1)!.ref).nodeId, 'b')
-    assert.equal(saves.at(-1).manual, true)
-    assert.equal(saves.at(-1).layout.views.find((v:any) => v.viewId === 'root').nodes.find((n:any) => n.nodeId === 'a').manual, true)
+    assert.equal(saves.at(-1).manual, false)
+    const savedNodeA = saves.at(-1).layout.views.find((v:any) => v.viewId === 'root').nodes.find((n:any) => n.nodeId === 'a')
+    assert.equal(savedNodeA.x, beforeX + 40)
+    assert.equal(savedNodeA.manual, false)
     await act(async () => {
       leaf.dispatchEvent(
         new dom.window.KeyboardEvent('keydown', {
